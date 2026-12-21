@@ -1,0 +1,7 @@
+[package]
+name = "rhom"
+version = "0.1.0"
+edition = "2021"
+description = "The Rhom language: compiler, live image and REPL"
+
+[dependencies]

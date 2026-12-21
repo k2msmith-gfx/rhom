@@ -10,6 +10,7 @@ Rhom is a brace-syntax, expression-oriented functional language for graphics wor
 | --- | --- |
 | Graphics out of the box | `vec2/3/4`, `mat2/3/4` and `quat` are built-in unboxed value types with GLSL-style maths and swizzles |
 | Compiled, but live like Lisp | Each top-level form is JIT-compiled; every global function is called through a replaceable cell |
+| A REPL like `scm` | `rhom` alone opens a prompt on the image: forms are compiled, run and printed, and an uncaught error opens a break REPL on the live frames |
 | No Lisp paren syntax | Braces, infix operators, newline-terminated statements |
 | Structures and methods, no classes | `struct` plus functions that dispatch on argument types; `x.f(y)` is sugar for `f(x, y)` |
 | Dynamic typing, optional types for speed | Unannotated values are `any`; annotations are checked at the boundary and unboxed inside |
@@ -282,7 +283,7 @@ fn +(a: Tile, b: Tile) -> Tile { ... }          // joins the built-in +
 
 ### Modules in the live image
 
-- **Current module:** the listener has a current module, set with `in render.camera`. A form sent from an editor is compiled in the module of its file and can see that module’s private names.
+- **Current module:** a REPL session has a current module, set with `in render.camera`. A form sent from an editor is compiled in the module of its file and can see that module’s private names.
 - **Reloading:** `reload render.camera` recompiles a whole file. Definitions removed from the file are removed from the image.
 - **Export changes:** adding or removing `pub` takes effect at once; importers that used a removed name are reported.
 - **Sealing:** `seal` applies to a module, as described under Live image.
@@ -335,7 +336,7 @@ macro swap(a, b) {
 
 - **Node kinds:** `Name`, `Literal`, `Call`, `Index`, `Field`, `Block`, `If`, `Match`, `Fn`, `Let` and the rest of the grammar, each with its parts as fields.
 - **Source positions:** every tree keeps the position it was written at. `fail(tree, message)` reports an error at that position in the caller’s file.
-- **Seeing the result:** `expand(quote { @time("x") { f() } })` in the listener prints the code a macro call turns into.
+- **Seeing the result:** `expand(quote { @time("x") { f() } })` at the REPL prints the code a macro call turns into.
 
 ### Macros on declarations
 
@@ -389,11 +390,63 @@ LLVM is compatible with live redefinition, given one rule: every global function
 6. **Struct changes.** Each instance carries a layout version. After a struct is redefined, old instances are migrated on next access.
 7. **Tiers.** A form is compiled unoptimised at once so the edit takes effect immediately, then optimised in the background and swapped in.
 
-The program is driven the way a Lisp image is: start it with a listener, and an editor sends forms to the running process.
+The program is driven the way a Lisp image is: start it serving the REPL protocol, and an editor sends forms to the running process.
 
 ```
-rhom run app.rhom --listen 4005
+rhom run app.rhom --serve 127.0.0.1:4005
 ```
+
+### REPL
+
+The REPL follows scm's (`docs/repl.md` in the scm repository): a session plus a protocol, with the session's request handler as the only door. The terminal prompt, `rhom --serve` and every editor are clients of that door, so the terminal path is never the only one that works.
+
+```
+$ rhom
+rhom 0.1
+main> let k = 1.5
+main> fn brighten(c) { c * k }
+brighten
+main> brighten(vec3(0.2, 0.4, 0.6))
+vec3(0.3, 0.6, 0.9)
+main> fn half(v, i) {
+....>     v[i] / 2
+....> }
+half
+main> half([10, 20], 5)
+break: index 5 is out of range for an array of 2
+  [0] v[i]               at <repl:4>:2:5
+  [1] half([10, 20], 5)  at <repl:5>:1:1
+break[0]> ,locals
+  v = [10, 20]
+  i = 5
+break[0]> v[i - 4] + 100
+120
+break[0]> ,return 42
+21
+main> ,quit
+```
+
+- **Invocation:** as for `scm`.
+
+  | Command | Effect |
+  | --- | --- |
+  | `rhom` | A prompt on an empty image |
+  | `rhom -e 'dot(a, b)'` | Evaluate one expression and print it |
+  | `rhom file.rhom` | Load a file, call `main` if defined, exit |
+  | `rhom run app.rhom --serve 127.0.0.1:4005` | Run a program and serve the protocol over TCP |
+  | `rhom --connect 127.0.0.1:4005` | The terminal prompt on a running image |
+
+- **Requests:** `eval`, `complete`, `describe`, `parse`, `interrupt` and `ping`, each with an id that the answer echoes. `eval` also names the module to compile in. An unknown key is ignored, so a newer client works with an older image.
+- **Wire format:** proposed to be scm's own, `(:op eval :id 7 :code "...")` with Rhom source in `:code`, so that the Emacs mode and the `edit` REPL pane work on a Rhom image with little change. A client parses no Rhom; what it knows comes from the image.
+- **Reading:** `parse` answers complete, incomplete or invalid. The prompt's continuation and an editor's Return key ask the same question, so they cannot disagree. A form is complete at the newline unless a brace, bracket, parenthesis or operator leaves it open.
+- **Answers:** an `eval` answer carries the printed value, whatever the form printed (also when it failed), and on failure a message and backtrace. It says whether the host stopped the evaluation or the code failed.
+- **Printing:** a value is printed in a form that can be read back, pretty-printed to 80 columns. A definition prints its name; a `let` and a form whose value is `none` print nothing.
+- **Break REPL:** an error nothing will catch stops with the frames live. Input is evaluated in the selected frame, with its locals in scope. `,frames`, `,frame N`, `,locals`, `,return EXPR` and `,abort` are the commands; `,return` continues as if the failed expression had produced the value. An error handled by `try` never breaks. A client that installs no break handler gets the error reported and the stack unwound.
+- **Comma commands:** these belong to the terminal client, not the language: `,load FILE`, `,time EXPR`, `,expand FORM`, `,bt`, `,help`, `,quit`. `load`, `expand`, `in` and `reload` are ordinary forms, so every client has them.
+- **Interrupt:** it is out of band. Ctrl-C at the prompt, or `interrupt` on a second connection, sets a flag that the evaluating thread tests at its next safe point.
+- **Introspection:** a string that opens a function body, with something after it, is the function's docstring. `doc(f)`, `signature(f)` and `apropos("text")` read it from code; `describe` reads it for an editor. Completion is over the names visible in the current module.
+- **Terminal client:** line editing, tab completion and history in `~/.rhom_history`. The prompt shows the current module. With standard input not a terminal, forms are read as plain lines without prompts.
+- **Threads:** an evaluation runs on the session's thread, so a render loop started from the prompt on its own thread keeps running while the next form is typed.
 
 - **Sealing:** `seal` on a module permits direct calls and inlining across its functions, for a shipped build or a hot inner loop. A sealed module is redefined as a unit.
 - **Saving:** the image is rebuilt from source files; the source is the record, not a memory dump.
@@ -473,7 +526,7 @@ OS threads are chosen because graphics work is CPU-bound and because green threa
 
 The compiler is proposed in Rust on LLVM’s ORC JIT, built in stages that each end in something runnable. No stage has been estimated yet.
 
-1. **Core language.** Parser, `any` values, functions, closures, `let`/`var`, `if`, `match`; each form JIT-compiled and called through cells. A listener accepts forms from an editor. Safe points and atomic cell swaps are emitted from the start, so threads can be added without changing generated code. Ends with: redefine a function in a running loop.
+1. **Core language.** Parser, `any` values, functions, closures, `let`/`var`, `if`, `match`; each form JIT-compiled and called through cells. The terminal REPL comes first, with multi-line reading, value printing and return to the prompt on error; then `--serve`, through the same session, for editors. Safe points and atomic cell swaps are emitted from the start, so threads can be added without changing generated code. Ends with: redefine a function in a running loop.
 2. **Types.** Annotations, boundary checks, unboxed typed code, the two entry points, local inference.
 3. **Structures and dispatch.** `struct`, multiple typed definitions, call sugar, operators as functions, compile-time resolution, modules and imports.
 4. **Graphics types.** Vectors, matrices, quaternions, swizzles, the built-in maths, packed arrays, `image`. Ends with: a small ray tracer edited live.
@@ -491,4 +544,5 @@ The compiler is proposed in Rust on LLVM’s ORC JIT, built in stages that each 
 - [ ] **Threads.** The runtime and library split is settled (see Threads). Still to confirm: a global var is thread-local unless declared shared.
 - [ ] **Compiler language.** Proposed: Rust with LLVM. Self-hosting is a later question.
 - [ ] **Array mutability.** Proposed: arrays are references, and mutation needs a `var` binding or a `var` parameter. The alternative is value semantics with copy-on-write.
+- [ ] **REPL wire format.** Proposed: scm's protocol unchanged, with Rhom source in `:code`, so the existing Emacs and `edit` clients can be reused. The alternative is a Rhom-syntax or JSON protocol.
 - [ ] **Packages.** Not designed: how a project names external dependencies, where they are fetched from, and how versions are pinned.
