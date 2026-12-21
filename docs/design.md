@@ -283,6 +283,7 @@ fn +(a: Tile, b: Tile) -> Tile { ... }          // joins the built-in +
 - **Extending:** defining a function whose name was imported unqualified adds a definition to that function instead of shadowing it.
 - **Ownership rule:** an added definition must have at least one parameter of a type the module itself defines. Two unrelated modules therefore cannot define the same case.
 - **Call sugar:** `x.f(y)` looks `f` up among the names in scope, so a method is usable wherever its function is imported.
+- **Built-in names:** a module may define a function with the name of a built-in such as `scale` or `clear`. That function is the module's own and hides the built-in inside the module (and in modules that import it by name). The exception is a definition with a parameter of one of the module's structs, which joins the built-in, so `length(v)` can be made to work for a new type everywhere.
 - **Operators are program-wide:** each operator is one function in the prelude, so it is in scope in every module with no import. A case added in one module applies in all of them once that module is loaded: `g[3, 4]` works wherever a `Grid` can be had.
 - **Operator visibility:** `pub` is not written on an operator definition. The case is as visible as the types of its parameters, because an operator cannot be called by a qualified name. There is no operator case private to one file.
 
@@ -571,14 +572,25 @@ The compiler is proposed in Rust on LLVM’s ORC JIT, built in stages that each 
 2. **Types.** Annotations, boundary checks, unboxed typed code, the two entry points, local inference. Error messages to the standard in Error messages: columns, source excerpts and hints. The scalar maths of the prelude, as runtime functions.
 3. **Structures and dispatch.** Frame records, backtraces and the first break REPL. `struct`, multiple typed definitions, call sugar, operators as functions, compile-time resolution, modules and imports.
 4. **Graphics types.** Scalar maths compiled as intrinsics in typed code. Vectors, matrices, quaternions, swizzles, the built-in maths, packed arrays, `image`. Ends with: a small ray tracer edited live.
-   Stages 1 to 3 are built. What stage 3 left for later:
+   What stage 3 left for later:
    - A named `fn` is only allowed at the top level; inside a function, write `let f = fn(...) { ... }`.
-   - A struct is always a heap object with boxed-or-unboxed fields behind a pointer; packed C layout comes with stage 4. Field assignment copies the struct.
+   - A struct is always a heap object with its fields behind a pointer; packed C layout comes with the collector in stage 5, which has to know the layout. Field assignment copies the struct.
    - When a struct is defined again with other fields, functions compiled for the old one are not recompiled. They reject new instances with a message that says to send the function again. Dependency tracking is stage 7.
    - A function of another module or of the prelude accepts a new definition only if a parameter has the type of a struct of the defining module.
    - The break prompt has `,frames`, `,frame`, `,locals`, `,return` and `,abort`. `,restart` and `,debug` are stage 7. Sessions over `--serve` report the error with its backtrace and do not break.
    - `std.*` modules do not exist yet; importing one says so.
    - A removed `pub` is reported when an importer is next compiled, not at once.
+   Stages 1 to 4 are built. How stage 4 was built, and what it left for later:
+   - In typed code a vector, quaternion or matrix is an LLVM vector of `f32`, and the operators, swizzles, constructors and the common functions (`dot`, `cross`, `length`, `normalize`, `mix`, `clamp`, `reflect`, `refract`, `min`, `max`, `abs`, `sqrt`) are inline. The scalar maths functions are LLVM intrinsics. The rest (`inverse`, `look_at`, `perspective` and so on) are calls whose result type the compiler knows.
+   - As an `any`, a vector is a pointer to its floats on the heap, so untyped vector code allocates on every operation. Until the collector exists that memory is not freed: code that runs per pixel should be typed. A `var` with no annotation is `any`, so a vector that changes in a loop needs `var c: vec3 = ...`.
+   - A top-level `let` or `var` is read as an `any` even when it has a type annotation. Pass the scene to typed functions as a parameter.
+   - The `f64` types (`vec3d`, `mat4d`) and the sized scalars (`f32`, `i32`, `u8`) are not built.
+   - The transforms return a matrix and take no matrix: `translate(v)`, `rotate(angle, axis)`, `scale(k)`; combine them with `*`. Quaternions come from `quat(x, y, z, w)` and `axis_angle(axis, angle)`.
+   - Arrays: literals, `[T](n, value)`, indexing, `len`, `push`, `pop`, `insert`, `remove`, `clear`, `copy`, `reverse`, `map`, `filter`, `fold`, `++` and `for`. Not built: slices, `sort`, `zip`, `reserve`, `.ptr` and `.bytes`, and the rule that changing an array needs a `var` binding, which waits on the open decision about array mutability.
+   - The element type of an array literal is that of its items (ints among floats are floats; other mixtures give `[any]`). Where the compiler does not know the types of the items, the array takes its type from their values when it is made.
+   - A range exists only as what a `for` loop goes through. `for` goes through ranges and arrays, not yet strings or maps. Maps and the string operations are in no stage yet; they belong before stage 6.
+   - `image` is in the prelude, not in a `std.image` module: `image(w, h)`, `img[x, y]` (a `vec4`; assigning a `vec3` sets alpha to 1), `.width`, `.height`, and `save(img, path)` for `.png` (not compressed) and `.ppm`. Reading an image file and `window` are not built.
+   - `v[i] = x` on a vector needs the variable's type to be known, because an array is changed in place and a vector is a value. `v.x = x` works everywhere.
 5. **Garbage collector.** A precise collector with pinning, replacing the simple one used in stages 1 to 4. Then the thread library: spawn, channels, locks and the parallel pool.
 6. **C FFI.** `lib`, `extern fn`, pointers, callbacks through trampolines, then struct-by-value per platform, then `rhom bind`. Ends with: a GLFW window driven from the image.
 7. **Live-image depth.** Dependency tracking, struct migration, background optimisation tier, the resumable debugger, macros, `seal`.

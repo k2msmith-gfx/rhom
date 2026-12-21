@@ -514,7 +514,10 @@ impl Image {
                 let d = Diagnostic::new(format!("`{name}` is already imported from `{other}`"), *name_pos);
                 return Err(at(d.hint("import one of the two modules without the braces, and write its name before the dot".to_string()), *name_pos));
             }
-            state.globals.module(importer).imported.insert(name.clone(), module.to_string());
+            // A built-in that the module only gave a definition for its own type is in scope already.
+            if state.globals.qualified(module, name) == module {
+                state.globals.module(importer).imported.insert(name.clone(), module.to_string());
+            }
         }
         let qualifier = alias.unwrap_or(module.rsplit('.').next().unwrap()).to_string();
         debug_assert!(!is_operator(&qualifier));
@@ -526,6 +529,7 @@ impl Image {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::sync::Arc;
 
     /// The interrupt flag is shared by the whole process, so tests that run code take turns.
     pub(crate) fn image() -> (std::sync::MutexGuard<'static, ()>, Image) {
@@ -726,13 +730,13 @@ pub(crate) mod tests {
             ("fn f(a: int, b) { 1 }\nfn f(a, b: int) { 2 }\nf(1, 2)", "error: two definitions of `f` fit (an int, an int) equally well: `fn f(a: int, b)` and `fn f(a, b: int)`\n  at test.rhom:4:1\n  4 | f(1, 2)\n    | ^\n  hint: add a definition whose parameters have exactly these types"),
             ("fn +(a: int, b: int) -> int { a - b }", "error: a definition of `+` needs a parameter whose type is a struct\n  at test.rhom:2:1\n  2 | fn +(a: int, b: int) -> int { a - b }\n    | ^\n  hint: what `+` does for the built-in types cannot be changed; define it for a type of your own, as in `fn +(a: Color, b: Color)`"),
             ("fn +(a: Point) -> Point { a }", "error: a definition of `+` takes two parameters, the left side and the right side\n  at test.rhom:2:1\n  2 | fn +(a: Point) -> Point { a }\n    | ^"),
-            ("fn sin(x) { x }", "error: `sin` is a built-in function, and this definition would change what it does\n  at test.rhom:2:1\n  2 | fn sin(x) { x }\n    | ^\n  hint: give your function another name. To make `sin` work for a struct of this module, give a parameter that struct's type"),
+            ("fn length(p: Point) -> float { p.x }\nlength(\"abc\")", "error: `length` needs a vector, but it was given a str\n  at test.rhom:3:1\n  3 | length(\"abc\")\n    | ^"),
             ("fn Point(x) { x }", "error: `Point` is a struct, so a function cannot have its name\n  at test.rhom:2:1\n  2 | fn Point(x) { x }\n    | ^\n  hint: give the function another name"),
             ("fn outer() {\n    fn inner() { 1 }\n    inner()\n}", "error: a function with a name can only be at the top level of a file, not inside a function or a block\n  at test.rhom:3:5\n  3 |     fn inner() { 1 }\n    |     ^\n  hint: for a function inside a function, write `let inner = fn(...) { ... }`"),
-            ("fn f(c: Colour) { c }", "error: `Colour` is not a type that Rhom has yet\n  at test.rhom:2:6\n  2 | fn f(c: Colour) { c }\n    |      ^\n  hint: the types so far are int, float, bool, str, any and the structs you define; a struct must be defined before it is used as a type"),
+            ("fn f(c: Colour) { c }", "error: `Colour` is not a type that Rhom has\n  at test.rhom:2:6\n  2 | fn f(c: Colour) { c }\n    |      ^\n  hint: the types are int, float, bool, str, any, vec2, vec3, vec4, mat2, mat3, mat4, quat, image, arrays such as [float], and the structs you define; a struct must be defined before it is used as a type"),
             ("struct Line { a: Point, a: Point }", "error: the field `a` is declared twice\n  at test.rhom:2:25\n  2 | struct Line { a: Point, a: Point }\n    |                         ^\n  hint: give each field its own name"),
             ("struct Size(w, h)", "error: expected `{`, found `(`\n  at test.rhom:2:12\n  2 | struct Size(w, h)\n    |            ^\n  hint: the fields of a struct go between braces: `struct Size { x: float, y: float }`"),
-            ("let t = (1, 2)\nt[0]", "error: this is a tuple, which cannot be indexed\n  at test.rhom:3:1\n  3 | t[0]\n    | ^\n  hint: indexing works on a struct that defines `fn [](...)`; arrays are not part of Rhom yet"),
+            ("let t = (1, 2)\nt[0]", "error: this is a tuple, which cannot be indexed\n  at test.rhom:3:1\n  3 | t[0]\n    | ^\n  hint: arrays, vectors, matrices and images can be indexed"),
             ("let p = Point(1, 2)\n-p", "error: `-` is not defined for a Point\n  at test.rhom:3:1\n  3 | -p\n    | ^\n  hint: an operator is a function, so you can define it for your type: `fn -(a: Point) { ... }`"),
         ] {
             reports(&mut wrong, &format!("{point}{src}"), expected);
@@ -767,14 +771,14 @@ pub(crate) mod tests {
         }
     }
 
-    const GEOMETRY: &str = "pub struct Vec2 { x: float, y: float }\npub fn +(a: Vec2, b: Vec2) -> Vec2 { Vec2(a.x + b.x, a.y + b.y) }\npub fn length(v: Vec2) -> float { sqrt(v.x * v.x + v.y * v.y) }\nfn secret() { 42 }\npub let origin = Vec2(0, 0)\npub var count = 0\npub fn bump() { count = count + 1 }\n";
+    const GEOMETRY: &str = "pub struct Vec2 { x: float, y: float }\npub fn +(a: Vec2, b: Vec2) -> Vec2 { Vec2(a.x + b.x, a.y + b.y) }\npub fn size(v: Vec2) -> float { sqrt(v.x * v.x + v.y * v.y) }\nfn secret() { 42 }\npub let origin = Vec2(0, 0)\npub var count = 0\npub fn bump() { count = count + 1 }\n";
 
     #[test]
     fn modules_and_imports() {
         let (_turn, image) = image();
         let files = Files::new("modules", &[
             ("scene/geometry.rhom", GEOMETRY),
-            ("app.rhom", "import scene.geometry as geo\nimport scene.geometry { Vec2, length }\nfn far(v: Vec2) -> bool { length(v) > 10 }\nfn main() {\n let v = Vec2(3, 4) + geo.origin\n geo.bump()\n (v, v.length(), geo.length(v), far(v), geo.count)\n}\n"),
+            ("app.rhom", "import scene.geometry as geo\nimport scene.geometry { Vec2, size }\nfn far(v: Vec2) -> bool { size(v) > 10 }\nfn main() {\n let v = Vec2(3, 4) + geo.origin\n geo.bump()\n (v, v.size(), geo.size(v), far(v), geo.count)\n}\n"),
         ]);
         let module = image.load_program(&files.0.join("app.rhom")).unwrap();
         assert_eq!(module, "app");
@@ -790,12 +794,19 @@ pub(crate) mod tests {
         assert_eq!(ok("geo.count = 5", "app"), "error: `geo.` names something in the module `scene.geometry`, and only that module can assign to its variables");
         // Another module does not see what `app` imported or defined.
         assert_eq!(ok("far", "main"), "error: `far` is not defined");
-        assert_eq!(ok("import scene.geometry\ngeometry.length(geometry.Vec2(6, 8))", "main"), "10.0");
+        assert_eq!(ok("import scene.geometry\ngeometry.size(geometry.Vec2(6, 8))", "main"), "10.0");
         // A module can add a definition for its own type to a function it imports.
-        assert_eq!(ok("import scene.geometry { length }\nstruct Rope { metres: float }\nfn length(r: Rope) -> float { r.metres }\nlength(Rope(12))", "main"), "12.0");
-        assert_eq!(ok("(length(Rope(3)), geometry.length(Rope(4)))", "main"), "(3.0, 4.0)");
-        assert_eq!(ok("length(Vec2(3, 4))", "app"), "5.0");
-        assert_eq!(ok("fn length(x) { 0 }", "main"), "error: `length` is a function of the module `scene.geometry`, and this definition would change what it does");
+        assert_eq!(ok("import scene.geometry { size }\nstruct Rope { metres: float }\nfn size(r: Rope) -> float { r.metres }\nsize(Rope(12))", "main"), "12.0");
+        assert_eq!(ok("(size(Rope(3)), geometry.size(Rope(4)))", "main"), "(3.0, 4.0)");
+        assert_eq!(ok("size(Vec2(3, 4))", "app"), "5.0");
+        assert_eq!(ok("fn size(x) { 0 }", "main"), "error: `size` is a function of the module `scene.geometry`, and this definition would change what it does");
+        // A built-in function given a definition for a module's type is still the built-in, wherever it is written.
+        assert_eq!(ok("pub fn length(v: Vec2) -> float { size(v) }\nlength(Vec2(3, 4)) + length(vec2(6, 8))", "scene.geometry"), "15.0");
+        assert_eq!(ok("import scene.geometry { length }\n(length(Vec2(3, 4)), geo.length(vec3(0, 0, 2)))", "app"), "(5.0, 2.0)");
+        // Any other definition with a built-in's name is the module's own function, which hides the built-in there.
+        assert_eq!(ok("fn max(a, b, c) { if a > b && a > c { a } else if b > c { b } else { c } }\nfn clear() { \"cleared\" }\n(clear(), max(1, 5, 3))", "main"), "(\"cleared\", 5)");
+        assert_eq!(ok("max(1, 5)", "main"), "error: `max` takes 3 arguments, but this call gives it 2");
+        assert_eq!(ok("max(1, 5)", "app"), "5");
         // `in` moves a session to a module.
         let mut current = "main".to_string();
         let (printed, failure) = image.eval_each("in scene.geometry\nsecret()", "t", &mut current);
@@ -812,10 +823,10 @@ pub(crate) mod tests {
             Err(d) => format!("error: {}", d.msg),
         };
         assert_eq!(ok("fn twice() { geo.bump()\n geo.bump()\n geo.count }\ntwice()"), "2");
-        // The file changes: `bump` counts in tens, `origin` moves, `length` is gone.
+        // The file changes: `bump` counts in tens, `origin` moves, `size` is gone.
         files.write("scene/geometry.rhom", "pub struct Vec2 { x: float, y: float }\npub let origin = Vec2(1, 1)\npub var count = 0\npub fn bump() { count = count + 10 }\n");
         assert_eq!(ok("reload scene.geometry\n(twice(), geo.origin)"), "(22, Vec2(1.0, 1.0))");
-        assert_eq!(ok("geo.length(geo.origin)"), "error: the module `scene.geometry` has no name `length`");
+        assert_eq!(ok("geo.size(geo.origin)"), "error: the module `scene.geometry` has no name `size`");
         // `reset` runs the initialisers of the module's `var`s.
         assert_eq!(ok("reset scene.geometry\ngeo.count"), "0");
         // A file with a mistake is reported where the mistake is, and the image is as it was.
@@ -836,10 +847,10 @@ pub(crate) mod tests {
             ("import scene.geometry { Vec3 }", "error: the module `scene.geometry` has no name `Vec3`\n  at test.rhom:1:25\n  1 | import scene.geometry { Vec3 }\n    |                         ^\n  hint: did you mean `Vec2`?"),
             ("import scene.geometry { secret }", "error: `secret` is private to the module `scene.geometry`\n  at test.rhom:1:25\n  1 | import scene.geometry { secret }\n    |                         ^\n  hint: to use it from other modules, write `pub` before its definition in `scene.geometry`"),
             ("import std.image", "error: the standard library module `std.image` is not part of Rhom yet\n  at test.rhom:1:1\n  1 | import std.image\n    | ^"),
-            ("import scene.geometry as geo\ngeo.lenght(1)", "error: the module `scene.geometry` has no name `lenght`\n  at test.rhom:2:4\n  2 | geo.lenght(1)\n    |    ^\n  hint: did you mean `length`?"),
+            ("import scene.geometry as geo\ngeo.sise(1)", "error: the module `scene.geometry` has no name `sise`\n  at test.rhom:2:4\n  2 | geo.sise(1)\n    |    ^\n  hint: did you mean `size`?"),
             ("fn f(v: geo.Vec3) { v }", "error: the module `scene.geometry` has no name `Vec3`\n  at test.rhom:1:6\n  1 | fn f(v: geo.Vec3) { v }\n    |      ^\n  hint: did you mean `Vec2`?"),
             ("fn f(v: shapes.Vec2) { v }", "error: `shapes` is not a module imported here\n  at test.rhom:1:6\n  1 | fn f(v: shapes.Vec2) { v }\n    |      ^\n  hint: import the module at the top of the file; then `shapes.Vec2` names its type"),
-            ("let length = 1\nimport scene.geometry { length }", "error: this module already defines `length`\n  at test.rhom:2:25\n  2 | import scene.geometry { length }\n    |                         ^\n  hint: import `scene.geometry` without the braces and write `geometry.length`"),
+            ("let size = 1\nimport scene.geometry { size }", "error: this module already defines `size`\n  at test.rhom:2:25\n  2 | import scene.geometry { size }\n    |                         ^\n  hint: import `scene.geometry` without the braces and write `geometry.size`"),
             ("fn f() {\n    import scene.geometry\n}", "error: an `import` can only be at the top level of a file, not inside a function or a block\n  at test.rhom:2:5\n  2 |     import scene.geometry\n    |     ^\n  hint: put the imports at the top of the file"),
             ("pub 3", "error: expected `fn`, `struct`, `let` or `var`, found `3`\n  at test.rhom:1:5\n  1 | pub 3\n    |     ^\n  hint: `pub` goes before a definition, to let other modules use it: `pub fn area(r) { ... }`"),
             ("reload nowhere", "error: the module `nowhere` was not loaded from a file, so it cannot be reloaded\n  at test.rhom:1:1\n  1 | reload nowhere\n    | ^"),
@@ -859,11 +870,193 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn maths_in_typed_code_agrees_with_the_built_ins() {
+        let (_turn, image) = image();
+        let body = "sin(x) + cos(x) + tan(x) + asin(x) + acos(x) + atan(x) + atan2(x, 2) + sqrt(x) + pow(x, 3) + exp(x) + log(x) + floor(x * 5) + ceil(x * 5) + round(x * 5) + radians(x) + degrees(x) + min(x, 3) + max(x, n) + abs(-x) + abs(-n) + min(n, 2) + clamp(x, 0.6, 2) + mix(x, 4, 0.25) + smoothstep(0, 2, x) + float(n) + int(n)";
+        image.eval(&format!("fn typed(x: float, n: int) -> float {{ {body} }}\nfn loose(x, n) {{ {body} }}"), "t").unwrap();
+        assert_eq!(result(&image, "typed(0.5, -3) == loose(0.5, -3)"), "true");
+        assert_eq!(result(&image, "typed(0.5, -3)"), "40.2582804633888");
+        // Ints stay ints where the built-in keeps them.
+        assert_eq!(result(&image, "fn f(a: int, b: int) -> int { max(a, b) - min(a, b) + abs(a) }\nf(-2, 5)"), "9");
+    }
+
+    #[test]
+    fn vectors_matrices_and_quaternions() {
+        let (_turn, image) = image();
+        let ok = |src: &str| result(&image, src);
+        assert_eq!(ok("(vec3(1, 2, 3), vec2(0.5), vec4(vec2(1, 2), 3, 4), vec3(vec4(1, 2, 3, 4)), quat())"), "(vec3(1.0, 2.0, 3.0), vec2(0.5, 0.5), vec4(1.0, 2.0, 3.0, 4.0), vec3(1.0, 2.0, 3.0), quat(0.0, 0.0, 0.0, 1.0))");
+        assert_eq!(ok("let v = vec3(1, 2, 3)\n(v.x, v.zyx, v.rg, v[1], v + v, v * 2, 1 - v, v / vec3(2), -v, v == vec3(1, 2, 3), v != v)"), "(1.0, vec3(3.0, 2.0, 1.0), vec2(1.0, 2.0), 2.0, vec3(2.0, 4.0, 6.0), vec3(2.0, 4.0, 6.0), vec3(0.0, -1.0, -2.0), vec3(0.5, 1.0, 1.5), vec3(-1.0, -2.0, -3.0), true, false)");
+        // The same code with and without types: inline SIMD against the run-time functions.
+        let vector = "let c = a + b * 2 - a / 2.0\n var d: vec3 = cross(a, b) + normalize(c) * dot(a, b)\n d.x = length(a) + distance(a, b)\n d.yz = c.xy\n d[2] = d[2] + 1\n reflect(d, vec3(0, 1, 0)) + mix(a, b, 0.5) + clamp(d, 0, 1) + min(a, b) + max(a, 0.5) + abs(b) + sqrt(abs(a)) + floor(c) + vec3(a.zy, 1) + vec3(4) + refract(normalize(a), vec3(0, 1, 0), 0.9)";
+        image.eval(&format!("fn vt(a: vec3, b: vec3) -> vec3 {{\n {vector}\n}}\nfn vl(a, b) {{\n {vector}\n}}"), "t").unwrap();
+        assert_eq!(ok("vt(vec3(1, 2, 3), vec3(-1, 0.5, 2)) == vl(vec3(1, 2, 3), vec3(-1, 0.5, 2))"), "true");
+        assert_eq!(ok("vt(vec3(1, 2, 3), vec3(-1, 0.5, 2))"), "vec3(14.674775, 14.515038, 25.953657)");
+        let matrix = "let r = m * m * v + (transpose(m) * v) * 2 + (m + m - m * 0.5) * v\n let t = q * q * r.xyz\n vec4(t, m[1, 2] + m[3].x + determinant(m) + length(q))";
+        image.eval(&format!("fn mt(m: mat4, v: vec4, q: quat) -> vec4 {{\n {matrix}\n}}\nfn ml(m, v, q) {{\n {matrix}\n}}"), "t").unwrap();
+        image.eval("let m = translate(vec3(1, 2, 3)) * rotate(0.5, vec3(0, 1, 0)) * scale(2)\nlet q = axis_angle(vec3(0, 0, 1), PI / 2)", "t").unwrap();
+        assert_eq!(ok("mt(m, vec4(1, 2, 3, 1), q) == ml(m, vec4(1, 2, 3, 1), q)"), "true");
+        assert_eq!(ok("mt(m, vec4(1, 2, 3, 1), q)"), "vec4(-24.095371, -30.999992, 33.833046, 10.0)");
+        assert_eq!(ok("(m * inverse(m) == mat4(), mat2(1, 2, 3, 4) * vec2(1, 1), mat3(mat4(2))[1], transpose(mat2(1, 2, 3, 4)), determinant(mat3(2)))"), "(true, vec2(4.0, 6.0), vec3(0.0, 2.0, 0.0), mat2(1.0, 3.0, 2.0, 4.0), 8.0)");
+        // A quarter turn about z takes x to y.
+        assert_eq!(ok("let turned = q * vec3(1, 0, 0)\n(round(turned.y), round(turned.x), mat3(q) * vec3(1, 0, 0) == turned, conjugate(q) * turned == vec3(1, 0, 0))"), "(1.0, 0.0, true, false)");
+        assert_eq!(ok("(perspective(1.0, 1.5, 0.1, 100) * vec4(0, 0, -0.1, 1)).z < 0 && look_at(vec3(0, 0, 5), vec3(0), vec3(0, 1, 0)) * vec4(0, 0, 0, 1) == vec4(0, 0, -5, 1)"), "true");
+        // Vectors in structs, as values of `var`s, and through a closure.
+        assert_eq!(ok("struct Ray { origin: vec3, dir: vec3 }\nfn at(r: Ray, t: float) -> vec3 { r.origin + r.dir * t }\nvar r = Ray(vec3(0), vec3(0, 0, -1))\nr.origin.y = 2\nlet move = fn(v: vec3) -> vec3 { v + r.dir }\n(at(r, 3), r.at(1).zy, move(vec3(1)))"), "(vec3(0.0, 2.0, -3.0), vec2(-1.0, 2.0), vec3(1.0, 1.0, 0.0))");
+        let d = image.describe("main", "normalize").unwrap();
+        assert_eq!((d.kind, d.signature.as_deref()), ("fn", Some("fn normalize(v)")));
+    }
+
+    #[test]
+    fn arrays_and_for_loops() {
+        let (_turn, image) = image();
+        let ok = |src: &str| result(&image, src);
+        // The type of an array comes from its elements; ints among floats are floats.
+        assert_eq!(ok("var a = [1.0, 2, 3]\na.push(4)\na[0] = 10\n(a, a.len, a[3], a ++ [5.0], a == [10.0, 2.0, 3.0, 4.0])"), "([10.0, 2.0, 3.0, 4.0], 4, 4.0, [10.0, 2.0, 3.0, 4.0, 5.0], true)");
+        assert_eq!(ok("fn sum(a: [float]) -> float {\n var t: float = 0\n for x in a { t = t + x }\n for i in 0..a.len { t = t + a[i] }\n for i in 10..=0 step -5 { t = t + i }\n t\n}\n(sum(a), sum([1, 2.5]))"), "(53.0, 22.0)");
+        assert_eq!(ok("fn total(a) {\n var t = 0\n for x in a { t = t + x }\n t\n}\n(total(a), total([1, 2, 3]))"), "(19.0, 6)");
+        assert_eq!(ok("(a.pop(), a.remove(0), a)"), "(4.0, 10.0, [2.0, 3.0])");
+        assert_eq!(ok("a.insert(1, 9)\na.insert(3, 8)\n(a, reverse(a), copy(a) == a)"), "([2.0, 9.0, 3.0, 8.0], [8.0, 3.0, 9.0, 2.0], true)");
+        assert_eq!(ok("(a |> map(fn(x) { x * 2 }) |> filter(fn(x) { x > 5 }), fold(a, 0, fn(s, x) { s + x }), map(a, str), map([1, 2], fn(n) { n + 0.5 }))"), "([18.0, 6.0, 16.0], 22.0, [\"2.0\", \"9.0\", \"3.0\", \"8.0\"], [1.5, 2.5])");
+        // Arrays of a given type, made empty or filled.
+        assert_eq!(ok("var grid = [float](3, 0.5)\nvar flags = [bool](2)\nvar names: [str] = []\nnames.push(\"a\")\nvar pts = [vec3]()\npts.push(vec3(1))\npts.push(vec3(2))\n(grid, flags, names, pts, pts[1].xy, [[int]](2, [7]))"), "([0.5, 0.5, 0.5], [false, false], [\"a\"], [vec3(1.0, 1.0, 1.0), vec3(2.0, 2.0, 2.0)], vec2(2.0, 2.0), [[7], [7]])");
+        assert_eq!(ok("fn centre(ps: [vec3]) -> vec3 {\n var c: vec3 = vec3(0)\n for p in ps { c = c + p }\n ps[0] = c / ps.len\n ps[0]\n}\n(centre(pts), pts)"), "(vec3(1.5, 1.5, 1.5), [vec3(1.5, 1.5, 1.5), vec3(2.0, 2.0, 2.0)])");
+        // An array is a reference: the function changed the caller's array. A mixed array holds anything.
+        assert_eq!(ok("let mixed = [1, \"two\", vec2(3), none, [4]]\nmixed.push(true)\n(mixed, mixed.len)"), "([1, \"two\", vec2(3.0, 3.0), none, [4], true], 6)");
+        assert_eq!(ok("struct P { x: float }\nfn xs(ps: [P]) -> [float] {\n var out = [float]()\n for p in ps { out.push(p.x) }\n out\n}\nxs([P(1), P(2)])"), "[1.0, 2.0]");
+        // Loops: tuples taken apart, `break` and `continue`, a step, a closure per pass.
+        assert_eq!(ok("var out = []\nfor (i, n) in [(1, \"x\"), (2, \"y\")] { out.push(n ++ str(i)) }\nfor i in 0..10 step 3 {\n if i == 3 { continue }\n if i > 6 { break }\n out.push(i)\n}\nfor i in 3..1 { out.push(i) }\nout"), "[\"x1\", \"y2\", 0, 6]");
+        assert_eq!(ok("var fs = []\nfor i in 0..3 { fs.push(fn() { i * i }) }\nmap(fs, fn(f) { f() })"), "[0, 1, 4]");
+        assert_eq!(ok("fn count(n: int) -> int {\n var t: int = 0\n for i in 0..n { for j in 0..=i { t = t + 1 } }\n t\n}\ncount(100)"), "5050");
+    }
+
+    #[test]
+    fn images() {
+        let (_turn, image) = image();
+        let ok = |src: &str| result(&image, src);
+        assert_eq!(ok("let img = image(4, 2)\nimg[1, 1] = vec3(1, 0.5, 0.25)\nimg[3, 0] = vec4(0.1, 0.2, 0.3, 0.4)\n(img, img[1, 1], img[3, 0], img[0, 0], img.width, img.height)"), "(<image 4x2>, vec4(1.0, 0.5, 0.25, 1.0), vec4(0.1, 0.2, 0.3, 0.4), vec4(0.0, 0.0, 0.0, 1.0), 4, 2)");
+        assert_eq!(ok("fn paint(img: image) {\n for y in 0..img.height {\n  for x in 0..img.width { img[x, y] = vec3(x, y, 0) * 0.25 + img[x, y].rgb }\n }\n}\npaint(img)\n(img[1, 1], img[2, 1].rg)"), "(vec4(1.25, 0.75, 0.25, 1.0), vec2(0.5, 0.25))");
+        let dir = Files::new("images", &[]);
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let png = dir.0.join("out.png");
+        assert_eq!(ok(&format!("img.save({:?})\nimg.save({:?})", png.display().to_string(), dir.0.join("out.ppm").display().to_string())), "");
+        let bytes = std::fs::read(&png).unwrap();
+        // The signature, then the header: 4 by 2, 8 bits, RGB.
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+        assert_eq!(&bytes[12..29], b"IHDR\0\0\0\x04\0\0\0\x02\x08\x02\0\0\0");
+        // The first row of pixels follows the zlib and block headers and the row's filter byte: (0,0) is black.
+        assert_eq!(&bytes[41..49], &[0x78, 0x01, 1, 26, 0, 229, 255, 0]);
+        assert_eq!(&bytes[49..55], &[0, 0, 0, 64, 0, 0]);
+        let ppm = std::fs::read(dir.0.join("out.ppm")).unwrap();
+        assert!(ppm.starts_with(b"P6\n4 2\n255\n") && ppm.len() == 11 + 24);
+    }
+
+    #[test]
+    fn reports_for_vectors_arrays_and_images() {
+        let mut wrong = Vec::new();
+        for (src, expected) in [
+            ("vec3(1, 2)", "error: `vec3` needs 3 numbers, or one number for every part, but it was given 2\n  at test.rhom:1:1\n  1 | vec3(1, 2)\n    | ^\n  hint: for example `vec3(1, 2, 3)` or `vec3(0)`; a vector counts for as many numbers as it has parts"),
+            ("vec3(1, \"two\", 3)", "error: `vec3` is made from numbers and vectors, but it was given a str\n  at test.rhom:1:1\n  1 | vec3(1, \"two\", 3)\n    | ^\n  hint: to read a number from text use `float(...)`"),
+            ("fn f(v: vec3) -> vec3 { v + vec2(1, 2) }", "error: `+` is not defined for a vec3 and a vec2\n  at test.rhom:1:27\n  1 | fn f(v: vec3) -> vec3 { v + vec2(1, 2) }\n    |                           ^\n  hint: the two vectors must have the same number of parts"),
+            ("fn f(a, b) { a + b }\nf(vec3(1), vec2(1))", "error: `+` is not defined for a vec3 and a vec2\n  at test.rhom:1:16\n  1 | fn f(a, b) { a + b }\n    |                ^\n  hint: the two vectors must have the same number of parts\n  backtrace:\n    [0] f          at test.rhom:1:16\n    [1] top level  at test.rhom:2:1"),
+            ("fn f(v: vec3, m: mat4) -> vec3 { v * m }", "error: `*` is not defined for a vec3 and a mat4\n  at test.rhom:1:36\n  1 | fn f(v: vec3, m: mat4) -> vec3 { v * m }\n    |                                    ^\n  hint: write the matrix on the left: `m * v`"),
+            ("vec3(1) < vec3(2)", "error: `<` is not defined for two vec3s\n  at test.rhom:1:9\n  1 | vec3(1) < vec3(2)\n    |         ^\n  hint: vectors have no order; compare their lengths, or one part: `a.x < b.x`"),
+            ("let v = vec3(1)\nv.w", "error: a vec3 has no part `w`\n  at test.rhom:2:2\n  2 | v.w\n    |  ^\n  hint: its parts are x, y, z (or rgb), and they can be combined, as in `.xy`"),
+            ("fn f(v: vec2) -> float { v.z }", "error: a vec2 has no part `z`\n  at test.rhom:1:27\n  1 | fn f(v: vec2) -> float { v.z }\n    |                           ^\n  hint: its parts are x, y (or rg), and they can be combined, as in `.xy`"),
+            ("var v: vec3 = vec3(1)\nv.xx = vec2(1)", "error: `xx` names a part twice, so it cannot be assigned\n  at test.rhom:2:2\n  2 | v.xx = vec2(1)\n    |  ^\n  hint: name each part once, as in `.xy`"),
+            ("var v: vec3 = vec3(1)\nv.xy = 3", "error: `.xy` must be given a vec2, but this is an int\n  at test.rhom:2:2\n  2 | v.xy = 3\n    |  ^\n  hint: the value on the right must have as many parts as are named"),
+            ("let v = vec3(1)\nv.x = 2", "error: `v` was declared with `let`, so its value cannot be changed\n  at test.rhom:2:1\n  2 | v.x = 2\n    | ^\n  hint: declare it with `var v = ...` if it needs to change"),
+            ("var v = vec3(1)\nv[0] = 2", "error: a part of a vec3 cannot be assigned by index here\n  at test.rhom:2:1\n  2 | v[0] = 2\n    | ^\n  hint: assign by name, as in `v.x = 1.0`, or give the variable its type (`var v: vec3 = ...`) so that the compiler knows it is not an array"),
+            ("fn f(v: vec3, i: int) -> float { v[i] }\nf(vec3(1), 3)", "error: index 3 is out of range for a vector of length 3\n  at test.rhom:1:34\n  1 | fn f(v: vec3, i: int) -> float { v[i] }\n    |                                  ^\n  hint: the indices of this vector go from 0 to 2\n  backtrace:\n    [0] f          at test.rhom:1:34\n    [1] top level  at test.rhom:2:1"),
+            ("fn f(v: vec3) -> float { length(v) }\nf(3)", "error: argument 1 of `f` must be a vec3, but this is an int\n  at test.rhom:2:3\n  2 | f(3)\n    |   ^\n  hint: make one with `vec3(...)`; `vec3(k)` gives every part the value k"),
+            ("fn f(v: vec3) -> float { v }", "error: the result of `f` must be a float, but this is a vec3\n  at test.rhom:1:24\n  1 | fn f(v: vec3) -> float { v }\n    |                        ^\n  hint: take one part of the vector, as in `v.x`, or its `length(v)`"),
+            ("dot(vec3(1), vec2(1))", "error: `dot` needs two vectors of one size, but it was given a vec3 and a vec2\n  at test.rhom:1:1\n  1 | dot(vec3(1), vec2(1))\n    | ^"),
+            ("normalize(5)", "error: `normalize` needs a vector, but it was given an int\n  at test.rhom:1:1\n  1 | normalize(5)\n    | ^\n  hint: make a vector with `vec3(x, y, z)`"),
+            ("cross(vec2(1), vec2(2))", "error: `cross` needs a vec3 as argument 1, but it was given a vec2\n  at test.rhom:1:1\n  1 | cross(vec2(1), vec2(2))\n    | ^"),
+            ("inverse(mat2(1, 2, 2, 4))", "error: this matrix has no inverse\n  at test.rhom:1:1\n  1 | inverse(mat2(1, 2, 2, 4))\n    | ^\n  hint: its determinant is 0: it flattens space, so what it does cannot be undone"),
+            ("mat3(1, 2, 3)", "error: `mat3` needs 9 numbers, column after column, but it was given 3\n  at test.rhom:1:1\n  1 | mat3(1, 2, 3)\n    | ^\n  hint: `mat3()` is the identity; `mat3(a, b, ...)` takes 3 vec3 columns or 9 numbers"),
+            ("let a = [1, 2, 3]\na[3]", "error: index 3 is out of range for an array of length 3\n  at test.rhom:2:1\n  2 | a[3]\n    | ^\n  hint: the indices of this array go from 0 to 2"),
+            ("fn f(a: [float], i: int) -> float { a[i] }\nf([1.0, 2.0], -1)", "error: index -1 is out of range for an array of length 2\n  at test.rhom:1:37\n  1 | fn f(a: [float], i: int) -> float { a[i] }\n    |                                     ^\n  hint: the indices of this array go from 0 to 1\n  backtrace:\n    [0] f          at test.rhom:1:37\n    [1] top level  at test.rhom:2:1"),
+            ("fn f(a: [float]) { a[5] = 1 }\nf([float]())", "error: index 5 is out of range for an array of length 0\n  at test.rhom:1:20\n  1 | fn f(a: [float]) { a[5] = 1 }\n    |                    ^\n  hint: the array is empty\n  backtrace:\n    [0] f          at test.rhom:1:20\n    [1] top level  at test.rhom:2:1"),
+            ("let a = [1, 2, 3]\na[1.5]", "error: an index must be an int, but this is a float\n  at test.rhom:2:1\n  2 | a[1.5]\n    | ^\n  hint: `int(...)` drops the part after the point"),
+            ("let a = [1, 2, 3]\na.push(\"four\")", "error: an element of an [int] array must be an int, but this is a str\n  at test.rhom:2:2\n  2 | a.push(\"four\")\n    |  ^\n  hint: this array holds only int values; an array made with `[any]()` can hold values of any type"),
+            ("fn f(a: [float]) { a }\nf([1, \"two\"])", "error: argument 1 of `f` must be a [float] array, but this is an [any] array\n  at test.rhom:2:3\n  2 | f([1, \"two\"])\n    |   ^\n  hint: this array can hold values of any type; make it with `[float]()` and `push`, or `[float](n, value)`, so that it holds only float values"),
+            ("fn f(a: [float]) { a }\nfn g(x) { f([x, 1]) }\ng(none)", "error: argument 1 of `f` must be a [float] array, but this is an [any] array\n  at test.rhom:2:13\n  2 | fn g(x) { f([x, 1]) }\n    |             ^\n  note: `f` is defined as `fn f(a: [float])`\n  hint: this array can hold values of any type; make it with `[float]()` and `push`, or `[float](n, value)`, so that it holds only float values\n  backtrace:\n    [0] g          at test.rhom:2:13\n    [1] top level  at test.rhom:3:1"),
+            ("fn f(a: [float]) { a.push(\"x\") }\nf([1.0])", "error: an element of a [float] array must be a float, but this is a str\n  at test.rhom:1:21\n  1 | fn f(a: [float]) { a.push(\"x\") }\n    |                     ^\n  hint: this array holds only float values; an array made with `[any]()` can hold values of any type\n  backtrace:\n    [0] f          at test.rhom:1:21\n    [1] top level  at test.rhom:2:1"),
+            ("fn f(a: [int]) -> int { a[0] }\nf([1.5])", "error: argument 1 of `f` must be an [int] array, but this is a [float] array\n  at test.rhom:2:3\n  2 | f([1.5])\n    |   ^\n  hint: the two arrays hold different types of element"),
+            ("let a = [1, 2]\na.length", "error: an array has no `length`\n  at test.rhom:2:2\n  2 | a.length\n    |  ^\n  hint: an array has `.len`; to call a function `length` on it, add the brackets: `.length()`"),
+            ("length([1, 2])", "error: `length` is the length of a vector; an array has `.len`\n  at test.rhom:1:1\n  1 | length([1, 2])\n    | ^\n  hint: write `a.len` for the number of elements"),
+            ("[1, 2] + [3]", "error: `+` is not defined for two arrays\n  at test.rhom:1:8\n  1 | [1, 2] + [3]\n    |        ^\n  hint: arithmetic does not work on a whole array; go through it with `for`, or use `map`"),
+            ("[1, 2] ++ 3", "error: `++` is not defined for an [int] array and an int\n  at test.rhom:1:8\n  1 | [1, 2] ++ 3\n    |        ^\n  hint: `++` joins two arrays; to add one value to an array use `push(array, value)`"),
+            ("[].pop()", "error: `pop` takes the last element of an array, but this array is empty\n  at test.rhom:1:3\n  1 | [].pop()\n    |   ^\n  hint: check `a.len > 0` first"),
+            ("[float](-1, 0.0)", "error: the length of an array must be an int that is not negative, but this is -1\n  at test.rhom:1:1\n  1 | [float](-1, 0.0)\n    | ^"),
+            ("struct P { x: float }\n[P](3)", "error: a P has no value to start from\n  at test.rhom:2:1\n  2 | [P](3)\n    | ^\n  hint: give the value that every element starts with: `[P](n, value)`"),
+            ("[float](1, 2, 3)", "error: an array is made with a length and a value for every element, but this gives 3 values\n  at test.rhom:1:1\n  1 | [float](1, 2, 3)\n    | ^\n  hint: write `[float](n, value)`, or `[float]()` for an empty array"),
+            ("[number](3)", "error: `number` is not a type that Rhom has\n  at test.rhom:1:2\n  1 | [number](3)\n    |  ^\n  hint: did you mean `int`? The types are int, float, bool, str, any, vec2, vec3, vec4, mat2, mat3, mat4, quat, image, arrays such as [float], and the structs you define"),
+            ("for x in 5 { print(x) }", "error: `for` goes through an array or a range, but this is an int\n  at test.rhom:1:10\n  1 | for x in 5 { print(x) }\n    |          ^\n  hint: to count, use a range: `for i in 0..n { ... }`"),
+            ("fn f(n: float) { for i in n { print(i) } }", "error: `for` goes through an array or a range, but this is a float\n  at test.rhom:1:27\n  1 | fn f(n: float) { for i in n { print(i) } }\n    |                           ^\n  hint: use an array, or a range such as `0..n`"),
+            ("for i in 0..2.5 { print(i) }", "error: the end of a range must be an int, but this is a float\n  at test.rhom:1:13\n  1 | for i in 0..2.5 { print(i) }\n    |             ^\n  hint: a float is not turned into an int automatically; `int(...)` drops the part after the point"),
+            ("for i in 0..10 step 0 { print(i) }", "error: the step of a range cannot be 0\n  at test.rhom:1:21\n  1 | for i in 0..10 step 0 { print(i) }\n    |                     ^\n  hint: the loop would never end; use a step such as 1 or -1"),
+            ("for x in [1, 2] step 2 { print(x) }", "error: `step` goes with a range\n  at test.rhom:1:22\n  1 | for x in [1, 2] step 2 { print(x) }\n    |                      ^\n  hint: write `for i in 0..n step 2 { ... }`"),
+            ("let r = 0..5", "error: a range can only be what a `for` loop goes through\n  at test.rhom:1:10\n  1 | let r = 0..5\n    |          ^\n  hint: write `for i in 0..n { ... }`; a range cannot be stored or passed yet"),
+            ("map([1, 2], 3)", "error: `map` needs a function to apply, but it was given an int\n  at test.rhom:1:1\n  1 | map([1, 2], 3)\n    | ^"),
+            ("filter([1, 2], fn(x) { x })", "error: the function given to `filter` must answer true or false, but it gave an int\n  at test.rhom:1:1\n  1 | filter([1, 2], fn(x) { x })\n    | ^"),
+            ("map([1, 2], fn(x) { x + \"a\" })", "error: `+` is not defined for an int and a str\n  at test.rhom:1:23\n  1 | map([1, 2], fn(x) { x + \"a\" })\n    |                       ^\n  hint: to join text use `++`, and turn the other value into text with `str(...)`\n  backtrace:\n    [0] this function  at test.rhom:1:23\n    [1] top level      at test.rhom:1:1"),
+            ("let img = image(4, 4)\nimg[4, 0]", "error: the pixel (4, 0) is outside this image of 4 by 4\n  at test.rhom:2:1\n  2 | img[4, 0]\n    | ^\n  hint: x goes from 0 to 3 and y from 0 to 3; (0, 0) is the top left"),
+            ("fn f(img: image) { img[0, 9] = vec3(1) }\nf(image(2, 2))", "error: the pixel (0, 9) is outside this image of 2 by 2\n  at test.rhom:1:20\n  1 | fn f(img: image) { img[0, 9] = vec3(1) }\n    |                    ^\n  hint: x goes from 0 to 1 and y from 0 to 1; (0, 0) is the top left\n  backtrace:\n    [0] f          at test.rhom:1:20\n    [1] top level  at test.rhom:2:1"),
+            ("let img = image(4, 4)\nimg[0, 0] = 1", "error: a pixel must be a vec3 or a vec4, but this is an int\n  at test.rhom:2:1\n  2 | img[0, 0] = 1\n    | ^\n  hint: a colour is `vec3(red, green, blue)` with parts from 0 to 1"),
+            ("let img = image(4, 4)\nimg[0]", "error: an image is indexed with two indices, x and y, but this gives 1\n  at test.rhom:2:1\n  2 | img[0]\n    | ^"),
+            ("image(0, 10)", "error: the width and height of an image must be ints from 1 to 32768, but this is 0\n  at test.rhom:1:1\n  1 | image(0, 10)\n    | ^"),
+            ("image(2, 2).save(\"picture.jpg\")", "error: `save` writes .png and .ppm files, but the name is \"picture.jpg\"\n  at test.rhom:1:12\n  1 | image(2, 2).save(\"picture.jpg\")\n    |            ^\n  hint: end the name with `.png`"),
+            ("image(2, 2).size", "error: an image has no `size`\n  at test.rhom:1:12\n  1 | image(2, 2).size\n    |            ^\n  hint: an image has `.width` and `.height`; to call a function `size` on it, add the brackets: `.size()`"),
+            ("fn f(p: vec) { p }", "error: `vec` is not a type that Rhom has\n  at test.rhom:1:6\n  1 | fn f(p: vec) { p }\n    |      ^\n  hint: did you mean `vec3`? The types are int, float, bool, str, any, vec2, vec3, vec4, mat2, mat3, mat4, quat, image, arrays such as [float], and the structs you define"),
+            ("3[0]", "error: this is an int, which cannot be indexed\n  at test.rhom:1:1\n  1 | 3[0]\n    | ^\n  hint: arrays, vectors, matrices and images can be indexed"),
+        ] {
+            reports(&mut wrong, src, expected);
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+    }
+
+    #[test]
+    fn the_ray_tracer_is_edited_while_it_draws() {
+        let (_turn, image) = image();
+        let image = Arc::new(image);
+        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/raytracer.rhom");
+        let module = image.load_program(&example).unwrap();
+        let ok = |src: &str| match image.eval_in(src, "t", &module) {
+            Ok(text) => text.unwrap_or_default(),
+            Err(d) => format!("error: {}", d.msg),
+        };
+        // One frame: sky at the top, the red sphere in the middle, its shadow darker than the ground beside it.
+        assert_eq!(ok("let img = image(120, 80)\nrender(scene(), img, 0.8)\nlet sky_pixel = img[60, 2]\nlet ball = img[60, 38]\n(sky_pixel.b > sky_pixel.r, ball.r > ball.g + 0.1, img[44, 52].g < img[20, 75].g - 0.2)"), "(true, true, true)");
+        // A loop that draws frame after frame, and shows the top-left pixel of each.
+        image.eval_in("var corner = vec4(0)\nvar frames = 0\nfn draw() {\n let img = image(60, 40)\n let spheres = scene()\n loop {\n  render(spheres, img, frames * 0.1)\n  corner = img[0, 0]\n  frames = frames + 1\n }\n}", "t", &module).unwrap();
+        let drawing = {
+            let (image, module) = (image.clone(), module.clone());
+            std::thread::spawn(move || image.eval_in("draw()", "t", &module).unwrap_err())
+        };
+        let wait_for = |what: &str| {
+            for _ in 0..2000 {
+                if ok(what) == "true" {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            panic!("never true: {what}");
+        };
+        wait_for("frames > 2 && corner.b > corner.r");
+        // The sky is given a new definition while the loop draws: the frames that follow are red.
+        image.eval_in("fn sky(dir: vec3) -> vec3 { vec3(1, 0, 0) }", "t", &module).unwrap();
+        wait_for("corner == vec4(1, 0, 0, 1)");
+        runtime::interrupt();
+        assert!(drawing.join().unwrap().interrupted);
+    }
+
+    #[test]
     fn a_backtrace_names_the_calls_that_led_to_an_error() {
         let mut wrong = Vec::new();
         reports(&mut wrong, "fn area(r) {\n    3 * r * r\n}\nfn total(a, b) { area(a) + area(b) }\nfn report() {\n    print(total(1, \"two\"))\n}\nreport()", "error: `*` is not defined for an int and a str\n  at test.rhom:2:7\n  2 |     3 * r * r\n    |       ^\n  hint: a str is text, not a number; `int(...)` or `float(...)` reads a number from text\n  backtrace:\n    [0] area       at test.rhom:2:7\n    [1] total      at test.rhom:4:28\n    [2] report     at test.rhom:6:11\n    [3] top level  at test.rhom:8:1");
         reports(&mut wrong, "fn half(x: float) -> float { x / 2 }\nfn run(f, v) { f(v) }\nrun(half, \"ten\")", "error: parameter `x` of `half` must be a float, but this is a str\n  at test.rhom:2:16\n  2 | fn run(f, v) { f(v) }\n    |                ^\n  note: `half` is defined as `fn half(x: float) -> float`\n  hint: to read a number from text use `int(...)` or `float(...)`\n  backtrace:\n    [0] run        at test.rhom:2:16\n    [1] top level  at test.rhom:3:1");
-        reports(&mut wrong, "fn root(x) { sqrt(x) }\nroot(none)", "error: `sqrt` needs a number, but it was given none\n  at test.rhom:1:14\n  1 | fn root(x) { sqrt(x) }\n    |              ^\n  backtrace:\n    [0] root       at test.rhom:1:14\n    [1] top level  at test.rhom:2:1");
+        reports(&mut wrong, "fn root(x) { sqrt(x) }\nroot(none)", "error: `sqrt` needs a number or a vector, but it was given none\n  at test.rhom:1:14\n  1 | fn root(x) { sqrt(x) }\n    |              ^\n  backtrace:\n    [0] root       at test.rhom:1:14\n    [1] top level  at test.rhom:2:1");
         assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
     }
 
@@ -953,7 +1146,7 @@ pub(crate) mod tests {
         reports(&mut wrong, "var total = 0\ntotl = 5",
             "error: `totl` is not defined, so it cannot be assigned\n  at test.rhom:2:1\n  2 | totl = 5\n    | ^\n  hint: did you mean `total`?");
         reports(&mut wrong, "fn area(r: number) { r }",
-            "error: `number` is not a type that Rhom has yet\n  at test.rhom:1:9\n  1 | fn area(r: number) { r }\n    |         ^\n  hint: did you mean `int`? The types so far are int, float, bool, str, any and the structs you define");
+            "error: `number` is not a type that Rhom has\n  at test.rhom:1:9\n  1 | fn area(r: number) { r }\n    |         ^\n  hint: did you mean `int`? The types are int, float, bool, str, any, vec2, vec3, vec4, mat2, mat3, mat4, quat, image, arrays such as [float], and the structs you define");
         reports(&mut wrong, "fn area(r: float) -> float { r * r }\narea(\"big\")",
             "error: argument 1 of `area` must be a float, but this is a str\n  at test.rhom:2:6\n  2 | area(\"big\")\n    |      ^\n  hint: to read a number from text use `int(...)` or `float(...)`");
         reports(&mut wrong, "fn f(n: int) -> int {\n    if n { 1 } else { 2 }\n}",
@@ -962,8 +1155,8 @@ pub(crate) mod tests {
             "error: the result of `f` must be an int, but this is a str\n  at test.rhom:1:15\n  1 | fn f() -> int { \"text\" }\n    |               ^\n  hint: to read a number from text use `int(...)` or `float(...)`");
         reports(&mut wrong, "break",
             "error: `break` is not inside a loop\n  at test.rhom:1:1\n  1 | break\n    | ^\n  hint: `break` leaves a `while` or a `loop`; to leave a function use `return`");
-        reports(&mut wrong, "[1, 2]",
-            "error: arrays and maps are not part of Rhom yet\n  at test.rhom:1:1\n  1 | [1, 2]\n    | ^");
+        reports(&mut wrong, "[\"a\": 1]",
+            "error: maps are not part of Rhom yet\n  at test.rhom:1:1\n  1 | [\"a\": 1]\n    | ^");
         assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
     }
 
@@ -993,7 +1186,7 @@ pub(crate) mod tests {
         reports(&mut wrong, "let (a, b) = (1, 2, 3)",
             "error: the value (1, 2, 3) does not fit the pattern on the left of `=`\n  at test.rhom:1:1\n  1 | let (a, b) = (1, 2, 3)\n    | ^\n  hint: the pattern and the tuple must have the same number of parts, and any literal in the pattern must be equal");
         reports(&mut wrong, "sqrt(\"nine\")",
-            "error: `sqrt` needs a number, but it was given a str\n  at test.rhom:1:1\n  1 | sqrt(\"nine\")\n    | ^\n  hint: to read a number from text use `int(...)` or `float(...)`");
+            "error: `sqrt` needs a number or a vector, but it was given a str\n  at test.rhom:1:1\n  1 | sqrt(\"nine\")\n    | ^\n  hint: to read a number from text use `int(...)` or `float(...)`");
         reports(&mut wrong, "let label = \"rays: \" ++ 12",
             "error: `++` is not defined for a str and an int\n  at test.rhom:1:22\n  1 | let label = \"rays: \" ++ 12\n    |                      ^\n  hint: `++` joins two strings; turn the other value into text with `str(...)`");
         assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));

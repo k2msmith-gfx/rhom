@@ -19,6 +19,36 @@ pub const ERROR: u64 = 8;
 /// A struct value: a pointer to a `types::StructObj`.
 pub const STRUCT: u64 = 9;
 
+/// A vector, quaternion or matrix: a pointer to its `f32`s on the heap.
+pub const VEC2: u64 = 10;
+pub const VEC3: u64 = 11;
+pub const VEC4: u64 = 12;
+pub const QUAT: u64 = 13;
+pub const MAT2: u64 = 14;
+pub const MAT3: u64 = 15;
+pub const MAT4: u64 = 16;
+/// A pointer to a `graphics::ArrayObj`.
+pub const ARRAY: u64 = 17;
+/// A pointer to a `graphics::ImageObj`.
+pub const IMAGE: u64 = 18;
+
+/// How many `f32`s a value with this tag holds.
+pub fn float_count(tag: u64) -> usize {
+    match tag {
+        VEC2 => 2,
+        VEC3 => 3,
+        VEC4 | QUAT | MAT2 => 4,
+        MAT3 => 9,
+        MAT4 => 16,
+        _ => 0,
+    }
+}
+
+/// An `f32` as it is printed: `0.1`, `2.0`.
+pub fn show_f32(x: f32) -> String {
+    format!("{x:?}")
+}
+
 /// Two machine words, so the C ABI passes and returns it in registers.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -49,6 +79,7 @@ pub struct Closure {
 /// `Closure::arity` of a built-in that takes any number of arguments.
 pub const VARIADIC: u64 = u64::MAX;
 
+use crate::graphics::{ArrayObj, ImageObj};
 use crate::types::{StructDef, StructObj};
 
 pub fn leak<T>(x: T) -> *const T {
@@ -118,6 +149,31 @@ impl Value {
         unsafe { &*(self.bits as *const StructObj) }
     }
 
+    /// A vector, quaternion or matrix with the given tag.
+    pub fn floats(tag: u64, xs: &[f32]) -> Value {
+        debug_assert_eq!(xs.len(), float_count(tag));
+        Value { tag, bits: xs.to_vec().leak().as_ptr() as u64 }
+    }
+
+    pub fn as_floats(&self) -> &'static [f32] {
+        unsafe { std::slice::from_raw_parts(self.bits as *const f32, float_count(self.tag)) }
+    }
+
+    pub fn is_floats(&self) -> bool {
+        (VEC2..=MAT4).contains(&self.tag)
+    }
+
+    #[allow(clippy::mut_from_ref)]
+    pub fn as_array(&self) -> &'static mut ArrayObj {
+        debug_assert_eq!(self.tag, ARRAY);
+        unsafe { &mut *(self.bits as *mut ArrayObj) }
+    }
+
+    pub fn as_image(&self) -> &'static ImageObj {
+        debug_assert_eq!(self.tag, IMAGE);
+        unsafe { &*(self.bits as *const ImageObj) }
+    }
+
     pub fn fields(&self) -> &'static [Value] {
         let s = self.as_struct();
         unsafe { std::slice::from_raw_parts(s.fields, s.def.fields.len()) }
@@ -133,6 +189,15 @@ impl Value {
             FN => "fn",
             TUPLE => "tuple",
             STRUCT => self.as_struct().def.name.as_str(),
+            VEC2 => "vec2",
+            VEC3 => "vec3",
+            VEC4 => "vec4",
+            QUAT => "quat",
+            MAT2 => "mat2",
+            MAT3 => "mat3",
+            MAT4 => "mat4",
+            ARRAY => "array",
+            IMAGE => "image",
             _ => "internal",
         }
     }
@@ -151,6 +216,17 @@ impl Value {
                 let items: Vec<String> = self.fields().iter().map(Value::repr).collect();
                 format!("{}({})", self.as_struct().def.name, items.join(", "))
             }
+            // A vector is shown as the call that makes it; a matrix column after column.
+            VEC2..=MAT4 => {
+                let items: Vec<String> = self.as_floats().iter().map(|x| show_f32(*x)).collect();
+                format!("{}({})", self.type_name(), items.join(", "))
+            }
+            ARRAY => {
+                let a = self.as_array();
+                let items: Vec<String> = (0..a.len as usize).map(|i| a.get(i).repr()).collect();
+                format!("[{}]", items.join(", "))
+            }
+            IMAGE => format!("<image {}x{}>", self.as_image().width, self.as_image().height),
             _ => self.display(),
         }
     }
@@ -168,7 +244,7 @@ impl Value {
                 let name = self.as_closure().name;
                 if name.is_null() { "<fn>".into() } else { format!("<fn {}>", unsafe { &*name }) }
             }
-            TUPLE | STRUCT => self.repr(),
+            TUPLE | STRUCT | VEC2..=IMAGE => self.repr(),
             _ => "<internal>".into(),
         }
     }

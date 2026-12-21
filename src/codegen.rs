@@ -33,7 +33,8 @@
 use crate::ast::*;
 use crate::diag::{nearest, Diagnostic, Pos};
 use crate::runtime::{self as rt, FrameInfo, Global, LiveLocal, LocalInfo, BINARY_OPS, UNARY_OPS};
-use crate::types::{choose, Case, Choice, Generic, GenericState, StructDef, Ty};
+use crate::graphics as gfx;
+use crate::types::{array_of, choose, Case, Choice, Generic, GenericState, StructDef, Ty};
 use crate::value::{self, leak};
 use inkwell::basic_block::BasicBlock;
 use inkwell::builder::{Builder, BuilderError};
@@ -54,6 +55,8 @@ impl From<BuilderError> for Diagnostic {
 }
 
 type R<T> = Result<T, Diagnostic>;
+
+mod vector;
 
 // The image's names
 
@@ -134,6 +137,15 @@ impl Globals {
         module.to_string()
     }
 
+    /// The module that holds `name` when it is written `q.name`, where `q` stands for `module`.
+    pub fn qualified(&self, module: &str, name: &str) -> String {
+        if self.get(module, name).is_some_and(|g| g.declared) || !self.get(PRELUDE, name).is_some_and(|g| g.declared) {
+            module.to_string()
+        } else {
+            PRELUDE.to_string()
+        }
+    }
+
     /// The names that can be written in a module, without the operators.
     pub fn visible(&self, module: &str) -> Vec<String> {
         let declared = |m: &str| {
@@ -151,6 +163,9 @@ impl Globals {
         let loading = self.modules.get(module).is_some_and(|m| m.loading);
         match self.get(module, name) {
             Some(g) if g.declared && (g.public || module == from) => Ok(()),
+            // A module that gives a built-in function a definition for its own type has
+            // no function of its own by that name: the name means the built-in.
+            None | Some(GlobalInfo { declared: false, .. }) if !loading && self.get(PRELUDE, name).is_some_and(|g| g.declared && g.generic.is_some()) => Ok(()),
             Some(g) if g.declared => Err(Diagnostic::new(format!("`{name}` is private to the module `{module}`"), pos)
                 .hint(format!("to use it from other modules, write `pub` before its definition in `{module}`"))),
             // Two modules may import each other; the name may be defined further down the file.
@@ -251,6 +266,7 @@ pub struct Codegen<'c, 'g> {
     i64t: IntType<'c>,
     bool_t: IntType<'c>,
     f64t: FloatType<'c>,
+    f32t: FloatType<'c>,
     ptr_t: PointerType<'c>,
     code_ty: FunctionType<'c>,
     frames: Vec<Frame<'c>>,
@@ -292,6 +308,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
             code_ty: value_ty.fn_type(&[ptr_t.into(), i64t.into(), ptr_t.into()], false),
             bool_t: ctx.bool_type(),
             f64t: ctx.f64_type(),
+            f32t: ctx.f32_type(),
             ctx,
             globals,
             value_ty,
@@ -336,10 +353,12 @@ impl<'c, 'g> Codegen<'c, 'g> {
     fn lty(&self, ty: Ty) -> BasicTypeEnum<'c> {
         match ty {
             Ty::Any => self.value_ty.into(),
-            // A str and a struct are pointers to heap objects.
-            Ty::Int | Ty::Str | Ty::Struct(_) => self.i64t.into(),
+            // A str, a struct, an array and an image are pointers to heap objects.
+            Ty::Int | Ty::Str | Ty::Struct(_) | Ty::Array(_) | Ty::Image => self.i64t.into(),
             Ty::Float => self.f64t.into(),
             Ty::Bool => self.bool_t.into(),
+            // A vector, a quaternion and a matrix are SIMD vectors of floats.
+            Ty::Vec(_) | Ty::Quat | Ty::Mat(_) => self.f32t.vec_type(ty.floats()).into(),
         }
     }
 
@@ -380,7 +399,25 @@ impl<'c, 'g> Codegen<'c, 'g> {
 
     /// The type an annotation names.
     fn annotation(&self, ty: &Type, pos: Pos) -> R<Ty> {
-        const KNOWN: [(&str, Ty); 5] = [("int", Ty::Int), ("float", Ty::Float), ("bool", Ty::Bool), ("str", Ty::Str), ("any", Ty::Any)];
+        const KNOWN: [(&str, Ty); 13] = [
+            ("int", Ty::Int),
+            ("float", Ty::Float),
+            ("bool", Ty::Bool),
+            ("str", Ty::Str),
+            ("any", Ty::Any),
+            ("vec2", Ty::Vec(2)),
+            ("vec3", Ty::Vec(3)),
+            ("vec4", Ty::Vec(4)),
+            ("mat2", Ty::Mat(2)),
+            ("mat3", Ty::Mat(3)),
+            ("mat4", Ty::Mat(4)),
+            ("quat", Ty::Quat),
+            ("image", Ty::Image),
+        ];
+        const TYPES: &str = "int, float, bool, str, any, vec2, vec3, vec4, mat2, mat3, mat4, quat, image, arrays such as [float], and the structs you define";
+        if let Type::Array(elem) = ty {
+            return Ok(array_of(self.annotation(elem, pos)?));
+        }
         let text = ty.to_string();
         if let Some((_, known)) = KNOWN.iter().find(|(name, _)| *name == text) {
             return Ok(*known);
@@ -397,15 +434,18 @@ impl<'c, 'g> Codegen<'c, 'g> {
         let other = match text.as_str() {
             "string" | "String" | "text" | "char" => Some("str"),
             "integer" | "Int" | "long" | "i64" | "number" => Some("int"),
-            "double" | "Float" | "f64" | "real" => Some("float"),
+            "double" | "Float" | "f64" | "f32" | "real" => Some("float"),
             "boolean" | "Bool" => Some("bool"),
+            "vec" | "vector" | "Vec3" | "vec3d" | "color" | "colour" | "point" => Some("vec3"),
+            "matrix" | "mat" | "Mat4" => Some("mat4"),
+            "array" | "list" | "Array" | "List" => Some("[float]"),
             _ => nearest(&text, KNOWN.iter().map(|(name, _)| *name).chain(structs)),
         };
         let hint = match other {
-            Some(name) => format!("did you mean `{name}`? The types so far are int, float, bool, str, any and the structs you define"),
-            None => "the types so far are int, float, bool, str, any and the structs you define; a struct must be defined before it is used as a type".to_string(),
+            Some(name) => format!("did you mean `{name}`? The types are {TYPES}"),
+            None => format!("the types are {TYPES}; a struct must be defined before it is used as a type"),
         };
-        Err(Diagnostic::new(format!("`{text}` is not a type that Rhom has yet"), pos).hint(hint))
+        Err(Diagnostic::new(format!("`{text}` is not a type that Rhom has"), pos).hint(hint))
     }
 
     fn annotated(&self, ty: &Option<Type>, pos: Pos) -> R<Ty> {
@@ -471,9 +511,15 @@ impl<'c, 'g> Codegen<'c, 'g> {
     fn boxed(&self, tv: TV<'c>) -> R<Any<'c>> {
         let bits = match tv.ty {
             Ty::Any => return Ok(tv.v.into_struct_value()),
-            Ty::Int | Ty::Str | Ty::Struct(_) => tv.v.into_int_value(),
+            Ty::Int | Ty::Str | Ty::Struct(_) | Ty::Array(_) | Ty::Image => tv.v.into_int_value(),
             Ty::Float => self.b.build_bit_cast(tv.v, self.i64t, "bits")?.into_int_value(),
             Ty::Bool => self.b.build_int_z_extend(tv.v.into_int_value(), self.i64t, "bits")?,
+            // The floats are copied to the heap.
+            Ty::Vec(_) | Ty::Quat | Ty::Mat(_) => {
+                let slot = self.alloca(self.lty(tv.ty), "floats")?;
+                self.b.build_store(slot, tv.v)?;
+                self.bits(self.rt(gfx::rhom_floats as *const () as usize, &[self.int(tv.ty.tag()), self.to_int(slot)?])?)?
+            }
         };
         self.make(self.int(tv.ty.tag()), bits)
     }
@@ -483,7 +529,8 @@ impl<'c, 'g> Codegen<'c, 'g> {
         let bits = self.bits(v)?;
         Ok(match ty {
             Ty::Any => v.into(),
-            Ty::Int | Ty::Str | Ty::Struct(_) => bits.into(),
+            Ty::Int | Ty::Str | Ty::Struct(_) | Ty::Array(_) | Ty::Image => bits.into(),
+            Ty::Vec(_) | Ty::Quat | Ty::Mat(_) => self.load_floats(self.to_ptr(bits)?, ty)?,
             Ty::Float => self.b.build_bit_cast(bits, self.f64t, "f")?,
             Ty::Bool => self.b.build_int_compare(IntPredicate::NE, bits, self.int(0), "b")?.into(),
         })
@@ -664,6 +711,10 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 let answer = self.rt(rt::rhom_instance as *const () as usize, &[tag, bits, self.addr(def)])?;
                 self.b.build_int_compare(IntPredicate::NE, self.bits(answer)?, self.int(0), "fits")?
             }
+            Ty::Array(elem) => {
+                let answer = self.rt(gfx::rhom_is_array as *const () as usize, &[tag, bits, self.addr(elem)])?;
+                self.b.build_int_compare(IntPredicate::NE, self.bits(answer)?, self.int(0), "fits")?
+            }
             ty => is(ty.tag())?,
         })
     }
@@ -761,6 +812,10 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 let what = self.text(what);
                 let (helper, args) = match to {
                     Ty::Struct(def) => (rt::rhom_expected_struct as *const () as usize, vec![tag, bits, what, self.addr(def), self.loc(pos)]),
+                    Ty::Array(_) => {
+                        let ty: &'static Ty = Box::leak(Box::new(to));
+                        (rt::rhom_expected_array as *const () as usize, vec![tag, bits, what, self.addr(ty), self.loc(pos)])
+                    }
                     _ => (rt::rhom_expected as *const () as usize, vec![tag, bits, what, self.loc_with(pos, to.tag())]),
                 };
                 self.raise_or(fits, helper, &args, to, |cg| cg.from_any(v, to))
@@ -979,8 +1034,8 @@ impl<'c, 'g> Codegen<'c, 'g> {
         }
         let result = match &body.kind {
             ExprKind::Let { mutable, pattern, ty, value } if top => {
-                let tv = self.expr(value)?;
                 let declared = ty.as_ref().map(|t| self.annotation(t, body.pos)).transpose()?;
+                let tv = self.let_value(value, declared)?;
                 self.bind(pattern, tv, *mutable, true, declared, body.pos)?;
                 self.none()
             }
@@ -1034,10 +1089,13 @@ impl<'c, 'g> Codegen<'c, 'g> {
             return Ok((ptys, rty, 0));
         }
         // Two structs of one name are different types, so a struct is named by its address.
-        let name = |t: &Ty| match t {
-            Ty::Struct(def) => format!("{}@{:p}", def.name, *def),
-            t => t.name(),
-        };
+        fn name(t: &Ty) -> String {
+            match t {
+                Ty::Struct(def) => format!("{}@{:p}", def.name, *def),
+                Ty::Array(elem) => format!("[{}]", name(elem)),
+                t => t.name(),
+            }
+        }
         let text = format!("{}->{}", ptys.iter().map(name).collect::<Vec<_>>().join(","), name(&rty));
         Ok((ptys, rty, rt::signature_id(&text)))
     }
@@ -1106,10 +1164,13 @@ impl<'c, 'g> Codegen<'c, 'g> {
             if operator || own_struct {
                 return Ok(theirs);
             }
-            let whose = if home == PRELUDE { "a built-in function".to_string() } else { format!("a function of the module `{home}`") };
-            return Err(Diagnostic::new(format!("`{name}` is {whose}, and this definition would change what it does"), pos).hint(format!(
-                "give your function another name. To make `{name}` work for a struct of this module, give a parameter that struct's type"
-            )));
+            // Any other definition of a built-in's name is a new function of this
+            // module, which the module then means by the name.
+            if home != PRELUDE {
+                return Err(Diagnostic::new(format!("`{name}` is a function of the module `{home}`, and this definition would change what it does"), pos).hint(format!(
+                    "give your function another name. To make `{name}` work for a struct of this module, give a parameter that struct's type"
+                )));
+            }
         }
         home = self.home.clone();
         let public = self.public;
@@ -1242,6 +1303,18 @@ impl<'c, 'g> Codegen<'c, 'g> {
         if let Some(def) = strukt {
             return self.construct(def, args, arg_pos, pos);
         }
+        // A built-in on values of known types: inline code, or at least a result of a known type.
+        if home == PRELUDE {
+            if let Some(inline) = self.intrinsic(name, args, pos)? {
+                return Ok(inline);
+            }
+            let types: Vec<Ty> = args.iter().map(|a| a.ty).collect();
+            if let Some(ty) = gfx::result_type(name, &types) {
+                let f = self.read_global(home, name, pos)?;
+                let result = any(self.generic_call(f, args, pos)?);
+                return Ok(TV { ty, v: self.coerce(result, ty, &format!("the result of `{name}`"), pos)? });
+            }
+        }
         if let Some(generic) = generic {
             let (cases, stamp, single) = self.cases_of(generic);
             let right_count: Vec<&'static Case> = cases.iter().copied().filter(|c| c.variadic || c.params.len() == args.len()).collect();
@@ -1365,6 +1438,19 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 let v = self.rt(rt::rhom_field as *const () as usize, &[tag, bits, self.text(name), self.loc(pos)])?;
                 Ok(any(self.check(v)?))
             }
+            Ty::Vec(_) | Ty::Quat => self.swizzle(object, name, pos),
+            Ty::Array(_) | Ty::Image => {
+                let word = match (object.ty, name) {
+                    (Ty::Array(_), "len") | (Ty::Image, "height") => 1,
+                    (Ty::Image, "width") => 0,
+                    _ => {
+                        let (msg, hint) = gfx::no_member(object.ty.kind(), name);
+                        return Err(Diagnostic::new(msg, pos).hint(hint));
+                    }
+                };
+                let at = self.word(self.to_ptr(object.v.into_int_value())?, word)?;
+                Ok(TV { ty: Ty::Int, v: self.b.build_load(self.i64t, at, name)? })
+            }
             other => {
                 let (msg, hint) = rt::no_fields(other.kind(), name);
                 Err(Diagnostic::new(msg, pos).hint(hint))
@@ -1392,6 +1478,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 let made = self.rt(rt::rhom_with_named as *const () as usize, &[o_tag, o_bits, self.text(name), tag, bits, self.loc(pos)])?;
                 Ok(any(self.check(made)?))
             }
+            Ty::Vec(_) | Ty::Quat => self.with_swizzle(object, name, v, value_pos, pos),
             other => {
                 let (msg, hint) = rt::no_fields(other.kind(), name);
                 Err(Diagnostic::new(msg, pos).hint(hint))
@@ -1470,8 +1557,13 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 self.assign(object, changed, value_pos, pos)
             }
             ExprKind::Index { object, args } => {
-                let mut all = vec![self.expr(object)?];
-                all.extend(self.exprs(args)?);
+                let whole = self.expr(object)?;
+                let indices = self.exprs(args)?;
+                if self.index_assign(object, whole, args, &indices, v, value_pos, pos)? {
+                    return Ok(());
+                }
+                let mut all = vec![whole];
+                all.extend(indices);
                 all.push(v);
                 let mut places = vec![object.pos];
                 places.extend(args.iter().map(|a| a.pos));
@@ -1570,6 +1662,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
             ("-", Ty::Int) => TV { ty: Ty::Int, v: self.b.build_int_neg(tv.v.into_int_value(), "neg")?.into() },
             ("-", Ty::Float) => TV { ty: Ty::Float, v: self.b.build_float_neg(tv.v.into_float_value(), "neg")?.into() },
             ("!", Ty::Bool) => TV { ty: Ty::Bool, v: self.b.build_not(tv.v.into_int_value(), "not")?.into() },
+            ("-", ty) if ty.floats() > 0 => TV { ty, v: self.b.build_float_neg(tv.v.into_vector_value(), "neg")?.into() },
             // For a struct the definition, if there is one, is found when the code runs.
             (_, Ty::Any | Ty::Struct(_)) => {
                 let code = UNARY_OPS.iter().position(|o| *o == op).unwrap() as u64;
@@ -1599,6 +1692,13 @@ impl<'c, 'g> Codegen<'c, 'g> {
         let structs = matches!(a.ty, Ty::Struct(_)) || matches!(b.ty, Ty::Struct(_));
         if structs {
             if let Some(result) = self.user_operator(op, &[a, b], pos)? {
+                return Ok(result);
+            }
+        }
+
+        // Vectors, quaternions and matrices: SIMD arithmetic.
+        if a.ty.floats() > 0 || b.ty.floats() > 0 {
+            if let Some(result) = self.vector_binary(op, a, b, pos)? {
                 return Ok(result);
             }
         }
@@ -1674,7 +1774,8 @@ impl<'c, 'g> Codegen<'c, 'g> {
         // The rest is decided when the code runs, unless the types are known and no definition can fit.
         let dynamic = a.ty == Ty::Any || b.ty == Ty::Any || structs;
         let strings = a.ty == Ty::Str && b.ty == Ty::Str && !arithmetic;
-        if !(dynamic || equality || strings) {
+        let arrays = matches!((a.ty, b.ty), (Ty::Array(_), Ty::Array(_))) && op == "++";
+        if !(dynamic || equality || strings || arrays) {
             let (msg, hint) = rt::no_binary(op, a.ty.kind(), b.ty.kind());
             let d = Diagnostic::new(msg, pos);
             return Err(hint.map_or(d.clone(), |h| d.hint(h)));
@@ -1687,7 +1788,10 @@ impl<'c, 'g> Codegen<'c, 'g> {
         let v = self.rt(rt::rhom_binary as *const () as usize, &[self.loc_with(pos, code), a_tag, a_bits, b_tag, b_bits])?;
         // What the operator gives is known even when its operands are not.
         Ok(match op {
-            "++" => TV { ty: Ty::Str, v: self.recover(v, Ty::Str, "the result of `++`")? },
+            // Two strings give a string, and two arrays of one type an array of that type.
+            "++" if a.ty == Ty::Str || b.ty == Ty::Str => TV { ty: Ty::Str, v: self.recover(v, Ty::Str, "the result of `++`")? },
+            "++" if arrays && a.ty == b.ty => TV { ty: a.ty, v: self.recover(v, a.ty, "the result of `++`")? },
+            "++" => any(self.check(v)?),
             _ if arithmetic => any(self.check(v)?),
             _ => TV { ty: Ty::Bool, v: self.recover(v, Ty::Bool, &format!("the result of `{op}`"))? },
         })
@@ -1769,7 +1873,9 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 args.extend(rest.iter().cloned());
                 self.expr(&Expr { kind: ExprKind::Call { callee, args }, pos: right.pos })?
             }
-            ExprKind::Binary { op: ".." | "..=", .. } => return not_yet("ranges are"),
+            ExprKind::Binary { op: ".." | "..=", .. } => {
+                return Err(Diagnostic::new("a range can only be what a `for` loop goes through", pos).hint("write `for i in 0..n { ... }`; a range cannot be stored or passed yet"))
+            }
             ExprKind::Binary { op, left, right } => {
                 let a = self.expr(left)?;
                 let b = self.expr(right)?;
@@ -1777,11 +1883,22 @@ impl<'c, 'g> Codegen<'c, 'g> {
             }
             ExprKind::Call { callee, args } => {
                 let arg_pos: Vec<Pos> = args.iter().map(|a| a.pos).collect();
+                // `[float](n, 0.0)` makes an array of a given type.
+                if let ExprKind::Array(items) = &callee.kind {
+                    if let [item] = &items[..] {
+                        if let Some(elem) = type_in_brackets(item) {
+                            let elem = self.annotation(&elem, item.pos)?;
+                            let values = self.exprs(args)?;
+                            return self.array_filled(elem, &values, pos);
+                        }
+                    }
+                }
                 if let ExprKind::Field { object, name } = &callee.kind {
                     // `m.f(x)` calls `f` of the imported module `m`.
                     if let ExprKind::Name(q) = &object.kind {
                         if let Some(module) = self.qualifier(q) {
                             self.globals.check_export(&self.home, &module, name, callee.pos)?;
+                            let module = self.globals.qualified(&module, name);
                             let values = self.exprs(args)?;
                             return self.call_global(&module, name, &values, &arg_pos, pos);
                         }
@@ -1807,6 +1924,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 if let ExprKind::Name(q) = &object.kind {
                     if let Some(module) = self.qualifier(q) {
                         self.globals.check_export(&self.home, &module, name, pos)?;
+                        let module = self.globals.qualified(&module, name);
                         return Ok(any(self.read_global(&module, name, pos)?));
                     }
                 }
@@ -1814,9 +1932,14 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 self.field(whole, name, pos)?
             }
             ExprKind::Index { object, args } => {
-                // `a[i, j]` calls the function `[]` with `a`, `i` and `j`.
-                let mut all = vec![self.expr(object)?];
-                all.extend(self.exprs(args)?);
+                let whole = self.expr(object)?;
+                let indices = self.exprs(args)?;
+                if let Some(found) = self.index(whole, args, &indices, pos)? {
+                    return Ok(found);
+                }
+                // Otherwise `a[i, j]` calls the function `[]` with `a`, `i` and `j`.
+                let mut all = vec![whole];
+                all.extend(indices);
                 let mut places = vec![object.pos];
                 places.extend(args.iter().map(|a| a.pos));
                 self.call_global(PRELUDE, "[]", &all, &places, pos)?
@@ -1876,8 +1999,8 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 any(self.closure(def, &ptys, rty, id)?)
             }
             ExprKind::Let { mutable, pattern, ty, value } => {
-                let tv = self.expr(value)?;
                 let declared = ty.as_ref().map(|t| self.annotation(t, pos)).transpose()?;
+                let tv = self.let_value(value, declared)?;
                 self.bind(pattern, tv, *mutable, false, declared, pos)?;
                 self.none()
             }
@@ -1961,13 +2084,27 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 self.ret_ok(v, ret)?;
                 self.after_jump()
             }
-            ExprKind::For { .. } => return not_yet("`for` loops are"),
-            ExprKind::Array(_) | ExprKind::Map(_) => return not_yet("arrays and maps are"),
+            ExprKind::For { pattern, iter, step, body } => self.for_loop(pattern, iter, step.as_deref(), body, pos)?,
+            ExprKind::Array(items) => self.array_literal(items, None)?,
+            ExprKind::Map(_) => return not_yet("maps are"),
             ExprKind::Struct(_) => return top_only("a `struct`", "move the `struct` out, above the function that uses it"),
             ExprKind::Pub(_) => return top_only("`pub`", "only a definition at the top level of a file can be used by other modules"),
             ExprKind::Import { .. } => return top_only("an `import`", "put the imports at the top of the file"),
             ExprKind::In(_) | ExprKind::Reload(_) | ExprKind::Reset(_) => return top_only("this", "type it at the prompt on a line of its own"),
         })
+    }
+}
+
+/// The type that an expression between square brackets names, as in `[float](n, 0.0)`.
+fn type_in_brackets(e: &Expr) -> Option<Type> {
+    match &e.kind {
+        ExprKind::Name(name) => Some(Type::Name(name.clone(), Vec::new())),
+        ExprKind::Field { object, name } => match &object.kind {
+            ExprKind::Name(q) => Some(Type::Name(format!("{q}.{name}"), Vec::new())),
+            _ => None,
+        },
+        ExprKind::Array(items) if items.len() == 1 => Some(Type::Array(Box::new(type_in_brackets(&items[0])?))),
+        _ => None,
     }
 }
 

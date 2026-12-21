@@ -1,6 +1,7 @@
 mod ast;
 mod codegen;
 mod diag;
+mod graphics;
 mod image;
 mod jit;
 mod lexer;

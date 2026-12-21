@@ -10,6 +10,7 @@
 //! messages" in docs/design.md.
 
 use crate::diag::{nearest, Pos};
+use crate::graphics;
 use crate::types::{choose, Case, Choice, Fit, Generic, Kind, StructDef, Ty};
 use crate::value::*;
 use std::collections::HashMap;
@@ -231,13 +232,14 @@ impl LiveLocal {
             match self.ty {
                 Ty::Any => *(slot as *const Value),
                 Ty::Bool => Value::bool(*slot & 1 != 0),
+                ty if ty.floats() > 0 => Value::floats(ty.tag(), std::slice::from_raw_parts(slot as *const f32, ty.floats() as usize)),
                 ty => Value { tag: ty.tag(), bits: *(slot as *const u64) },
             }
         }
     }
 }
 
-fn fail(msg: String, at: u64, hint: Option<&str>) -> Value {
+pub(crate) fn fail(msg: String, at: u64, hint: Option<&str>) -> Value {
     raise(Raised { msg, at: at & POSITION, hint: hint.map(str::to_string), ..Raised::default() })
 }
 
@@ -354,6 +356,12 @@ pub fn equal(a: Value, b: Value) -> bool {
             x.len() == y.len() && x.iter().zip(y).all(|(p, q)| equal(*p, *q))
         }
         (STRUCT, STRUCT) => std::ptr::eq(a.as_struct().def, b.as_struct().def) && a.fields().iter().zip(b.fields()).all(|(p, q)| equal(*p, *q)),
+        (VEC2..=MAT4, _) => a.tag == b.tag && a.as_floats() == b.as_floats(),
+        (ARRAY, ARRAY) => {
+            let (x, y) = (a.as_array(), b.as_array());
+            x.len == y.len && (0..x.len as usize).all(|i| equal(x.get(i), y.get(i)))
+        }
+        (IMAGE, IMAGE) => a.bits == b.bits,
         _ => numbers(a, b).is_some_and(|(x, y)| x == y),
     }
 }
@@ -370,8 +378,9 @@ pub fn no_binary(op: &str, a: Kind, b: Kind) -> (String, Option<String>) {
             FLOAT => "floats".into(),
             STR => "strs".into(),
             FN => "functions".into(),
-            STRUCT => format!("{}s", a.name()),
-            _ => "tuples".into(),
+            TUPLE => "tuples".into(),
+            ARRAY => "arrays".into(),
+            _ => format!("{}s", a.name()),
         };
         format!("`{op}` is not defined for two {two}")
     } else {
@@ -382,10 +391,22 @@ pub fn no_binary(op: &str, a: Kind, b: Kind) -> (String, Option<String>) {
         "to join two strings use `++`".to_string()
     } else if op == "+" && either(STR) {
         "to join text use `++`, and turn the other value into text with `str(...)`".into()
+    } else if op == "++" && either(ARRAY) {
+        "`++` joins two arrays; to add one value to an array use `push(array, value)`".into()
     } else if op == "++" {
         "`++` joins two strings; turn the other value into text with `str(...)`".into()
     } else if either(NONE) {
         "one side is `none`: perhaps a function ended without giving a value, or an `if` has no `else`".into()
+    } else if either(ARRAY) {
+        "arithmetic does not work on a whole array; go through it with `for`, or use `map`".into()
+    } else if a.is_floats() || b.is_floats() {
+        match (a.tag, b.tag) {
+            _ if matches!(op, "<" | "<=" | ">" | ">=") => "vectors have no order; compare their lengths, or one part: `a.x < b.x`".into(),
+            (VEC2..=VEC4, VEC2..=VEC4) => "the two vectors must have the same number of parts".into(),
+            (MAT2..=MAT4, VEC2..=VEC4) => "a matrix multiplies a vector with as many parts as the matrix has columns".into(),
+            (VEC2..=VEC4, MAT2..=MAT4) => "write the matrix on the left: `m * v`".into(),
+            _ => "a vector works with another of its size, or with a number, which is used for every part".into(),
+        }
     } else if either(STRUCT) {
         format!("an operator is a function, so you can define it for your type: `fn {op}(a: {}, b: {}) {{ ... }}`", a.name(), b.name())
     } else if either(FN) {
@@ -407,6 +428,8 @@ pub fn no_unary(op: &str, kind: Kind) -> (String, Option<String>) {
         (_, STRUCT) => Some(format!("an operator is a function, so you can define it for your type: `fn {op}(a: {}) {{ ... }}`", kind.name())),
         ("!", INT | FLOAT) => Some("`!` works on a bool; to test a number compare it: `n == 0`".into()),
         ("!", NONE) => Some("to test for `none` write `x == none`".into()),
+        ("!", VEC2..=MAT4) => Some("`!` works on a bool".into()),
+        ("-", ARRAY) => Some("arithmetic does not work on a whole array; go through it with `for`, or use `map`".into()),
         ("-", STR) => Some("a str is text, not a number; `int(...)` or `float(...)` reads a number from text".into()),
         _ => None,
     };
@@ -442,10 +465,13 @@ pub extern "C" fn rhom_binary(op_at: u64, a: Value, b: Value) -> Value {
         "++" => {
             return match (a.tag, b.tag) {
                 (STR, STR) => Value::str(format!("{}{}", a.as_str(), b.as_str())),
-                _ => undefined(),
+                _ => graphics::concat_arrays(a, b).unwrap_or_else(undefined),
             }
         }
         _ => {}
+    }
+    if a.is_floats() || b.is_floats() {
+        return graphics::binary(op, a, b).unwrap_or_else(undefined);
     }
     if let (STR, STR, "<" | "<=" | ">" | ">=") = (a.tag, b.tag, op) {
         let (x, y) = (a.as_str(), b.as_str());
@@ -502,6 +528,7 @@ pub extern "C" fn rhom_unary(op_at: u64, v: Value) -> Value {
     match (op, v.tag) {
         ("-", INT) => Value::int((v.bits as i64).wrapping_neg()),
         ("-", FLOAT) => Value::float(-f64::from_bits(v.bits)),
+        ("-", VEC2..=MAT4) => graphics::negate(v),
         ("!", BOOL) => Value::bool(v.bits == 0),
         _ => {
             let (msg, hint) = no_unary(op, Kind::of(v));
@@ -563,12 +590,17 @@ pub extern "C" fn rhom_arity(closure: *const Closure, argc: u64) -> Value {
 /// place, as in "parameter `r` of `area`"; `want_at` is the wanted type's tag
 /// in the top 8 bits, over the packed position.
 pub extern "C" fn rhom_expected(v: Value, what: *const String, want_at: u64) -> Value {
-    wrong_type(v, unsafe { &*what }, Kind { tag: want_at >> 56, def: None }, want_at & POSITION)
+    wrong_type(v, unsafe { &*what }, Kind { tag: want_at >> 56, def: None, elem: None }, want_at & POSITION)
+}
+
+/// The same, where an array type was declared.
+pub extern "C" fn rhom_expected_array(v: Value, what: *const String, ty: *const Ty, at: u64) -> Value {
+    wrong_type(v, unsafe { &*what }, unsafe { *ty }.kind(), at)
 }
 
 /// The same, where a struct was declared.
 pub extern "C" fn rhom_expected_struct(v: Value, what: *const String, def: *const StructDef, at: u64) -> Value {
-    wrong_type(v, unsafe { &*what }, Kind { tag: STRUCT, def: Some(unsafe { &*def }) }, at)
+    wrong_type(v, unsafe { &*what }, Kind { tag: STRUCT, def: Some(unsafe { &*def }), elem: None }, at)
 }
 
 fn wrong_type(v: Value, what: &str, want: Kind, at: u64) -> Value {
@@ -607,6 +639,18 @@ pub fn expected(what: &str, want: Kind, found: Kind) -> (String, Option<String>)
         (BOOL, INT | FLOAT) => Some("compare the number with something, for example `n != 0`".into()),
         (_, FN) => Some("this is a function itself; to use its result, call it: `name(...)`".into()),
         (STRUCT, _) => Some(format!("make one with `{}(...)`", want.name())),
+        (ARRAY, ARRAY) if found.elem.is_some_and(|e| *e == Ty::Any) => Some(format!(
+            "this array can hold values of any type; make it with `{0}()` and `push`, or `{0}(n, value)`, so that it holds only {1} values",
+            want.name(),
+            want.elem.map_or(String::new(), |e| e.name())
+        )),
+        (ARRAY, ARRAY) => Some("the two arrays hold different types of element".into()),
+        (ARRAY, _) => Some("an array is written `[a, b, c]`".into()),
+        (IMAGE, _) => Some("make one with `image(width, height)`".into()),
+        (VEC2..=VEC4, INT | FLOAT) => Some(format!("make one with `{0}(...)`; `{0}(k)` gives every part the value k", want.name())),
+        (VEC2..=VEC4, VEC2..=VEC4) => Some(format!("`{}(v)` cuts a longer vector short; add parts with `{0}(v, ...)`", want.name())),
+        (VEC2..=MAT4, _) => Some(format!("make one with `{}(...)`", want.name())),
+        (INT | FLOAT, VEC2..=VEC4) => Some("take one part of the vector, as in `v.x`, or its `length(v)`".into()),
         _ => None,
     };
     (format!("{what} must be {}, but this is {}", want.a(), found.a()), hint)
@@ -721,9 +765,12 @@ unsafe extern "C" fn dispatch(c: *const Closure, argc: u64, argv: *const Value) 
         Choice::Ambiguous(a, b) => ambiguous(&generic.name, a, b, args),
         _ => {
             let name = &generic.name;
-            if name == "[]" || name == "[]=" {
-                let hint = "indexing works on a struct that defines `fn [](...)`; arrays are not part of Rhom yet";
-                return fail(format!("this is {}, which cannot be indexed", Kind::of(args[0]).a()), 0, Some(hint));
+            // A struct without its own definition, or a built-in type that can be indexed.
+            if name == "[]" {
+                return graphics::index(args);
+            }
+            if name == "[]=" {
+                return graphics::index_set(args);
             }
             let right_count = defined(cases).iter().any(|c| c.variadic || c.params.len() == args.len());
             let msg = if right_count {
@@ -871,7 +918,11 @@ pub extern "C" fn rhom_struct(def: *const StructDef, fields: *const Value) -> Va
 pub extern "C" fn rhom_field(v: Value, name: *const String, at: u64) -> Value {
     let name = unsafe { &*name };
     if v.tag != STRUCT {
-        let (msg, hint) = no_fields(Kind::of(v), name);
+        let (msg, hint) = match graphics::field(v, name) {
+            Ok(Some(found)) => return found,
+            Ok(None) => no_fields(Kind::of(v), name),
+            Err(e) => e,
+        };
         return fail(msg, at, Some(&hint));
     }
     match v.as_struct().def.field(name) {
@@ -895,7 +946,11 @@ pub extern "C" fn rhom_with(object: u64, index: u64, v: Value) -> Value {
 pub extern "C" fn rhom_with_named(object: Value, name: *const String, v: Value, at: u64) -> Value {
     let name = unsafe { &*name };
     if object.tag != STRUCT {
-        let (msg, hint) = no_fields(Kind::of(object), name);
+        let (msg, hint) = match graphics::with_field(object, name, v) {
+            Ok(Some(changed)) => return changed,
+            Ok(None) => no_fields(Kind::of(object), name),
+            Err(e) => e,
+        };
         return fail(msg, at, Some(&hint));
     }
     let def = object.as_struct().def;
@@ -916,7 +971,7 @@ unsafe fn args<'a>(argc: u64, argv: *const Value) -> &'a [Value] {
 }
 
 /// The error for a built-in given a value it cannot use. The caller adds the position.
-fn unusable(name: &str, needs: &str, v: Value) -> Value {
+pub(crate) fn unusable(name: &str, needs: &str, v: Value) -> Value {
     let hint = if v.tag == STR && needs == "a number" { Some("to read a number from text use `int(...)` or `float(...)`") } else { None };
     fail(format!("`{name}` needs {needs}, but it was given {}", Kind::of(v).a()), 0, hint)
 }
@@ -986,10 +1041,7 @@ macro_rules! float_functions {
     ($($code:ident, $name:literal, $f:expr;)*) => {
         $(unsafe extern "C" fn $code(_: *const Closure, _: u64, argv: *const Value) -> Value {
             let f: fn(f64) -> f64 = $f;
-            match numbers(*argv, *argv) {
-                Some((x, _)) => Value::float(f(x)),
-                None => unusable($name, "a number", *argv),
-            }
+            graphics::componentwise($name, &[*argv], |x| f(x[0]))
         })*
     };
 }
@@ -1011,28 +1063,21 @@ float_functions! {
     builtin_degrees, "degrees", f64::to_degrees;
 }
 
-/// Two numbers for a function of two, or the error for the first argument that is not one.
-unsafe fn two_numbers(name: &str, argv: *const Value) -> Result<(f64, f64), Value> {
-    let (x, y) = (*argv, *argv.add(1));
-    numbers(x, y).ok_or_else(|| unusable(name, "two numbers", if numbers(x, x).is_some() { y } else { x }))
-}
-
 unsafe extern "C" fn builtin_atan2(_: *const Closure, _: u64, argv: *const Value) -> Value {
-    two_numbers("atan2", argv).map_or_else(|e| e, |(y, x)| Value::float(y.atan2(x)))
+    graphics::componentwise("atan2", std::slice::from_raw_parts(argv, 2), |x| x[0].atan2(x[1]))
 }
 
 unsafe extern "C" fn builtin_pow(_: *const Closure, _: u64, argv: *const Value) -> Value {
-    two_numbers("pow", argv).map_or_else(|e| e, |(x, y)| Value::float(x.powf(y)))
+    graphics::componentwise("pow", std::slice::from_raw_parts(argv, 2), |x| x[0].powf(x[1]))
 }
 
 /// The smaller or larger of two numbers. Two ints give an int.
 unsafe fn pick(name: &str, argv: *const Value, larger: bool) -> Value {
     let (a, b) = (*argv, *argv.add(1));
-    match two_numbers(name, argv) {
-        Err(e) => e,
-        Ok(_) if a.tag == INT && b.tag == INT => Value::int(if larger { (a.bits as i64).max(b.bits as i64) } else { (a.bits as i64).min(b.bits as i64) }),
-        Ok((x, y)) => Value::float(if larger { x.max(y) } else { x.min(y) }),
+    if a.tag == INT && b.tag == INT {
+        return Value::int(if larger { (a.bits as i64).max(b.bits as i64) } else { (a.bits as i64).min(b.bits as i64) });
     }
+    graphics::componentwise(name, &[a, b], |x| if larger { x[0].max(x[1]) } else { x[0].min(x[1]) })
 }
 
 unsafe extern "C" fn builtin_min(_: *const Closure, _: u64, argv: *const Value) -> Value {
@@ -1047,8 +1092,7 @@ unsafe extern "C" fn builtin_abs(_: *const Closure, _: u64, argv: *const Value) 
     let v = *argv;
     match v.tag {
         INT => Value::int((v.bits as i64).wrapping_abs()),
-        FLOAT => Value::float(f64::from_bits(v.bits).abs()),
-        _ => unusable("abs", "a number", v),
+        _ => graphics::componentwise("abs", &[v], |x| x[0].abs()),
     }
 }
 
@@ -1107,6 +1151,7 @@ pub fn builtins() -> Vec<Builtin> {
     ];
     table
         .into_iter()
+        .chain(graphics::builtins())
         .map(|(name, heading, doc, arity, code)| {
             let inner = Value { tag: NONE, bits: code as *const () as u64 };
             Builtin { name, heading, doc, arity, value: Value::function(checked, arity, Some(name), vec![inner]) }

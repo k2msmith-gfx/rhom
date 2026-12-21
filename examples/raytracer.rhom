@@ -1,0 +1,106 @@
+// A small ray tracer: spheres, one light, shadows and mirrors.
+//
+//     rhom examples/raytracer.rhom
+//
+// writes raytracer.png. To change the picture while it is being drawn, serve
+// the image and call `animate` from an editor:
+//
+//     rhom run examples/raytracer.rhom --serve 127.0.0.1:4005
+//
+// then send `animate(200)`, and while it runs send a new definition of `sky`
+// or `shade`. The next frame uses it.
+
+struct Sphere { center: vec3, radius: float, color: vec3, mirror: float }
+
+fn scene() -> [Sphere] {
+    [
+        Sphere(vec3(0, -1000, 0), 1000, vec3(0.75, 0.75, 0.7), 0.1),
+        Sphere(vec3(0, 1, 0), 1, vec3(0.9, 0.2, 0.2), 0.3),
+        Sphere(vec3(-2.2, 0.7, 0.4), 0.7, vec3(0.2, 0.5, 0.9), 0.0),
+        Sphere(vec3(2.0, 0.8, -0.5), 0.8, vec3(0.9, 0.9, 0.9), 0.85),
+        Sphere(vec3(0.9, 0.35, 1.6), 0.35, vec3(0.3, 0.8, 0.3), 0.0),
+    ]
+}
+
+fn hit(s: Sphere, origin: vec3, dir: vec3) -> float {
+    "How far along the ray the sphere is, or -1 if the ray misses it."
+    let oc = origin - s.center
+    let b = dot(oc, dir)
+    let d = b * b - dot(oc, oc) + s.radius * s.radius
+    if d < 0 { return -1.0 }
+    let t = -b - sqrt(d)
+    if t > 0.001 { t } else { -1.0 }
+}
+
+fn nearest(spheres: [Sphere], origin: vec3, dir: vec3) -> int {
+    "The index of the first sphere the ray meets, or -1."
+    var best: int = -1
+    var near: float = 1e30
+    for i in 0..spheres.len {
+        let t = hit(spheres[i], origin, dir)
+        if t > 0 && t < near {
+            near = t
+            best = i
+        }
+    }
+    best
+}
+
+fn sky(dir: vec3) -> vec3 {
+    mix(vec3(1, 1, 1), vec3(0.45, 0.65, 1.0), 0.5 * (dir.y + 1))
+}
+
+fn shade(color: vec3, normal: vec3, light: vec3, lit: bool) -> vec3 {
+    "The colour of a surface, given where the light is and whether it reaches the surface."
+    let direct = if lit { max(dot(normal, light), 0.0) } else { 0.0 }
+    color * (0.2 + 0.8 * direct)
+}
+
+fn trace(spheres: [Sphere], origin: vec3, dir: vec3, light: vec3, depth: int) -> vec3 {
+    let i = nearest(spheres, origin, dir)
+    if i < 0 { return sky(dir) }
+    let s = spheres[i]
+    let point = origin + dir * hit(s, origin, dir)
+    let normal = normalize(point - s.center)
+    let lit = nearest(spheres, point, light) < 0
+    let local = shade(s.color, normal, light, lit)
+    if depth > 0 && s.mirror > 0 {
+        mix(local, trace(spheres, point, reflect(dir, normal), light, depth - 1), s.mirror)
+    } else {
+        local
+    }
+}
+
+fn render(spheres: [Sphere], img: image, time: float) {
+    let w = img.width
+    let h = img.height
+    let eye = vec3(0, 1.4, 5)
+    let light = normalize(vec3(cos(time), 1.2, sin(time)))
+    for y in 0..h {
+        for x in 0..w {
+            let u = ((x + 0.5) / w * 2 - 1) * w / h
+            let v = 1 - (y + 0.5) / h * 2
+            let dir = normalize(vec3(u, v - 0.15, -1.8))
+            // The square root makes the dark parts lighter, as a screen expects.
+            img[x, y] = sqrt(clamp(trace(spheres, eye, dir, light, 3), 0, 1))
+        }
+    }
+}
+
+fn animate(frames: int) {
+    "Draw the picture again and again, with the light going round."
+    let img = image(480, 320)
+    let spheres = scene()
+    for frame in 0..frames {
+        render(spheres, img, frame * 0.1)
+        img.save("raytracer.png")
+    }
+}
+
+fn main() {
+    let img = image(480, 320)
+    let start = clock()
+    render(scene(), img, 0.8)
+    print("drawn in", round((clock() - start) * 1000), "ms")
+    img.save("raytracer.png")
+}

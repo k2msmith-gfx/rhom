@@ -259,6 +259,11 @@ mod tests {
         // An error that leaves nothing to go on with can only be aborted.
         let (result, text) = with_break_prompt(&image, "let (a, b) = 5", &[",return 1"]);
         assert!(result.is_err() && text.ends_with("error: the code cannot go on from this error with a value; use ,abort\n"), "{text}");
+        // Vectors are shown, read and given like any other value.
+        image.eval("fn tilt(v: vec3, k) -> vec3 {\n    let up = vec3(0, 1, 0)\n    v + up * k\n}", "shapes.rhom").unwrap();
+        let (result, text) = with_break_prompt(&image, "tilt(vec3(1), \"a\")", &[",locals", "up.y + v.x", ",return up * 9"]);
+        assert_eq!(result, Ok(Some("vec3(1.0, 10.0, 1.0)".to_string())));
+        assert!(text.ends_with("  v = vec3(1.0, 1.0, 1.0)\n  k = \"a\"\n  up = vec3(0.0, 1.0, 0.0)\n2.0\n"), "{text}");
         // Without a break prompt the same error is reported with its backtrace.
         let d = image.eval("ratio(7, 0)", "test.rhom").unwrap_err();
         assert!(!d.broke && d.trace.len() == 2);

@@ -19,15 +19,39 @@ pub enum Ty {
     Bool,
     Str,
     Struct(&'static StructDef),
+    /// `vec2`, `vec3`, `vec4`: that many `f32`s.
+    Vec(u8),
+    /// A quaternion: x, y, z, w as `f32`s.
+    Quat,
+    /// `mat2`, `mat3`, `mat4`: a square matrix of `f32`s, column after column.
+    Mat(u8),
+    /// `[T]`: a growable array. The element type comes from `array_of`, so
+    /// that two array types are the same exactly when the pointers are.
+    Array(&'static Ty),
+    Image,
 }
 
 impl PartialEq for Ty {
     fn eq(&self, other: &Ty) -> bool {
         match (self, other) {
             (Ty::Struct(a), Ty::Struct(b)) => std::ptr::eq(*a, *b),
+            (Ty::Array(a), Ty::Array(b)) => std::ptr::eq(*a, *b),
+            (Ty::Vec(a), Ty::Vec(b)) | (Ty::Mat(a), Ty::Mat(b)) => a == b,
             _ => std::mem::discriminant(self) == std::mem::discriminant(other),
         }
     }
+}
+
+/// The type of an array of `elem`.
+pub fn array_of(elem: Ty) -> Ty {
+    static KNOWN: Mutex<Vec<&'static Ty>> = Mutex::new(Vec::new());
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(found) = known.iter().find(|t| ***t == elem) {
+        return Ty::Array(found);
+    }
+    let kept: &'static Ty = Box::leak(Box::new(elem));
+    known.push(kept);
+    Ty::Array(kept)
 }
 
 /// How well an argument suits a parameter.
@@ -48,6 +72,48 @@ impl Ty {
             Ty::Bool => "bool".into(),
             Ty::Str => "str".into(),
             Ty::Struct(def) => def.name.clone(),
+            Ty::Vec(n) => format!("vec{n}"),
+            Ty::Quat => "quat".into(),
+            Ty::Mat(n) => format!("mat{n}"),
+            Ty::Array(elem) => format!("[{}]", elem.name()),
+            Ty::Image => "image".into(),
+        }
+    }
+
+    /// The type of a value.
+    pub fn of(v: Value) -> Ty {
+        match v.tag {
+            value::INT => Ty::Int,
+            value::FLOAT => Ty::Float,
+            value::BOOL => Ty::Bool,
+            value::STR => Ty::Str,
+            value::STRUCT => Ty::Struct(v.as_struct().def),
+            value::VEC2..=value::VEC4 => Ty::Vec((v.tag - value::VEC2) as u8 + 2),
+            value::QUAT => Ty::Quat,
+            value::MAT2..=value::MAT4 => Ty::Mat((v.tag - value::MAT2) as u8 + 2),
+            value::ARRAY => Ty::Array(v.as_array().elem),
+            value::IMAGE => Ty::Image,
+            _ => Ty::Any,
+        }
+    }
+
+    /// How many `f32`s a vector, quaternion or matrix has; 0 for other types.
+    pub fn floats(self) -> u32 {
+        match self {
+            Ty::Vec(n) => n as u32,
+            Ty::Quat => 4,
+            Ty::Mat(n) => (n * n) as u32,
+            _ => 0,
+        }
+    }
+
+    /// The bytes an element of this type takes in an array.
+    pub fn stride(self) -> usize {
+        match self {
+            Ty::Any => 16,
+            Ty::Bool => 1,
+            Ty::Vec(_) | Ty::Quat | Ty::Mat(_) => self.floats() as usize * 4,
+            _ => 8,
         }
     }
 
@@ -60,11 +126,20 @@ impl Ty {
             Ty::Bool => value::BOOL,
             Ty::Str => value::STR,
             Ty::Struct(_) => value::STRUCT,
+            Ty::Vec(n) => value::VEC2 + n as u64 - 2,
+            Ty::Quat => value::QUAT,
+            Ty::Mat(n) => value::MAT2 + n as u64 - 2,
+            Ty::Array(_) => value::ARRAY,
+            Ty::Image => value::IMAGE,
         }
     }
 
     pub fn kind(self) -> Kind {
-        Kind { tag: self.tag(), def: if let Ty::Struct(def) = self { Some(def) } else { None } }
+        Kind {
+            tag: self.tag(),
+            def: if let Ty::Struct(def) = self { Some(def) } else { None },
+            elem: if let Ty::Array(elem) = self { Some(elem) } else { None },
+        }
     }
 
     /// Whether a value can be given where this type is declared. An int fits a float.
@@ -73,6 +148,7 @@ impl Ty {
             Ty::Any => Some(0),
             Ty::Float if v.tag == value::INT => Some(1),
             Ty::Struct(def) => (v.tag == value::STRUCT && std::ptr::eq(v.as_struct().def, def)).then_some(2),
+            Ty::Array(elem) => (v.tag == value::ARRAY && std::ptr::eq(v.as_array().elem, elem)).then_some(2),
             ty => (v.tag == ty.tag()).then_some(2),
         }
     }
@@ -94,11 +170,22 @@ impl Ty {
 pub struct Kind {
     pub tag: u64,
     pub def: Option<&'static StructDef>,
+    /// For an array, the type of its elements.
+    pub elem: Option<&'static Ty>,
 }
 
 impl Kind {
     pub fn of(v: Value) -> Kind {
-        Kind { tag: v.tag, def: if v.tag == value::STRUCT { Some(v.as_struct().def) } else { None } }
+        Kind {
+            tag: v.tag,
+            def: if v.tag == value::STRUCT { Some(v.as_struct().def) } else { None },
+            elem: if v.tag == value::ARRAY { Some(v.as_array().elem) } else { None },
+        }
+    }
+
+    /// A vector, quaternion or matrix.
+    pub fn is_floats(self) -> bool {
+        (value::VEC2..=value::MAT4).contains(&self.tag)
     }
 
     pub fn is_struct(self) -> bool {
@@ -123,15 +210,25 @@ impl Kind {
                     format!("{article} {} as it was defined earlier", def.name)
                 }
             }
+            (value::ARRAY, _) => match self.elem {
+                Some(elem) => {
+                    let name = elem.name();
+                    format!("{} [{name}] array", if name.starts_with(['a', 'i']) { "an" } else { "a" })
+                }
+                None => "an array".into(),
+            },
+            (value::IMAGE, _) => "an image".into(),
+            _ if self.is_floats() => format!("a {}", self.name()),
             _ => "an internal value".into(),
         }
     }
 
     /// As a type name: "int", "Color".
     pub fn name(self) -> String {
-        match self.def {
-            Some(def) => def.name.clone(),
-            None => Value { tag: self.tag, bits: 0 }.type_name().to_string(),
+        match (self.def, self.elem) {
+            (Some(def), _) => def.name.clone(),
+            (_, Some(elem)) => format!("[{}]", elem.name()),
+            _ => Value { tag: self.tag, bits: 0 }.type_name().to_string(),
         }
     }
 }
