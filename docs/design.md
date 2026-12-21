@@ -1,0 +1,494 @@
+# Rhom language design
+
+Dec 20, 2026 · @Kevin
+
+Rhom is a brace-syntax, expression-oriented functional language for graphics work. It is compiled to native code with LLVM, yet runs as a live image in which code can be redefined while the program runs. Source files end in .rhom. A first web search found no language or graphics tool named Rhom; the nearest name is Rhombus, a macro-extensible language built on Racket.
+
+## Goals
+
+| Requirement | Design answer |
+| --- | --- |
+| Graphics out of the box | `vec2/3/4`, `mat2/3/4` and `quat` are built-in unboxed value types with GLSL-style maths and swizzles |
+| Compiled, but live like Lisp | Each top-level form is JIT-compiled; every global function is called through a replaceable cell |
+| No Lisp paren syntax | Braces, infix operators, newline-terminated statements |
+| Structures and methods, no classes | `struct` plus functions that dispatch on argument types; `x.f(y)` is sugar for `f(x, y)` |
+| Dynamic typing, optional types for speed | Unannotated values are `any`; annotations are checked at the boundary and unboxed inside |
+| C-like, not a Python copy | No significant whitespace; everything is an expression |
+| Operator overloading | An operator is a function with typed parameters |
+| Functional, first-class functions | Closures, immutable `let`, pipelines, `match` |
+| C FFI | `extern fn` declarations compile to direct C calls; structs and vectors have C layout |
+
+## Syntax
+
+Blocks use braces and statements end at the newline, with no semicolons and no significant whitespace. Everything is an expression, and a block’s value is its last expression.
+
+```
+struct Ray    { origin: vec3, dir: vec3 }
+struct Sphere { center: vec3, radius: float, albedo: vec3 }
+
+// Methods are plain functions; r.at(t) is sugar for at(r, t)
+fn at(r: Ray, t: float) -> vec3 { r.origin + r.dir * t }
+
+fn hit(s: Sphere, r: Ray) -> float? {
+    let oc   = r.origin - s.center
+    let b    = dot(oc, r.dir)
+    let disc = b*b - dot(oc, oc) + s.radius * s.radius
+    if disc < 0 { none } else { -b - sqrt(disc) }
+}
+
+// No types: fully dynamic, still compiled
+fn shade(scene, r) {
+    match nearest(scene, r) {
+        none   => sky(r.dir)
+        (s, t) => {
+            let n = normalize(r.at(t) - s.center)
+            s.albedo * max(dot(n, sun), 0.0)
+        }
+    }
+}
+
+// First-class functions, closures, pipelines
+let brighten = fn(k) { fn(c) { c * k } }
+let out = pixels |> map(brighten(1.2)) |> filter(visible)
+```
+
+- **Bindings:** `let` is immutable; `var` is the opt-in for mutation.
+- **Functions:** `fn` with a name defines a global function; `fn` without a name is a closure value. Functions are ordinary values that can be stored, passed and returned.
+- **Pipelines:** `a |> f(b)` means `f(a, b)`.
+- **Pattern matching:** `match` destructures tuples, structs, optionals and tagged unions.
+- **Data shapes:** tuples `(a, b)`, optionals `T?` with `none`, arrays `[T]`, maps, and tagged unions declared with `enum`.
+
+### Loops
+
+`for` walks a range or a collection; `while` and `loop` cover the rest.
+
+```
+for x in 0..width { row[x] = shade(x) }        // 0 up to width - 1
+for i in 0..=10 step 2 { print(i) }            // inclusive end, stride
+for p in pixels { total = total + p }          // each element
+for (i, p) in pixels.enumerate() { ... }       // index and element
+
+while t < t_max { t = t + dt }
+
+let root = loop {                              // loop is an expression
+    let next = refine(guess)
+    if abs(next - guess) < 1e-6 { break next }
+    guess = next
+}
+```
+
+- **Ranges:** `a..b` excludes `b`, `a..=b` includes it, and `step n` sets the stride. A range is a value and can be stored or passed.
+- **Iteration:** `for` works on ranges, arrays, maps and any struct that defines `iter`.
+- **Control:** `break` and `continue` work in all three loops. `break value` gives a `loop` its result; `for` and `while` have no value.
+- **Loop variable:** it is a fresh immutable binding on each pass, so a closure created in the body captures that pass’s value.
+
+### Indexing
+
+Square brackets index arrays, maps, vectors, matrices and images. Indices start at 0 and are bounds-checked.
+
+```
+let first = verts[0]
+let mid   = verts[2..5]            // slice: a view, not a copy
+let name  = table["albedo"]        // map lookup
+img[x, y] = color                  // several indices
+let z     = v[2]                   // same as v.z
+let m12   = m[1, 2]                // column 1, row 2
+
+fn [](g: Grid, x: int, y: int) -> float { g.cells[y * g.width + x] }
+fn []=(g: Grid, x: int, y: int, v: float) { g.cells[y * g.width + x] = v }
+```
+
+- **Several indices:** `a[i, j]` passes all indices to one call, which suits images, grids and matrices.
+- **Slices:** `a[i..j]` is a view onto the same storage.
+- **Assignment:** `a[i] = v` needs a mutable array, one bound with `var`.
+- **User types:** indexing is a function like the other operators. Defining `[]` makes a type readable by index and `[]=` makes it writable.
+- **Bounds checks:** an out-of-range index is an error that stops in the debugger. In typed loops over a range of the array’s own length the compiler removes the check.
+
+## Types
+
+Typing is gradual: code with no annotations is fully dynamic, and annotations buy speed where it matters.
+
+- **Dynamic by default:** an unannotated value has type `any`, a tagged value that carries its type at run time.
+- **Annotations are checked, not trusted:** a typed parameter is verified when a dynamic caller enters the function. A wrong type is an error, never undefined behaviour.
+- **Unboxed inside:** once checked, typed values live in registers and on the stack with no tags and no allocation.
+- **Local inference:** `let n = normalize(v)` takes its type from the right-hand side, so annotations are mostly needed only on parameters and struct fields.
+- **Scalar types:** `i8` to `i64`, `u8` to `u64`, `f32`, `f64`, `bool`, plus `int` (i64) and `float` (f64) as the everyday names.
+
+## Arrays, strings and maps
+
+Growable arrays, strings and hash maps are built-in types with their own literals, known to the compiler and the collector.
+
+### Arrays
+
+`[T]` is a growable array. With no element type it holds `any` values; with one it is packed.
+
+```
+var pts   = [vec3(0, 0, 0), vec3(1, 0, 0)]   // [vec3], packed, 12 bytes each
+let mixed = [1, "two", vec3(3, 3, 3)]        // [any]
+var grid  = [float](width * height, 0.0)     // length and fill value
+var empty: [Sphere] = []
+
+pts.push(vec3(0, 1, 0))
+let last = pts.pop()
+pts.insert(1, p)
+pts.remove(0)
+
+let all   = pts ++ more                      // concatenation, a new array
+let near  = pts |> filter(fn(p) { length(p) < 1.0 })
+let total = grid |> fold(0.0, fn(a, b) { a + b })
+```
+
+- **Size:** `a.len` is the element count. `push`, `pop`, `insert`, `remove`, `clear` and `reserve` change it; growth doubles the capacity.
+- **Element types:** `[vec3]`, `[float]` and `[Vertex]` store elements inline with no tags. `[any]` stores tagged values and can mix types.
+- **Functional operations:** `map`, `filter`, `fold`, `zip`, `sort` and `reverse` return new arrays and leave the original alone.
+- **Concatenation:** `++` joins two arrays. `+` is kept for arithmetic, so it can mean element-wise addition on numeric arrays.
+- **Sharing:** an array is a reference, so passing one to a function does not copy it. `a.copy()` makes an independent array.
+- **Mutation:** changing an array needs a `var` binding. A function that changes an array parameter marks it: `fn fill(var a: [float], v: float)`.
+- **Slices:** a slice refers to its array and a range, not to raw storage, so it stays valid when the array grows.
+- **C FFI:** `a.ptr` and `a.bytes` describe the storage. The pointer is valid until the array next grows.
+
+### Strings
+
+`str` is an immutable UTF-8 string. `char` is one Unicode code point.
+
+```
+let name  = "rhom"
+let label = "frame {n}: {ms:.2} ms"          // interpolation with format
+let path  = dir ++ "/" ++ file               // concatenation
+let text  = """
+    several lines,
+    indentation removed
+    """
+
+for c in name { print(c) }                   // by char
+let parts = "1.0, 2.0, 3.0".split(", ")
+let nums  = parts |> map(parse_float)
+let line  = parts.join(" ")
+```
+
+- **Literals:** double quotes, `{expr}` interpolation with an optional format after a colon, and triple quotes for several lines.
+- **Immutability:** a string never changes; operations return new strings. Build long text by collecting pieces in an array and calling `join`.
+- **Length and indexing:** `s.len` is the length in bytes, `s.chars` is the count of code points, and `for c in s` walks code points. `s[i..j]` slices by byte offset and must fall on character boundaries.
+- **Comparison:** `==` and `<` compare contents. Strings hash by content and are the usual map key.
+- **Operations:** `split`, `join`, `trim`, `find`, `replace`, `starts_with`, `ends_with`, `upper`, `lower`.
+- **Conversion:** `str(x)` works on any value; `parse_int` and `parse_float` return optionals.
+- **C FFI:** strings are stored with a trailing zero byte, so passing a `str` where C expects `cstr` needs no copy.
+
+### Maps
+
+`[K: V]` is a hash map. The literal uses square brackets, because braces already mean a block.
+
+```
+var materials = ["stone": grey, "glass": clear]   // [str: Material]
+var counts: [int: int] = [:]                      // empty map
+let loose = ["name": "falls", "depth": 3.5]       // [str: any]
+
+materials["water"] = blue                         // insert or overwrite
+let m = materials["stone"]                        // Material?, none if absent
+let g = materials.get("gold", grey)               // with a default
+materials.remove("glass")
+
+if materials.has("water") { ... }
+for (name, mat) in materials { print("{name}: {mat}") }
+
+match materials["stone"] {
+    none => use_default()
+    mat  => apply(mat)
+}
+```
+
+- **Lookup:** `m[k]` returns an optional, `none` when the key is absent. A missing key is not an error, unlike an array index out of range.
+- **Size and contents:** `m.len`, `m.has(k)`, `m.keys`, `m.values`, `m.remove(k)`, `m.clear()`.
+- **Order:** iteration follows insertion order, so a program that walks a map gives the same result on every run.
+- **Keys:** integers, strings, chars, booleans, tuples, vectors and fully typed structs hash by content. Another type becomes a key by defining `hash` and `==` for it.
+- **Typed maps:** `[str: float]` and `[int: vec3]` store keys and values inline with no tags. With no types a map holds `any` keys and values.
+- **Sharing and mutation:** as with arrays, a map is a reference, and changing it needs a `var` binding or a `var` parameter. `m.copy()` makes an independent map.
+- **Functional operations:** `map`, `filter` and `fold` work on the key and value pairs and return new maps.
+- **Threads:** a map is not safe to change from two threads at once; share one through a `Mutex`.
+
+## Structures, methods and operators
+
+There are no classes and no inheritance. One mechanism, functions with several typed definitions, provides methods and operator overloading.
+
+```
+struct Color { rgb: vec3 }
+
+fn luminance(c: Color) -> float { dot(c.rgb, vec3(0.2126, 0.7152, 0.0722)) }
+
+fn +(a: Color, b: Color) -> Color { Color(a.rgb + b.rgb) }
+fn *(c: Color, k: float) -> Color { Color(c.rgb * k) }
+
+let grey = (sky + ground).luminance()
+```
+
+- **Structures:** `struct` declares named fields, typed or untyped. `Color(v)` constructs one. A struct whose fields are all typed is stored packed, with C layout.
+- **Methods:** a function may have several definitions that differ by parameter types. A call picks the most specific definition for all its arguments.
+- **Call sugar:** `x.f(y)` means `f(x, y)`, so any function whose first parameter is a struct reads as a method of it.
+- **Operators:** `+ - * / == <` and indexing are functions. Defining one for your types is an ordinary `fn`.
+- **Cost:** when the compiler knows the argument types, the definition is chosen at compile time and inlined. Only calls on `any` values dispatch at run time.
+
+## Modules and imports
+
+One source file is one module, named by its path: `render/camera.rhom` is the module `render.camera`. Names are private to their module unless marked `pub`.
+
+```
+// render/camera.rhom
+import std.image
+import scene.geometry as geo
+import scene.material { Material, blend }
+
+pub struct Camera { eye: vec3, target: vec3, fov: float }
+
+pub fn ray(c: Camera, x: int, y: int) -> geo.Ray { ... }
+
+fn jitter(x: float) -> float { ... }            // private
+
+let default_fov = 50.0                          // private module value
+```
+
+```
+// main.rhom
+import render.camera { Camera }
+
+fn main() {
+    let cam = Camera(vec3(0, 2, 8), vec3(0, 0, 0), 50.0)
+    let r   = cam.ray(10, 20)
+}
+```
+
+- **Import forms:** `import a.b` gives qualified access as `b.name`; `as` renames the qualifier; a brace list brings chosen names in unqualified. There is no import-everything form.
+- **Visibility:** `pub` exports a function, struct, value or `extern fn`. A struct field is as visible as its struct.
+- **Conflicts:** two imports that bring in the same unqualified name are an error at the import, resolved by qualifying one.
+- **Prelude:** the built-in types and their functions (maths, arrays, strings, maps) are in scope everywhere. The rest of the standard library is imported by name: `std.image`, `std.window`, `std.thread`.
+- **Module values:** top-level `let` and `var` are initialised when the module loads, after the modules it imports. A program starts at `main` in the module given to `rhom run`.
+- **Cycles:** two modules may import each other, since calls resolve through cells at run time. A struct must be defined before another struct embeds it by value.
+
+### Methods across modules
+
+A module can add a typed definition to a function it imports, which is how a new type joins existing operators and functions.
+
+```
+import std.image { save }
+
+pub struct Tile { x: int, y: int, pixels: [vec3] }
+
+fn save(t: Tile, path: str) { ... }             // joins std.image's save
+fn +(a: Tile, b: Tile) -> Tile { ... }          // joins the built-in +
+```
+
+- **Extending:** defining a function whose name was imported unqualified adds a definition to that function instead of shadowing it.
+- **Ownership rule:** an added definition must have at least one parameter of a type the module itself defines. Two unrelated modules therefore cannot define the same case.
+- **Call sugar:** `x.f(y)` looks `f` up among the names in scope, so a method is usable wherever its function is imported.
+
+### Modules in the live image
+
+- **Current module:** the listener has a current module, set with `in render.camera`. A form sent from an editor is compiled in the module of its file and can see that module’s private names.
+- **Reloading:** `reload render.camera` recompiles a whole file. Definitions removed from the file are removed from the image.
+- **Export changes:** adding or removing `pub` takes effect at once; importers that used a removed name are reported.
+- **Sealing:** `seal` applies to a module, as described under Live image.
+
+## Macros
+
+A macro is a Rhom function that runs at compile time: it receives syntax trees and returns the syntax tree to compile in their place. A macro call is marked with `@`.
+
+```
+macro time(label, body) {
+    quote {
+        let start  = clock()
+        let result = $body
+        print($label ++ ": " ++ str(clock() - start) ++ " s")
+        result
+    }
+}
+
+macro assert(cond) {
+    let text = source(cond)                     // the expression as written
+    quote { if !$cond { error("assert failed: " ++ $text) } }
+}
+
+let img = @time("render") { render(scene) }     // trailing block = last argument
+@assert(img.width > 0)
+```
+
+- **Calling:** `@name(args)` calls a macro. A block written after the call is passed as its last argument, so a macro can read like a built-in statement.
+- **Arguments are parsed Rhom:** each argument is an ordinary expression or block, already parsed. A macro rearranges and generates code but cannot define new syntax, so editors and tools can always read a source file.
+- **Quoting:** `quote { ... }` builds a syntax tree. Inside it, `$x` inserts a tree, `$(expr)` inserts a computed one, and `$...xs` inserts each tree of an array.
+- **Hygiene:** names a macro introduces, like `start` above, cannot collide with names at the call site. `ident("name")` makes a deliberately visible name when capture is wanted.
+- **Full language at compile time:** a macro body is ordinary Rhom and can call any function already in the image, including file reads and maths.
+
+### Syntax trees as data
+
+A syntax tree is an ordinary value of the built-in `Expr` type, taken apart with `match` and built with `quote`.
+
+```
+macro swap(a, b) {
+    match (a, b) {
+        (Expr.Name(_), Expr.Name(_)) => quote {
+            let t = $a
+            $a = $b
+            $b = t
+        }
+        _ => fail(a, "swap needs two variable names")
+    }
+}
+```
+
+- **Node kinds:** `Name`, `Literal`, `Call`, `Index`, `Field`, `Block`, `If`, `Match`, `Fn`, `Let` and the rest of the grammar, each with its parts as fields.
+- **Source positions:** every tree keeps the position it was written at. `fail(tree, message)` reports an error at that position in the caller’s file.
+- **Seeing the result:** `expand(quote { @time("x") { f() } })` in the listener prints the code a macro call turns into.
+
+### Macros on declarations
+
+A macro call written on the line before a `fn` or `struct` receives that declaration and returns what to define instead.
+
+```
+@memo
+fn noise(x: int, y: int) -> float { ... }       // results cached in a map
+
+@layout
+pub struct Vertex { pos: vec3, normal: vec3, uv: vec2 }
+// also defines Vertex.attributes for a GPU vertex buffer
+```
+
+Because a declaration macro receives a whole typed function as a tree, a library can translate a Rhom function into shader code. That is a use the design allows, not a planned feature.
+
+### Macros in modules and the live image
+
+- **Export and import:** `pub macro` exports a macro, and it is imported by name like a function.
+- **Name resolution:** a name inside `quote` refers to what it means in the macro’s own module, whatever the caller has imported.
+- **Redefinition:** redefining a macro recompiles every function that used it, through the same dependency tracking that handles struct changes.
+- **Order:** a macro must be defined before a form that calls it is compiled.
+
+## Graphics
+
+Vector and matrix types are part of the language, not a library, so the compiler can keep them in SIMD registers and never allocate for them.
+
+| Type | Contents | Memory layout |
+| --- | --- | --- |
+| `vec2`, `vec3`, `vec4` | 2, 3, 4 × `f32` | Packed: 8, 12, 16 bytes |
+| `mat2`, `mat3`, `mat4` | 4, 9, 16 × `f32` | Packed, column-major |
+| `quat` | 4 × `f32` | 16 bytes |
+| `vec3d`, `mat4d` and so on | `f64` versions | Packed |
+
+- **Swizzles:** `v.xyz`, `c.rgb`, `v.zyx`, `v.xy`, for reading and for assignment to a `var`.
+- **Operators:** component-wise `+ - * /`, scalar scaling, and `mat * vec`, `mat * mat`, `quat * vec` with their linear-algebra meaning.
+- **Built-in functions:** the GLSL vocabulary: `dot`, `cross`, `normalize`, `length`, `mix`, `clamp`, `smoothstep`, `reflect`, `refract`, `inverse`, `transpose`.
+- **Transforms:** `translate`, `rotate`, `scale`, `look_at`, `perspective`, `ortho` return `mat4`.
+- **Buffers:** `[vec3]` and `[Vertex]` are contiguous packed arrays, ready to pass to a GPU or an image writer without copying.
+- **Standard library:** `image` (read, write, pixel access) and `window` (a software framebuffer with input events). GPU access is an optional module, so the core has no graphics dependencies.
+
+## Live image
+
+LLVM is compatible with live redefinition, given one rule: every global function is called through a cell that holds its current code pointer.
+
+1. **Compile per form.** Each top-level form becomes its own module in LLVM’s ORC JIT.
+2. **Redefine by swapping.** A new definition is compiled to a new module and its pointer is stored in the cell. Frames already running finish the old code; the next call runs the new one.
+3. **Two entry points.** Each function has a generic entry (tagged arguments, type checks) and a typed entry (unboxed arguments). Typed callers use the typed entry.
+4. **Signature changes.** If a redefinition changes a signature, typed callers are recompiled. Until that finishes they use the generic entry.
+5. **Dependency tracking.** The compiler records which functions depend on which struct layouts and inlined functions, and recompiles dependents when one changes.
+6. **Struct changes.** Each instance carries a layout version. After a struct is redefined, old instances are migrated on next access.
+7. **Tiers.** A form is compiled unoptimised at once so the edit takes effect immediately, then optimised in the background and swapped in.
+
+The program is driven the way a Lisp image is: start it with a listener, and an editor sends forms to the running process.
+
+```
+rhom run app.rhom --listen 4005
+```
+
+- **Sealing:** `seal` on a module permits direct calls and inlining across its functions, for a shipped build or a hot inner loop. A sealed module is redefined as a unit.
+- **Saving:** the image is rebuilt from source files; the source is the record, not a memory dump.
+- **Cost of the cell:** one indirect call per unsealed global call, which branch predictors handle well. Maths on built-in types is inlined and never goes through a cell.
+
+## C FFI
+
+A C function is declared with `extern fn` and called like any other function. Because typed code is already unboxed, a typed caller compiles to a direct C call.
+
+```
+lib glfw = "glfw"                      // dlopen at load time, in the live image
+
+extern fn glfwInit() -> i32 from glfw
+extern fn glfwCreateWindow(w: i32, h: i32, title: cstr,
+                           mon: ptr<void>, share: ptr<void>) -> ptr<Window> from glfw
+extern fn glUniformMatrix4fv(loc: i32, n: i32, transpose: bool, m: ptr<f32>)
+
+struct Vertex { pos: vec3, uv: vec2 }  // fully typed struct = C layout
+
+glUniformMatrix4fv(loc, 1, false, view.ptr)
+glBufferData(GL_ARRAY_BUFFER, verts.bytes, verts.ptr, GL_STATIC_DRAW)
+
+// A Rhom function passed as a C callback
+glfwSetKeyCallback(win, fn(w, key, scan, action, mods) { on_key(key, action) })
+```
+
+- **Declarations:** `extern fn` requires full types. An untyped caller goes through the generic entry, which checks and unboxes the arguments first.
+- **Types:** the sized scalars, `bool`, `ptr<T>`, `cstr` and C function pointers. A fully typed struct passes by pointer or by value.
+- **Graphics types:** `vec3` is 12 packed bytes and `mat4` is 16 `f32` in column-major order, which is what OpenGL, Vulkan and image libraries expect.
+- **Callbacks:** a function handed to C becomes a trampoline that calls through the function’s cell. Redefining the function changes what C calls.
+- **Garbage collector:** buffers and anything passed as `ptr` are pinned for the duration of the call. Memory that C keeps must come from `alloc` and `free`, or be pinned explicitly.
+- **Bindings from headers:** `rhom bind glfw3.h` generates the `extern` declarations using libclang.
+
+Three costs come with the FFI.
+
+- **Struct by value:** LLVM does not apply the C calling convention for aggregates. The compiler must implement the rules for each platform (x86-64 SysV, ARM64, Windows x64). This is the largest piece of FFI work.
+- **Crashes:** a segfault inside C ends the image. It cannot be caught and restarted like a Rhom error.
+- **Foreign threads:** a callback on a thread that C created must register with the collector before running Rhom code; the trampoline does this.
+
+## Memory and errors
+
+Memory is garbage collected, which closures and a long-lived image both need. Built-in vectors, matrices, scalars and typed structs held in locals are values, so numeric inner loops do not allocate.
+
+An error does not unwind the stack. Execution stops in a debugger with the failing frame intact, and the programmer can inspect values, redefine the function, then resume or restart that frame. A program can also handle errors itself with `try` and `match` on the result.
+
+## Threads
+
+Thread awareness is built into the runtime and the compiler; the thread API is a library of ordinary functions. Threads are OS threads, with no `async`/`await` and no green threads.
+
+```
+let worker = spawn(fn() { bake(scene) })
+
+parallel_for(0, height, fn(y) {
+    for x in 0..width { img[x, y] = shade(scene, camera.ray(x, y)) }
+})
+
+let lit = pixels |> pmap(shade)
+join(worker)
+```
+
+Built into the runtime, because a library cannot add these afterwards:
+
+- **Safe points:** the compiler emits them in all code, so the collector can stop and scan every thread.
+- **Redefinition:** swapping a function cell is atomic. Struct migration and recompiling dependents pause all threads at a safe point first.
+- **Debugger:** an error stops only the thread it happened on, with its frame intact. Other threads keep running unless paused on request, so a render loop stays live while a worker is fixed.
+- **Globals:** a global `var` is thread-local unless declared `shared`. A `shared` value must be an `atomic<T>`, a `Mutex` or a `Channel`. Immutable `let` data is shared freely.
+
+Provided by the library:
+
+- **Threads:** `spawn` takes a closure and returns a handle; `join` waits for its result.
+- **Coordination:** `Channel`, `Mutex`, `atomic<T>`.
+- **Data parallelism:** `parallel_for` and `pmap` on a work-stealing pool, for tiles, scanlines and particle batches.
+
+OS threads are chosen because graphics work is CPU-bound and because green threads complicate callbacks from C.
+
+## Implementation plan
+
+The compiler is proposed in Rust on LLVM’s ORC JIT, built in stages that each end in something runnable. No stage has been estimated yet.
+
+1. **Core language.** Parser, `any` values, functions, closures, `let`/`var`, `if`, `match`; each form JIT-compiled and called through cells. A listener accepts forms from an editor. Safe points and atomic cell swaps are emitted from the start, so threads can be added without changing generated code. Ends with: redefine a function in a running loop.
+2. **Types.** Annotations, boundary checks, unboxed typed code, the two entry points, local inference.
+3. **Structures and dispatch.** `struct`, multiple typed definitions, call sugar, operators as functions, compile-time resolution, modules and imports.
+4. **Graphics types.** Vectors, matrices, quaternions, swizzles, the built-in maths, packed arrays, `image`. Ends with: a small ray tracer edited live.
+5. **Garbage collector.** A precise collector with pinning, replacing the simple one used in stages 1 to 4. Then the thread library: spawn, channels, locks and the parallel pool.
+6. **C FFI.** `lib`, `extern fn`, pointers, callbacks through trampolines, then struct-by-value per platform, then `rhom bind`. Ends with: a GLFW window driven from the image.
+7. **Live-image depth.** Dependency tracking, struct migration, background optimisation tier, the resumable debugger, macros, `seal`.
+
+## Open decisions
+
+- [ ] **Name.** Check `rhom` more thoroughly (package registries, trademarks). A first web search found nothing named Rhom, but Rhombus, a macro-extensible language built on Racket, is close in name.
+- [ ] **Default float width.** Proposed: `float` is f64 and `vec3` is f32, with `vec3d` for code that wants doubles. The alternative is f32 everywhere.
+- [ ] **Macros.** Designed (see Macros). Still to confirm: the @ marker on every macro call, and that macros cannot define new syntax.
+- [ ] **Dispatch rule.** Proposed: dispatch on all arguments. Dispatch on the first argument only is simpler and faster to resolve at run time.
+- [ ] **Saving an image.** Proposed: rebuild from source files. The alternative is a saved memory image as in SBCL, which starts faster but is much harder with LLVM-generated code.
+- [ ] **Threads.** The runtime and library split is settled (see Threads). Still to confirm: a global var is thread-local unless declared shared.
+- [ ] **Compiler language.** Proposed: Rust with LLVM. Self-hosting is a later question.
+- [ ] **Array mutability.** Proposed: arrays are references, and mutation needs a `var` binding or a `var` parameter. The alternative is value semantics with copy-on-write.
+- [ ] **Packages.** Not designed: how a project names external dependencies, where they are fetched from, and how versions are pinned.

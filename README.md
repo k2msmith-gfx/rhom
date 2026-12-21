@@ -13,4 +13,4 @@ Status: design only. There is no compiler yet.
 - Growable arrays, strings and hash maps built in
 - Modules, OS threads, and a C FFI
 
-Design doc: https://claude.ai/artifact/18ZDRRdgbPvYi1bQ1djQCf
+Design doc: [docs/design.md](docs/design.md)
