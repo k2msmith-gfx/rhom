@@ -5,3 +5,8 @@ edition = "2021"
 description = "The Rhom language: compiler, live image and REPL"
 
 [dependencies]
+# Both need LLVM 21: build inside `nix develop` (or direnv), which sets
+# LLVM_SYS_211_PREFIX.
+inkwell = { version = "0.10", features = ["llvm21-1"] }
+llvm-sys = "211"
+libc = "0.2"
