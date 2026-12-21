@@ -1,9 +1,10 @@
 //! Tokens to syntax tree: recursive descent with one precedence table.
 
 use crate::ast::*;
-use crate::lexer::{lex, Error, Tok, Token};
+use crate::diag::{from_another_language, Diagnostic, Pos};
+use crate::lexer::{lex, Tok, Token};
 
-type R<T> = Result<T, Error>;
+type R<T> = Result<T, Diagnostic>;
 
 /// Binary operators, loosest binding first. All are left-associative.
 const LEVELS: &[&[&str]] = &[
@@ -20,7 +21,8 @@ const LEVELS: &[&[&str]] = &[
 
 /// Parse a whole source text into its top-level forms.
 pub fn parse(src: &str) -> R<Vec<Expr>> {
-    let mut p = Parser { toks: lex(src)?, pos: 0 };
+    let lexed = lex(src)?;
+    let mut p = Parser { toks: lexed.tokens, i: 0, unclosed: lexed.unclosed };
     let mut forms = Vec::new();
     p.skip_newlines();
     while *p.peek() != Tok::Eof {
@@ -35,7 +37,9 @@ pub fn parse(src: &str) -> R<Vec<Expr>> {
 
 struct Parser {
     toks: Vec<Token>,
-    pos: usize,
+    i: usize,
+    /// The innermost bracket left open at the end of the text.
+    unclosed: Option<(char, Pos)>,
 }
 
 fn describe(t: &Tok) -> String {
@@ -52,17 +56,17 @@ fn describe(t: &Tok) -> String {
 
 impl Parser {
     fn peek(&self) -> &Tok {
-        &self.toks[self.pos].tok
+        &self.toks[self.i].tok
     }
 
-    fn line(&self) -> u32 {
-        self.toks[self.pos].line
+    fn pos(&self) -> Pos {
+        self.toks[self.i].pos
     }
 
     fn next(&mut self) -> Tok {
-        let t = self.toks[self.pos].tok.clone();
-        if self.pos + 1 < self.toks.len() {
-            self.pos += 1;
+        let t = self.toks[self.i].tok.clone();
+        if self.i + 1 < self.toks.len() {
+            self.i += 1;
         }
         t
     }
@@ -105,12 +109,40 @@ impl Parser {
         }
     }
 
+    /// The error for a token that cannot come next, with a hint when the cause is recognisable.
     fn unexpected<T>(&self, wanted: &str) -> R<T> {
-        Err(Error {
-            msg: format!("expected {wanted}, found {}", describe(self.peek())),
-            line: self.line(),
-            incomplete: *self.peek() == Tok::Eof,
-        })
+        let found = self.peek();
+        let previous = self.i.checked_sub(1).map(|i| &self.toks[i].tok);
+        let mut d = Diagnostic::new(format!("expected {wanted}, found {}", describe(found)), self.pos());
+        d.incomplete = *found == Tok::Eof;
+        let word = |t: &Tok| match t {
+            Tok::Ident(s) => from_another_language(s),
+            _ => None,
+        };
+        let hint = match (found, wanted) {
+            (Tok::Eof, _) => self.unclosed.map(|(open, at)| {
+                let close = match open {
+                    '(' => ')',
+                    '[' => ']',
+                    _ => '}',
+                };
+                format!("the `{open}` on line {} is never closed; add the missing `{close}`", at.line)
+            }),
+            (Tok::Sym(":"), "`{`") => Some("the body of a block goes between braces: `if x > 0 { ... }`".into()),
+            (Tok::Sym("="), "`{`") => Some("`=` assigns; to compare two values write `==`".into()),
+            (Tok::Kw("else"), _) => Some("`else` must follow the `}` of its `if` on the same line: `} else {`".into()),
+            (Tok::Sym("="), "end of line" | "end of line or `}`") => {
+                Some("only a name can be assigned to; to compare two values write `==`".into())
+            }
+            (Tok::Sym("{"), "end of line" | "end of line or `}`") => {
+                Some("a `{` starts a block only after `fn`, `if`, `else`, `match`, `while`, `loop` or `for`".into())
+            }
+            (Tok::Sym(")" | "]" | "}"), "an expression") => Some(format!("a value is missing before this {}", describe(found))),
+            (Tok::Sym(")" | "]" | "}"), _) => Some(format!("there is no opening bracket for this {}; remove it, or add the opening one", describe(found))),
+            _ => previous.and_then(word).or_else(|| word(found)).map(str::to_string),
+        };
+        d.hint = hint;
+        Err(d)
     }
 
     fn ident(&mut self) -> R<String> {
@@ -137,34 +169,126 @@ impl Parser {
 
     // Statements
 
+    /// `a.b.c`, the name of a module.
+    fn module_path(&mut self) -> R<String> {
+        let mut path = self.ident()?;
+        while self.eat(".") {
+            path = format!("{path}.{}", self.ident()?);
+        }
+        Ok(path)
+    }
+
+    /// A form that only the top level has, if one starts here.
+    fn top_level(&mut self) -> R<Option<Expr>> {
+        let pos = self.pos();
+        let next = self.toks.get(self.i + 1).map(|t| t.tok.clone());
+        let kind = if self.eat_kw("pub") {
+            if !(self.at_kw("fn") || self.at_kw("struct") || self.at_kw("let") || self.at_kw("var")) {
+                return self.unexpected::<Option<Expr>>("`fn`, `struct`, `let` or `var`").map_err(|d| d.hint("`pub` goes before a definition, to let other modules use it: `pub fn area(r) { ... }`"));
+            }
+            let inner = self.statement()?;
+            if matches!(&inner.kind, ExprKind::Fn(def) if def.name.is_none()) {
+                return Err(Diagnostic::new("`pub` needs a function with a name", inner.pos).hint("write `pub fn name(...) { ... }`"));
+            }
+            ExprKind::Pub(Box::new(inner))
+        } else if self.eat_kw("struct") {
+            let name = self.ident()?;
+            if self.at("(") {
+                return self.unexpected::<Option<Expr>>("`{`").map_err(|d| d.hint(format!("the fields of a struct go between braces: `struct {name} {{ x: float, y: float }}`")));
+            }
+            self.expect("{")?;
+            let mut fields = Vec::new();
+            loop {
+                self.skip_newlines();
+                if self.eat("}") {
+                    break;
+                }
+                let pos = self.pos();
+                let field = self.ident()?;
+                let ty = if self.eat(":") { Some(self.ty()?) } else { None };
+                fields.push(Param { name: field, pos, mutable: false, ty });
+                // Fields are separated by commas, by line ends, or by both.
+                if !self.eat(",") && !self.at("}") && *self.peek() != Tok::Newline {
+                    return self.unexpected("`,` or `}`");
+                }
+            }
+            ExprKind::Struct(Box::new(StructDecl { name, fields }))
+        } else if self.eat_kw("import") {
+            let module = self.module_path()?;
+            let alias = if matches!(self.peek(), Tok::Ident(s) if s == "as") {
+                self.next();
+                Some(self.ident()?)
+            } else {
+                None
+            };
+            let names = if self.eat("{") {
+                self.list("}", |p| {
+                    p.skip_newlines();
+                    let pos = p.pos();
+                    let name = p.ident()?;
+                    p.skip_newlines();
+                    Ok((name, pos))
+                })?
+            } else {
+                Vec::new()
+            };
+            ExprKind::Import { module, alias, names }
+        } else if self.at_kw("in") {
+            self.next();
+            ExprKind::In(self.module_path()?)
+        } else if let (Tok::Ident(word), Some(Tok::Ident(_))) = (self.peek().clone(), next) {
+            // `reload` and `reset` are words only here: before a module name.
+            match word.as_str() {
+                "reload" => {
+                    self.next();
+                    ExprKind::Reload(self.module_path()?)
+                }
+                "reset" => {
+                    self.next();
+                    ExprKind::Reset(self.module_path()?)
+                }
+                _ => return Ok(None),
+            }
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(Expr { kind, pos }))
+    }
+
     fn statement(&mut self) -> R<Expr> {
-        let line = self.line();
+        let pos = self.pos();
+        if let Some(form) = self.top_level()? {
+            return Ok(form);
+        }
         if self.at_kw("let") || self.at_kw("var") {
             let mutable = self.next() == Tok::Kw("var");
             let pattern = self.pattern()?;
             let ty = if self.eat(":") { Some(self.ty()?) } else { None };
-            self.expect("=")?;
-            let value = Box::new(self.expr()?);
-            return Ok(Expr { kind: ExprKind::Let { mutable, pattern, ty, value }, line });
-        }
-        let e = self.expr()?;
-        if self.at("=") {
-            if !matches!(e.kind, ExprKind::Name(_) | ExprKind::Field { .. } | ExprKind::Index { .. }) {
-                return Err(Error {
-                    msg: "cannot assign to this expression".into(),
-                    line,
-                    incomplete: false,
+            if !self.at("=") {
+                let word = if mutable { "var" } else { "let" };
+                return self.unexpected::<Expr>("`=`").map_err(|d| {
+                    if d.hint.is_some() { d } else { d.hint(format!("a `{word}` needs a value: `{word} x = 0`")) }
                 });
             }
             self.next();
             let value = Box::new(self.expr()?);
-            return Ok(Expr { kind: ExprKind::Assign { target: Box::new(e), value }, line });
+            return Ok(Expr { kind: ExprKind::Let { mutable, pattern, ty, value }, pos });
+        }
+        let e = self.expr()?;
+        if self.at("=") {
+            if !matches!(e.kind, ExprKind::Name(_) | ExprKind::Field { .. } | ExprKind::Index { .. }) {
+                return Err(Diagnostic::new("only a variable can be assigned to", e.pos)
+                    .hint("the left of `=` must be a name declared with `var`; to compare two values write `==`"));
+            }
+            self.next();
+            let value = Box::new(self.expr()?);
+            return Ok(Expr { kind: ExprKind::Assign { target: Box::new(e), value }, pos });
         }
         Ok(e)
     }
 
     fn block(&mut self) -> R<Expr> {
-        let line = self.line();
+        let pos = self.pos();
         self.expect("{")?;
         let mut body = Vec::new();
         loop {
@@ -177,7 +301,7 @@ impl Parser {
                 return self.unexpected("end of line or `}`");
             }
         }
-        Ok(Expr { kind: ExprKind::Block(body), line })
+        Ok(Expr { kind: ExprKind::Block(body), pos })
     }
 
     // Expressions
@@ -196,23 +320,23 @@ impl Parser {
                 Tok::Sym(s) if LEVELS[level].contains(s) => *s,
                 _ => return Ok(left),
             };
-            let line = self.line();
+            let pos = self.pos();
             self.next();
             self.skip_newlines(); // an operator at the end of a line continues it
             let right = self.binary(level + 1)?;
             left = Expr {
                 kind: ExprKind::Binary { op, left: Box::new(left), right: Box::new(right) },
-                line,
+                pos,
             };
         }
     }
 
     fn unary(&mut self) -> R<Expr> {
-        let line = self.line();
+        let pos = self.pos();
         for op in ["-", "!"] {
             if self.eat(op) {
                 let expr = Box::new(self.unary()?);
-                return Ok(Expr { kind: ExprKind::Unary { op, expr }, line });
+                return Ok(Expr { kind: ExprKind::Unary { op, expr }, pos });
             }
         }
         self.postfix()
@@ -221,22 +345,25 @@ impl Parser {
     fn postfix(&mut self) -> R<Expr> {
         let mut e = self.primary()?;
         loop {
-            let line = self.line();
+            let pos = e.pos;
             let kind = if self.eat("(") {
                 ExprKind::Call { callee: Box::new(e), args: self.list(")", Self::expr)? }
             } else if self.eat("[") {
                 ExprKind::Index { object: Box::new(e), args: self.list("]", Self::expr)? }
-            } else if self.eat(".") {
-                ExprKind::Field { object: Box::new(e), name: self.ident()? }
+            } else if self.at(".") {
+                let pos = self.pos();
+                self.next();
+                e = Expr { kind: ExprKind::Field { object: Box::new(e), name: self.ident()? }, pos };
+                continue;
             } else {
                 return Ok(e);
             };
-            e = Expr { kind, line };
+            e = Expr { kind, pos };
         }
     }
 
     fn primary(&mut self) -> R<Expr> {
-        let line = self.line();
+        let pos = self.pos();
         if self.at("{") {
             return self.block();
         }
@@ -264,11 +391,11 @@ impl Parser {
                 if items.len() == 1 && !trailing_comma {
                     return Ok(items.pop().unwrap());
                 }
-                return Ok(Expr { kind: ExprKind::Tuple(items), line });
+                return Ok(Expr { kind: ExprKind::Tuple(items), pos });
             }
             Tok::Sym("[") => {
                 self.next();
-                return self.array_or_map(line);
+                return self.array_or_map(pos);
             }
             Tok::Kw("if") => {
                 self.next();
@@ -279,7 +406,7 @@ impl Parser {
                 } else {
                     None
                 };
-                return Ok(Expr { kind: ExprKind::If { cond, then, els }, line });
+                return Ok(Expr { kind: ExprKind::If { cond, then, els }, pos });
             }
             Tok::Kw("match") => {
                 self.next();
@@ -298,17 +425,17 @@ impl Parser {
                         return self.unexpected("end of line or `}`");
                     }
                 }
-                return Ok(Expr { kind: ExprKind::Match { subject, arms }, line });
+                return Ok(Expr { kind: ExprKind::Match { subject, arms }, pos });
             }
             Tok::Kw("while") => {
                 self.next();
                 let cond = Box::new(self.expr()?);
                 let body = Box::new(self.block()?);
-                return Ok(Expr { kind: ExprKind::While { cond, body }, line });
+                return Ok(Expr { kind: ExprKind::While { cond, body }, pos });
             }
             Tok::Kw("loop") => {
                 self.next();
-                return Ok(Expr { kind: ExprKind::Loop(Box::new(self.block()?)), line });
+                return Ok(Expr { kind: ExprKind::Loop(Box::new(self.block()?)), pos });
             }
             Tok::Kw("for") => {
                 self.next();
@@ -325,33 +452,33 @@ impl Parser {
                     None
                 };
                 let body = Box::new(self.block()?);
-                return Ok(Expr { kind: ExprKind::For { pattern, iter, step, body }, line });
+                return Ok(Expr { kind: ExprKind::For { pattern, iter, step, body }, pos });
             }
             Tok::Kw(kw @ ("break" | "return")) => {
                 self.next();
                 let ends = matches!(self.peek(), Tok::Newline | Tok::Eof) || self.at("}");
                 let value = if ends { None } else { Some(Box::new(self.expr()?)) };
                 let kind = if kw == "break" { ExprKind::Break(value) } else { ExprKind::Return(value) };
-                return Ok(Expr { kind, line });
+                return Ok(Expr { kind, pos });
             }
             Tok::Kw("fn") => {
                 self.next();
-                return self.function(line);
+                return self.function(pos);
             }
             _ => return self.unexpected("an expression"),
         };
         self.next();
-        Ok(Expr { kind, line })
+        Ok(Expr { kind, pos })
     }
 
     /// After `[`: `[a, b]`, `[k: v, ...]` or the empty map `[:]`.
-    fn array_or_map(&mut self, line: u32) -> R<Expr> {
+    fn array_or_map(&mut self, pos: Pos) -> R<Expr> {
         if self.eat(":") {
             self.expect("]")?;
-            return Ok(Expr { kind: ExprKind::Map(Vec::new()), line });
+            return Ok(Expr { kind: ExprKind::Map(Vec::new()), pos });
         }
         if self.eat("]") {
-            return Ok(Expr { kind: ExprKind::Array(Vec::new()), line });
+            return Ok(Expr { kind: ExprKind::Array(Vec::new()), pos });
         }
         let first = self.expr()?;
         if self.eat(":") {
@@ -365,7 +492,7 @@ impl Parser {
             } else {
                 self.expect("]")?;
             }
-            return Ok(Expr { kind: ExprKind::Map(pairs), line });
+            return Ok(Expr { kind: ExprKind::Map(pairs), pos });
         }
         let mut items = vec![first];
         if self.eat(",") {
@@ -373,11 +500,11 @@ impl Parser {
         } else {
             self.expect("]")?;
         }
-        Ok(Expr { kind: ExprKind::Array(items), line })
+        Ok(Expr { kind: ExprKind::Array(items), pos })
     }
 
     /// After `fn`: an optional name (which may be an operator), parameters, body.
-    fn function(&mut self, line: u32) -> R<Expr> {
+    fn function(&mut self, pos: Pos) -> R<Expr> {
         let name = match self.peek().clone() {
             Tok::Ident(s) => {
                 self.next();
@@ -397,13 +524,14 @@ impl Parser {
         self.expect("(")?;
         let params = self.list(")", |p| {
             let mutable = p.eat_kw("var");
+            let pos = p.pos();
             let name = p.ident()?;
             let ty = if p.eat(":") { Some(p.ty()?) } else { None };
-            Ok(Param { name, mutable, ty })
+            Ok(Param { name, pos, mutable, ty })
         })?;
         let ret = if self.eat("->") { Some(self.ty()?) } else { None };
         let body = self.block()?;
-        Ok(Expr { kind: ExprKind::Fn(Box::new(FnDef { name, params, ret, body })), line })
+        Ok(Expr { kind: ExprKind::Fn(Box::new(FnDef { name, params, ret, body })), pos })
     }
 
     // Types and patterns
@@ -421,7 +549,8 @@ impl Parser {
         } else if self.eat("(") {
             Type::Tuple(self.list(")", Self::ty)?)
         } else {
-            let name = self.ident()?;
+            // A type of another module is written with the module's name: `geo.Ray`.
+            let name = self.module_path()?;
             let args = if self.eat("<") { self.list(">", Self::ty)? } else { Vec::new() };
             Type::Name(name, args)
         };
@@ -432,8 +561,8 @@ impl Parser {
     }
 
     fn pattern(&mut self) -> R<Pattern> {
-        let line = self.line();
-        let literal = |kind| Ok(Pattern::Literal(Box::new(Expr { kind, line })));
+        let pos = self.pos();
+        let literal = |kind| Ok(Pattern::Literal(Box::new(Expr { kind, pos })));
         if self.eat("(") {
             return Ok(Pattern::Tuple(self.list(")", Self::pattern)?));
         }
@@ -442,7 +571,7 @@ impl Parser {
             Tok::Int(n) => literal(ExprKind::Int(if negative { -n } else { n })),
             Tok::Float(x) => literal(ExprKind::Float(if negative { -x } else { x })),
             _ if negative => {
-                self.pos -= 1;
+                self.i -= 1;
                 self.unexpected("a number")
             }
             Tok::Str(s) => literal(ExprKind::Str(s)),
@@ -452,7 +581,7 @@ impl Parser {
             Tok::Ident(s) if s == "_" => Ok(Pattern::Wildcard),
             Tok::Ident(s) => Ok(Pattern::Bind(s)),
             _ => {
-                self.pos -= 1;
+                self.i -= 1;
                 self.unexpected("a pattern")
             }
         }
@@ -464,7 +593,7 @@ mod tests {
     use super::*;
 
     fn ok(src: &str) -> Vec<Expr> {
-        parse(src).unwrap_or_else(|e| panic!("line {}: {}", e.line, e.msg))
+        parse(src).unwrap_or_else(|e| panic!("{:?}: {}", e.pos, e.msg))
     }
 
     #[test]

@@ -112,7 +112,9 @@ Typing is gradual: code with no annotations is fully dynamic, and annotations bu
 - **Dynamic by default:** an unannotated value has type `any`, a tagged value that carries its type at run time.
 - **Annotations are checked, not trusted:** a typed parameter is verified when a dynamic caller enters the function. A wrong type is an error, never undefined behaviour.
 - **Unboxed inside:** once checked, typed values live in registers and on the stack with no tags and no allocation.
-- **Local inference:** `let n = normalize(v)` takes its type from the right-hand side, so annotations are mostly needed only on parameters and struct fields.
+- **Local inference:** `let n = normalize(v)` takes its type from the right-hand side, so annotations are mostly needed only on parameters and struct fields. A `var` with no annotation is `any`, because it may later be assigned a value of another type; `var i: int = 0` makes it an unboxed int.
+- **Numbers at a boundary:** an `int` given where a `float` is declared is converted, so `area(2)` works for `fn area(r: float)`. No other conversion is implicit.
+- **Errors before running:** where the types on both sides of an operator are known and no definition fits, as in `1 + "a"`, the form is rejected when it is compiled.
 - **Scalar types:** `i8` to `i64`, `u8` to `u64`, `f32`, `f64`, `bool`, plus `int` (i64) and `float` (f64) as the everyday names.
 
 ## Arrays, strings and maps
@@ -288,6 +290,8 @@ fn +(a: Tile, b: Tile) -> Tile { ... }          // joins the built-in +
 
 - **Current module:** a REPL session has a current module, set with `in render.camera`. A form sent from an editor is compiled in the module of its file and can see that module’s private names.
 - **Reloading:** `reload render.camera` recompiles a whole file. Definitions removed from the file are removed from the image.
+- **State survives a reload:** a top-level `var` that already has a value keeps it when its file is loaded again; its initialiser runs only the first time. A top-level `let` is evaluated again, since it is a constant of the source. So a program's live state belongs in `var`, and reloading a file under a running program changes its code without resetting it. This is Lisp's `defvar` and `defparameter`.
+- **Resetting state:** sending the `var` form itself, from the prompt or an editor, runs its initialiser and replaces the value. `reset render.camera` does that for every `var` of a module.
 - **Export changes:** adding or removing `pub` takes effect at once; importers that used a removed name are reported.
 - **Sealing:** `seal` applies to a module, as described under Live image.
 
@@ -377,6 +381,8 @@ Vector and matrix types are part of the language, not a library, so the compiler
 - **Swizzles:** `v.xyz`, `c.rgb`, `v.zyx`, `v.xy`, for reading and for assignment to a `var`.
 - **Operators:** component-wise `+ - * /`, scalar scaling, and `mat * vec`, `mat * mat`, `quat * vec` with their linear-algebra meaning.
 - **Built-in functions:** the GLSL vocabulary: `dot`, `cross`, `normalize`, `length`, `mix`, `clamp`, `smoothstep`, `reflect`, `refract`, `inverse`, `transpose`.
+- **Scalar maths:** `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sqrt`, `pow`, `exp`, `log`, `abs`, `min`, `max`, `floor`, `ceil`, `round`, and the constants `PI` and `TAU`. Angles are in radians; `radians(d)` and `degrees(r)` convert. These are in the prelude, so they need no import.
+- **Intrinsic and ordinary at once:** a maths function is an ordinary function value that can be stored and passed. Where the compiler knows the argument is a number, it replaces the call with the machine instruction or LLVM intrinsic, so `sin(x)` in typed code costs no call.
 - **Transforms:** `translate`, `rotate`, `scale`, `look_at`, `perspective`, `ortho` return `mat4`.
 - **Buffers:** `[vec3]` and `[Vertex]` are contiguous packed arrays, ready to pass to a GPU or an image writer without copying.
 - **Standard library:** `image` (read, write, pixel access) and `window` (a software framebuffer with input events). GPU access is an optional module, so the core has no graphics dependencies.
@@ -495,6 +501,38 @@ Memory is garbage collected, which closures and a long-lived image both need. Bu
 
 An error does not unwind the stack. Execution stops in a debugger with the failing frame intact, and the programmer can inspect values, redefine the function, then resume or restart that frame. A program can also handle errors itself with `try` and `match` on the result.
 
+### How the debugger sees a frame
+
+Native code does not describe its own frames, so the compiler has to. This is decided now because it shapes generated code from stage 2 on.
+
+- **Frame records:** a function compiled for debugging links a small record into a per-thread list on entry and unlinks it on return. The record points to a static description (function name, the names and types of its locals, its source) and to the stack slots that hold those locals. Before each call the function stores its current source position in the record.
+- **What that gives:** a backtrace with names and positions, `,locals`, and evaluation of typed-in forms against a frame's slots, including assignment to them.
+- **Errors are raised in place:** the failing operation calls the runtime before anything returns, so the break REPL runs with every frame still present. `,return EXPR` makes that call return the value; `,abort` makes it return the error marker, which unwinds.
+- **Restarting a frame:** the record keeps the arguments the function was called with. `,restart N` unwinds to frame N, which runs again from its entry with those arguments, in the function's current definition.
+- **Cost and tiers:** a record costs a few stores per call. Code is compiled for debugging by default. The optimised tier and a sealed module keep only the name and position of each frame; their locals are reported as optimised away, and `,debug f` recompiles a function for debugging.
+
+### Error messages
+
+Rhom will be used by students, so a message must say what is wrong in the terms of the program, show where, and say what to try. This is a requirement on every error the compiler and runtime can produce, checked by tests on the message text.
+
+```
+error: `+` is not defined for an int and a str
+  at shade.rhom:12:22
+  12 |     let label = count + " rays"
+     |                       ^
+  hint: to join text use `++`, and turn the number into text with `str(count)`
+```
+
+- **Parts:** one line that states the problem, the source position, the source line with a mark under the place, and a hint when there is a likely fix.
+- **Position:** every error has a line and a column, including errors at run time: the position is compiled into the call that reports the error.
+- **Plain words:** a message names the values and types involved (`r` is a str) and avoids compiler vocabulary.
+- **Suggestions for names:** an unknown name is compared with the names that exist, and a near match is offered: "did you mean `normalize`?".
+- **Habits from other languages:** `;`, `def`, `function`, `elif`, `and`, `or`, `not`, `null`, `True`, `if x:` and `=` in a condition each get a hint that gives the Rhom form.
+- **Signatures:** a call with the wrong number or types of arguments shows how the function is defined.
+- **Only real suggestions:** a hint names only things that exist in the image, and is left out when there is nothing useful to say.
+- **Found early:** what can be checked when a form is compiled is reported then: assignment to a `let`, `break` outside a loop, an operator with no definition for the known types, an unclosed brace with the line that opened it.
+- **Backtrace:** a run-time error lists the calls that led to it, innermost first, from the frame records above.
+
 ## Threads
 
 Thread awareness is built into the runtime and the compiler; the thread API is a library of ordinary functions. Threads are OS threads, with no `async`/`await` and no green threads.
@@ -530,9 +568,17 @@ OS threads are chosen because graphics work is CPU-bound and because green threa
 The compiler is proposed in Rust on LLVM’s ORC JIT, built in stages that each end in something runnable. No stage has been estimated yet.
 
 1. **Core language.** Parser, `any` values, functions, closures, `let`/`var`, `if`, `match`; each form JIT-compiled and called through cells. The terminal REPL comes first, with multi-line reading, value printing and return to the prompt on error; then `--serve`, through the same session, for editors. Safe points and atomic cell swaps are emitted from the start, so threads can be added without changing generated code. Ends with: redefine a function in a running loop.
-2. **Types.** Annotations, boundary checks, unboxed typed code, the two entry points, local inference.
-3. **Structures and dispatch.** `struct`, multiple typed definitions, call sugar, operators as functions, compile-time resolution, modules and imports.
-4. **Graphics types.** Vectors, matrices, quaternions, swizzles, the built-in maths, packed arrays, `image`. Ends with: a small ray tracer edited live.
+2. **Types.** Annotations, boundary checks, unboxed typed code, the two entry points, local inference. Error messages to the standard in Error messages: columns, source excerpts and hints. The scalar maths of the prelude, as runtime functions.
+3. **Structures and dispatch.** Frame records, backtraces and the first break REPL. `struct`, multiple typed definitions, call sugar, operators as functions, compile-time resolution, modules and imports.
+4. **Graphics types.** Scalar maths compiled as intrinsics in typed code. Vectors, matrices, quaternions, swizzles, the built-in maths, packed arrays, `image`. Ends with: a small ray tracer edited live.
+   Stages 1 to 3 are built. What stage 3 left for later:
+   - A named `fn` is only allowed at the top level; inside a function, write `let f = fn(...) { ... }`.
+   - A struct is always a heap object with boxed-or-unboxed fields behind a pointer; packed C layout comes with stage 4. Field assignment copies the struct.
+   - When a struct is defined again with other fields, functions compiled for the old one are not recompiled. They reject new instances with a message that says to send the function again. Dependency tracking is stage 7.
+   - A function of another module or of the prelude accepts a new definition only if a parameter has the type of a struct of the defining module.
+   - The break prompt has `,frames`, `,frame`, `,locals`, `,return` and `,abort`. `,restart` and `,debug` are stage 7. Sessions over `--serve` report the error with its backtrace and do not break.
+   - `std.*` modules do not exist yet; importing one says so.
+   - A removed `pub` is reported when an importer is next compiled, not at once.
 5. **Garbage collector.** A precise collector with pinning, replacing the simple one used in stages 1 to 4. Then the thread library: spawn, channels, locks and the parallel pool.
 6. **C FFI.** `lib`, `extern fn`, pointers, callbacks through trampolines, then struct-by-value per platform, then `rhom bind`. Ends with: a GLFW window driven from the image.
 7. **Live-image depth.** Dependency tracking, struct migration, background optimisation tier, the resumable debugger, macros, `seal`.
@@ -548,4 +594,6 @@ The compiler is proposed in Rust on LLVM’s ORC JIT, built in stages that each 
 - [ ] **Compiler language.** Proposed: Rust with LLVM. Self-hosting is a later question.
 - [ ] **Array mutability.** Proposed: arrays are references, and mutation needs a `var` binding or a `var` parameter. The alternative is value semantics with copy-on-write.
 - [ ] **REPL wire format.** Proposed: scm's protocol unchanged, with Rhom source in `:code`, so the existing Emacs and `edit` clients can be reused. The alternative is a Rhom-syntax or JSON protocol.
+- [ ] **Restarts.** Not designed beyond the break REPL's `,return`, `,restart` and `,abort`: whether code can offer named restarts, as in Common Lisp's condition system.
+- [ ] **Image tools.** Not designed: go to definition, who-calls, `trace`, and an inspector for values.
 - [ ] **Packages.** Not designed: how a project names external dependencies, where they are fetched from, and how versions are pinned.

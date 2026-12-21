@@ -1,10 +1,14 @@
-//! The terminal prompt: a client of `Session` (see "REPL" in docs/design.md).
+//! The terminal prompt: a client of `Session` (see "REPL" in docs/design.md),
+//! and the break prompt, which runs where an error happened.
 //!
-//! Not yet: the break REPL, line editing, history and completion.
+//! Not yet: line editing, history and completion.
 
-use crate::runtime;
+use crate::image::Image;
+use crate::runtime::{self, LiveFrame, Raised};
 use crate::session::Session;
+use crate::value::{Value, NONE};
 use std::io::{self, BufRead, IsTerminal, Write};
+use std::sync::Arc;
 
 /// Ctrl-C stops the running code at its next safe point.
 pub fn interrupt_on_ctrl_c() {
@@ -20,14 +24,124 @@ const HELP: &str = "  ,load FILE   evaluate a file
   ,time EXPR   evaluate, and print how long it took
   ,help        this list
   ,quit        leave (so does Ctrl-D)
-Anything else is evaluated. Ctrl-C stops running code.";
+Anything else is evaluated. Ctrl-C stops running code.
+  in a.b       work in the module a.b
+  reload a.b   evaluate the module's file again; its `var`s keep their values
+  reset a.b    give the module's `var`s their starting values again";
 
-fn show(session: &Session, code: &str) {
-    let answer = session.eval(code, false);
+const BREAK_HELP: &str = "  ,frames       the functions that are running, innermost first (also ,bt)
+  ,frame N      select a frame; what you type is evaluated there
+  ,locals       the variables of the selected frame
+  ,return EXPR  go on, with the value of EXPR in place of what failed
+  ,abort        give up the evaluation and go back to the prompt (so does Ctrl-D)
+Anything else is evaluated in the selected frame: its variables can be read and assigned.";
+
+/// The break prompt. It runs inside the operation that failed, so every
+/// function is still there. `read` shows a prompt and returns a line, or
+/// `None` at the end of input. Returns the value to go on with, or `None` to
+/// give up the evaluation.
+pub fn break_prompt(image: &Image, error: &Raised, frames: &[LiveFrame], out: &mut dyn Write, read: &mut dyn FnMut(&str) -> Option<String>) -> Option<Value> {
+    let trace = image.backtrace(&error.trace);
+    let show_frames = |out: &mut dyn Write| {
+        for line in &trace {
+            let _ = writeln!(out, "  {line}");
+        }
+    };
+    let _ = writeln!(out, "break: {}", error.msg);
+    show_frames(out);
+    if let Some(hint) = &error.hint {
+        let _ = writeln!(out, "  hint: {hint}");
+    }
+    let mut selected = 0;
+    loop {
+        let line = read(&format!("break[{selected}]> "))?;
+        let line = line.trim();
+        let (name, arg) = line.split_once(char::is_whitespace).map_or((line, ""), |(n, a)| (n, a.trim()));
+        // A form is evaluated in the selected frame, with its locals in scope.
+        let eval = |code: &str, out: &mut dyn Write| match frames.get(selected) {
+            Some(frame) => image.eval_in_frame(code, frame).map_err(|d| {
+                let _ = writeln!(out, "{}", image.render(&d));
+            }),
+            None => {
+                let _ = writeln!(out, "error: no function is running here");
+                Err(())
+            }
+        };
+        match name {
+            "" => {}
+            ",abort" => return None,
+            ",help" => {
+                let _ = writeln!(out, "{BREAK_HELP}");
+            }
+            ",frames" | ",bt" => show_frames(out),
+            ",frame" => match arg.parse::<usize>() {
+                Ok(n) if n < frames.len() => {
+                    selected = n;
+                    let _ = writeln!(out, "  {}", trace[n]);
+                }
+                _ => {
+                    let _ = writeln!(out, "error: `,frame` needs a number from 0 to {}", frames.len().saturating_sub(1));
+                }
+            },
+            ",locals" => {
+                let locals = frames.get(selected).map(LiveFrame::locals).unwrap_or_default();
+                for local in &locals {
+                    let _ = writeln!(out, "  {} = {}", local.name, local.value().repr());
+                }
+                if locals.is_empty() {
+                    let _ = writeln!(out, "  this frame has no variables to show");
+                }
+            }
+            ",return" if error.fatal => {
+                let _ = writeln!(out, "error: the code cannot go on from this error with a value; use ,abort");
+            }
+            ",return" if arg.is_empty() => {
+                let _ = writeln!(out, "error: `,return` needs a value, as in `,return 0`");
+            }
+            ",return" => {
+                if let Ok(v) = eval(arg, out) {
+                    return Some(v);
+                }
+            }
+            _ if name.starts_with(',') => {
+                let _ = writeln!(out, "error: unknown command `{name}`; try ,help");
+            }
+            _ => {
+                if let Ok(v) = eval(line, out) {
+                    if v.tag != NONE {
+                        let _ = writeln!(out, "{}", v.repr());
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// From now on, an error on this thread stops at the break prompt on the terminal.
+pub fn break_on_errors(image: Arc<Image>) {
+    let prompts = io::stdin().is_terminal();
+    runtime::set_break_handler(Some(Box::new(move |error, frames| {
+        let mut read = |prompt: &str| {
+            if prompts {
+                print!("{prompt}");
+                io::stdout().flush().ok();
+            }
+            let mut line = String::new();
+            match io::stdin().lock().read_line(&mut line) {
+                Ok(0) | Err(_) => None,
+                Ok(_) => Some(line),
+            }
+        };
+        break_prompt(&image, error, frames, &mut io::stdout(), &mut read)
+    })));
+}
+
+fn show(session: &Session, code: &str, name: &str) {
+    let answer = session.eval(code, name, false);
     for value in &answer.values {
         println!("{value}");
     }
-    if let Some(e) = &answer.error {
+    if let Some(e) = answer.error.as_ref().filter(|_| !answer.broke) {
         eprintln!("error: {e}");
     }
 }
@@ -39,12 +153,12 @@ fn command(session: &Session, line: &str) -> bool {
         (",quit", _) => return false,
         (",help", _) => println!("{HELP}"),
         (",load", path) if !path.is_empty() => match std::fs::read_to_string(path) {
-            Ok(src) => show(session, &src),
+            Ok(src) => show(session, &src, path),
             Err(e) => eprintln!("error: {path}: {e}"),
         },
         (",time", code) if !code.is_empty() => {
             let start = std::time::Instant::now();
-            show(session, code);
+            show(session, code, "<repl>");
             println!("{:.3} ms", start.elapsed().as_secs_f64() * 1000.0);
         }
         (",load" | ",time", _) => eprintln!("error: `{name}` needs an argument"),
@@ -59,13 +173,14 @@ pub fn run(session: &Session) {
     if interactive {
         println!("rhom {}  (,help for commands)", env!("CARGO_PKG_VERSION"));
         interrupt_on_ctrl_c();
+        break_on_errors(session.image.clone());
     }
-    let module = "main";
     let mut pending = String::new();
     loop {
         if interactive {
             // The continuation prompt lines up under the module prompt.
-            let lead = if pending.is_empty() { module.to_string() } else { ".".repeat(module.len()) };
+            let module = session.module();
+            let lead = if pending.is_empty() { module } else { ".".repeat(module.len()) };
             print!("{lead}> ");
             io::stdout().flush().ok();
         }
@@ -88,10 +203,64 @@ pub fn run(session: &Session) {
         if Session::framing(&pending) == "incomplete" && !line.trim().is_empty() {
             continue;
         }
-        show(session, &pending);
+        show(session, &pending, "<repl>");
         pending.clear();
     }
     if interactive {
         println!();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    /// Run `src` with a break prompt that is given `lines`. Returns the result and what the prompt wrote.
+    fn with_break_prompt(image: &Arc<Image>, src: &str, lines: &[&str]) -> (Result<Option<String>, String>, String) {
+        let written = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let mut lines: VecDeque<String> = lines.iter().map(|l| l.to_string()).collect();
+        let (prompt_image, out) = (image.clone(), written.clone());
+        runtime::set_break_handler(Some(Box::new(move |error, frames| {
+            let mut out = out.lock().unwrap();
+            break_prompt(&prompt_image, error, frames, &mut *out, &mut |_| lines.pop_front())
+        })));
+        let result = image.eval(src, "test.rhom").map_err(|d| format!("{} (shown at the break prompt: {})", d.msg, d.broke));
+        runtime::set_break_handler(None);
+        let text = String::from_utf8(written.lock().unwrap().clone()).unwrap();
+        (result, text)
+    }
+
+    #[test]
+    fn the_break_prompt_inspects_changes_and_continues() {
+        let (_turn, image) = crate::image::tests::image();
+        let image = Arc::new(image);
+        image.eval("fn area(r) {\n    let k = 3\n    k * r * r\n}\nfn total(a, b) { area(a) + area(b) }", "shapes.rhom").unwrap();
+        // The failing `k * r` is given the value 6, after `r` is given the value 2: the code goes on from there.
+        let (result, text) = with_break_prompt(&image, "total(1, \"two\")", &[",locals", "k + 1", ",frame 1", ",locals", "a + 10", ",frame 0", "r = 2", ",return k * r"]);
+        assert_eq!(result, Ok(Some("15".to_string())));
+        assert_eq!(
+            text,
+            "break: `*` is not defined for an int and a str\n  [0] area       at shapes.rhom:3:7\n  [1] total      at shapes.rhom:5:28\n  [2] top level  at test.rhom:1:1\n  hint: a str is text, not a number; `int(...)` or `float(...)` reads a number from text\n  r = \"two\"\n  k = 3\n4\n  [1] total      at shapes.rhom:5:28\n  a = 1\n  b = \"two\"\n11\n  [0] area       at shapes.rhom:3:7\n"
+        );
+        // `,abort` gives up: the error unwinds, already shown. The end of input does the same.
+        let (result, text) = with_break_prompt(&image, "total(1, \"two\")", &["nonsense +", ",frame 7", ",abort"]);
+        assert_eq!(result, Err("`*` is not defined for an int and a str (shown at the break prompt: true)".to_string()));
+        assert!(text.ends_with("error: expected an expression, found end of input\n  at <break>:1:11\n  1 | nonsense +\n    |           ^\nerror: `,frame` needs a number from 0 to 2\n"), "{text}");
+        assert!(with_break_prompt(&image, "total(1, \"two\")", &[]).0.is_err());
+        // A typed function: the value given must have the type the code relies on.
+        image.eval("fn ratio(a: int, b: int) -> int { a / b }", "shapes.rhom").unwrap();
+        assert_eq!(with_break_prompt(&image, "ratio(7, 0)", &[",locals", ",return a"]), (Ok(Some("7".to_string())), "break: an int cannot be divided by zero\n  [0] ratio      at shapes.rhom:1:37\n  [1] top level  at test.rhom:1:1\n  hint: check that the number on the right is not 0 before dividing\n  a = 7\n  b = 0\n".to_string()));
+        // A value of another type is an error of its own, which can only be aborted.
+        let (result, text) = with_break_prompt(&image, "ratio(7, 0)", &[",return \"lots\"", ",return 3"]);
+        assert!(result.is_err() && text.ends_with("use ,abort\n"), "{text}");
+        assert!(text.contains("break: the value given to `,return` must be an int, but it is a str"), "{text}");
+        // An error that leaves nothing to go on with can only be aborted.
+        let (result, text) = with_break_prompt(&image, "let (a, b) = 5", &[",return 1"]);
+        assert!(result.is_err() && text.ends_with("error: the code cannot go on from this error with a value; use ,abort\n"), "{text}");
+        // Without a break prompt the same error is reported with its backtrace.
+        let d = image.eval("ratio(7, 0)", "test.rhom").unwrap_err();
+        assert!(!d.broke && d.trace.len() == 2);
     }
 }

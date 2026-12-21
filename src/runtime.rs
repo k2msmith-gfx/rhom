@@ -1,13 +1,21 @@
 //! Functions that compiled code calls, and the built-in functions.
 //!
 //! Compiled code reaches these by absolute address. Every helper returns a
-//! `Value` and takes at most six machine words of arguments, so that on both
-//! x86-64 and ARM64 the arguments travel in registers and a `Value` can be
-//! passed from generated code as two plain integers.
+//! `Value`, and a helper that takes a `Value` takes at most six machine words
+//! in all, so that on both x86-64 and ARM64 a `Value` can be passed from
+//! generated code as two plain integers.
+//!
+//! Errors: a helper that fails records what went wrong (`raise`) and returns
+//! the `ERROR` marker. The messages are written for students; see "Error
+//! messages" in docs/design.md.
 
+use crate::diag::{nearest, Pos};
+use crate::types::{choose, Case, Choice, Fit, Generic, Kind, StructDef, Ty};
 use crate::value::*;
+use std::collections::HashMap;
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering};
+use std::sync::Mutex;
 
 /// Binary operators, by the code that generated code passes to `rhom_binary`.
 pub const BINARY_OPS: &[&str] = &["+", "-", "*", "/", "%", "==", "!=", "<", "<=", ">", ">=", "++"];
@@ -23,24 +31,221 @@ pub struct Global {
 }
 
 impl Global {
+    pub fn new(name: &str) -> &'static Global {
+        Box::leak(Box::new(Global { cell: AtomicPtr::new(std::ptr::null_mut()), name: name.to_string() }))
+    }
+
     pub fn set(&self, v: Value) {
         self.cell.store(leak(v) as *mut Value, Ordering::Release);
     }
+
+    pub fn get(&self) -> Option<Value> {
+        let current = self.cell.load(Ordering::Acquire);
+        if current.is_null() { None } else { Some(unsafe { *current }) }
+    }
+
+    /// Make the name undefined again.
+    pub fn clear(&self) {
+        self.cell.store(std::ptr::null_mut(), Ordering::Release);
+    }
 }
 
-/// Record an error and return the marker that makes compiled code unwind.
-pub fn fail(msg: String) -> Value {
-    LAST_ERROR.with(|e| *e.borrow_mut() = Some(msg));
+// Where an error happened, in one word that compiled code can carry
+
+/// A source id and a position, in the low 56 bits. The top 8 are free for an operator code.
+pub fn pack(source: u32, pos: Pos) -> u64 {
+    (source as u64 & 0xf_ffff) << 36 | (pos.line as u64 & 0xff_ffff) << 12 | (pos.col as u64 & 0xfff)
+}
+
+pub fn unpack(at: u64) -> (u32, Pos) {
+    ((at >> 36 & 0xf_ffff) as u32, Pos { line: (at >> 12 & 0xff_ffff) as u32, col: (at & 0xfff) as u32 })
+}
+
+const POSITION: u64 = !(0xff << 56);
+
+// Errors
+
+/// An error raised while code runs.
+#[derive(Debug, Default)]
+pub struct Raised {
+    pub msg: String,
+    /// Packed source and position, or 0 when not yet known.
+    pub at: u64,
+    pub hint: Option<String>,
+    /// The global name that was not defined. The image suggests a near match.
+    pub unbound: Option<String>,
+    /// The function that was called wrongly. The image shows how it is defined.
+    pub callee: Option<String>,
+    pub interrupted: bool,
+    /// The functions that were running, innermost first, each with the packed position it had reached.
+    pub trace: Vec<(String, u64)>,
+    /// The code cannot go on from this error with a value in its place.
+    pub fatal: bool,
+    /// The break prompt has already shown this error.
+    pub broke: bool,
+}
+
+/// What the break prompt answers: a value to continue with, or `None` to abort.
+pub type BreakHandler = Box<dyn FnMut(&Raised, &[LiveFrame]) -> Option<Value>>;
+
+thread_local! {
+    /// The innermost frame record of this thread.
+    static FRAMES: Cell<*mut FrameRecord> = const { Cell::new(std::ptr::null_mut()) };
+    static BREAK: RefCell<Option<BreakHandler>> = const { RefCell::new(None) };
+    /// How many evaluations are nested on this thread: more than one inside a break prompt.
+    static DEPTH: Cell<u32> = const { Cell::new(0) };
+    /// The operators of the image this thread is evaluating in.
+    static OPERATORS: Cell<*const Operators> = const { Cell::new(std::ptr::null()) };
+    static LAST_ERROR: RefCell<Option<Raised>> = const { RefCell::new(None) };
+    /// The epoch in which this thread's evaluation began.
+    static BEGAN: Cell<u64> = const { Cell::new(0) };
+    /// When set, `print` appends here and not to standard output.
+    static CAPTURED: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Report an error from the place it happened. Every frame is still there, so
+/// this is where the backtrace is taken and where the break prompt runs.
+/// Returns the marker that makes compiled code unwind, or the value that the
+/// break prompt gave to continue with.
+pub fn raise(mut error: Raised) -> Value {
+    let mut frames = live_frames();
+    if !error.interrupted {
+        match frames.first_mut() {
+            // An error found by code that does not know where it is, such as a
+            // built-in, happened at the call its caller was making.
+            Some(top) if unpack(error.at).1.line == 0 => error.at = top.at,
+            Some(top) => top.at = error.at,
+            None => {}
+        }
+    }
+    if !error.interrupted {
+        error.trace = frames.iter().map(|f| (f.info.name.clone(), f.at)).collect();
+        // The handler is taken while it runs, so an error at the break prompt does not break again.
+        if let Some(mut handler) = BREAK.with(|b| b.borrow_mut().take()) {
+            let answer = handler(&error, &frames);
+            BREAK.with(|b| *b.borrow_mut() = Some(handler));
+            error.broke = true;
+            if let (Some(v), false) = (answer, error.fatal) {
+                return v;
+            }
+        }
+    }
+    LAST_ERROR.with(|e| *e.borrow_mut() = Some(error));
     Value { tag: ERROR, bits: 0 }
 }
 
-pub fn take_error() -> String {
-    LAST_ERROR.with(|e| e.borrow_mut().take()).unwrap_or_else(|| "unknown error".into())
+/// Install this thread's break prompt, or remove it. Without one an error unwinds and is reported.
+pub fn set_break_handler(handler: Option<BreakHandler>) {
+    BREAK.with(|b| *b.borrow_mut() = handler);
 }
 
-fn at_line(line: u64) -> String {
-    if line == 0 { String::new() } else { format!(" (line {line})") }
+// Frames
+//
+// A compiled function links a record into its thread's list on entry and
+// unlinks it on return (see "How the debugger sees a frame" in the design).
+
+pub struct LocalInfo {
+    pub name: String,
+    pub ty: Ty,
+    /// The slot holds a pointer to the value on the heap, as an `any`.
+    pub boxed: bool,
 }
+
+/// What is known about a function when it is compiled.
+pub struct FrameInfo {
+    pub name: String,
+    pub module: String,
+    /// Filled in while the function is compiled; a local's index is its place in `FrameRecord::slots`.
+    pub locals: Mutex<Vec<LocalInfo>>,
+}
+
+/// On the stack of a running function. Compiled code writes it by offset.
+#[repr(C)]
+pub struct FrameRecord {
+    prev: *mut FrameRecord,
+    info: *const FrameInfo,
+    /// Where the function is: stored before each call it makes.
+    at: u64,
+    /// The address of each local's stack slot, or null before the local is declared.
+    slots: *const *mut u8,
+}
+
+/// The address of this thread's list head, for a function to link its record.
+pub extern "C" fn rhom_frames() -> Value {
+    Value { tag: NONE, bits: FRAMES.with(|f| f.as_ptr()) as u64 }
+}
+
+pub struct LiveFrame {
+    pub info: &'static FrameInfo,
+    pub at: u64,
+    record: *mut FrameRecord,
+}
+
+pub struct LiveLocal {
+    pub name: String,
+    pub ty: Ty,
+    pub boxed: bool,
+    /// The address of the stack slot.
+    pub slot: u64,
+}
+
+/// The frames of this thread, innermost first.
+pub fn live_frames() -> Vec<LiveFrame> {
+    let mut frames = Vec::new();
+    let mut record = FRAMES.with(|f| f.get());
+    while !record.is_null() {
+        let r = unsafe { &*record };
+        frames.push(LiveFrame { info: unsafe { &*r.info }, at: r.at, record });
+        record = r.prev;
+    }
+    frames
+}
+
+impl LiveFrame {
+    /// The locals declared so far. Where a name was declared twice, the later one.
+    pub fn locals(&self) -> Vec<LiveLocal> {
+        let slots = unsafe { (*self.record).slots };
+        let mut out: Vec<LiveLocal> = Vec::new();
+        if slots.is_null() {
+            return out;
+        }
+        let infos = self.info.locals.lock().unwrap_or_else(|e| e.into_inner());
+        for (i, info) in infos.iter().enumerate() {
+            let slot = unsafe { *slots.add(i) };
+            if !slot.is_null() {
+                out.retain(|l| l.name != info.name);
+                out.push(LiveLocal { name: info.name.clone(), ty: info.ty, boxed: info.boxed, slot: slot as u64 });
+            }
+        }
+        out
+    }
+}
+
+impl LiveLocal {
+    pub fn value(&self) -> Value {
+        let slot = self.slot as *const u8;
+        unsafe {
+            if self.boxed {
+                return **(slot as *const *const Value);
+            }
+            match self.ty {
+                Ty::Any => *(slot as *const Value),
+                Ty::Bool => Value::bool(*slot & 1 != 0),
+                ty => Value { tag: ty.tag(), bits: *(slot as *const u64) },
+            }
+        }
+    }
+}
+
+fn fail(msg: String, at: u64, hint: Option<&str>) -> Value {
+    raise(Raised { msg, at: at & POSITION, hint: hint.map(str::to_string), ..Raised::default() })
+}
+
+pub fn take_error() -> Raised {
+    LAST_ERROR.with(|e| e.borrow_mut().take()).unwrap_or_else(|| Raised { msg: "an error was lost".into(), ..Raised::default() })
+}
+
+// Safe points and interrupts
 
 /// Non-zero asks every thread to call `rhom_safepoint` at its next safe
 /// point: a function entry or a loop back-edge. Today the only request is an
@@ -55,14 +260,6 @@ static EPOCH: AtomicU64 = AtomicU64::new(0);
 static RUNNING: AtomicU32 = AtomicU32::new(0);
 /// Evaluations still to notice the latest interrupt. When it reaches zero the flag is lowered.
 static UNNOTICED: AtomicU32 = AtomicU32::new(0);
-
-thread_local! {
-    static LAST_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
-    /// The epoch in which this thread's evaluation began.
-    static BEGAN: Cell<u64> = const { Cell::new(0) };
-    /// When set, `print` appends here and not to standard output.
-    static CAPTURED: RefCell<Option<String>> = const { RefCell::new(None) };
-}
 
 /// Stop all running evaluations. Only touches atomics, so a signal handler may call it.
 pub fn interrupt() {
@@ -88,19 +285,42 @@ fn interrupted() -> bool {
     true
 }
 
-/// Called around the run of each top-level form.
-pub fn enter_eval() {
-    BEGAN.set(EPOCH.load(Ordering::Acquire));
-    RUNNING.fetch_add(1, Ordering::AcqRel);
+pub type Operators = HashMap<String, &'static Generic>;
+
+/// What an evaluation puts back when it ends.
+pub struct Evaluation {
+    frames: *mut FrameRecord,
+    operators: *const Operators,
 }
 
-pub fn leave_eval() {
-    RUNNING.fetch_sub(1, Ordering::AcqRel);
-    interrupted();
+/// Called around the run of each top-level form. An evaluation may be nested
+/// in another, at a break prompt; it then starts with no frames of its own.
+pub fn enter_eval(operators: *const Operators) -> Evaluation {
+    let saved = Evaluation { frames: FRAMES.replace(std::ptr::null_mut()), operators: OPERATORS.replace(operators) };
+    if DEPTH.get() == 0 {
+        BEGAN.set(EPOCH.load(Ordering::Acquire));
+        RUNNING.fetch_add(1, Ordering::AcqRel);
+    }
+    DEPTH.set(DEPTH.get() + 1);
+    saved
+}
+
+pub fn leave_eval(saved: Evaluation) {
+    FRAMES.set(saved.frames);
+    OPERATORS.set(saved.operators);
+    DEPTH.set(DEPTH.get() - 1);
+    if DEPTH.get() == 0 {
+        RUNNING.fetch_sub(1, Ordering::AcqRel);
+        interrupted();
+    }
 }
 
 pub extern "C" fn rhom_safepoint() -> Value {
-    if interrupted() { fail("interrupted".into()) } else { Value::NONE }
+    if interrupted() {
+        raise(Raised { msg: "interrupted".into(), interrupted: true, fatal: true, ..Raised::default() })
+    } else {
+        Value::NONE
+    }
 }
 
 /// Collect what this thread prints from now on, for a client that cannot see standard output.
@@ -112,6 +332,8 @@ pub fn capture_output() {
 pub fn take_output() -> String {
     CAPTURED.with(|c| c.borrow_mut().take()).unwrap_or_default()
 }
+
+// Operators
 
 fn numbers(a: Value, b: Value) -> Option<(f64, f64)> {
     let num = |v: Value| match v.tag {
@@ -131,17 +353,89 @@ pub fn equal(a: Value, b: Value) -> bool {
             let (x, y) = (a.as_tuple(), b.as_tuple());
             x.len() == y.len() && x.iter().zip(y).all(|(p, q)| equal(*p, *q))
         }
+        (STRUCT, STRUCT) => std::ptr::eq(a.as_struct().def, b.as_struct().def) && a.fields().iter().zip(b.fields()).all(|(p, q)| equal(*p, *q)),
         _ => numbers(a, b).is_some_and(|(x, y)| x == y),
     }
 }
 
-/// `op_line` is the operator's index in `BINARY_OPS`, plus the source line shifted left 8.
-pub extern "C" fn rhom_binary(op_line: u64, a: Value, b: Value) -> Value {
-    let op = BINARY_OPS[(op_line & 0xff) as usize];
-    let line = op_line >> 8;
-    let undefined = || {
-        fail(format!("no definition of {op}({}, {}){}", a.type_name(), b.type_name(), at_line(line)))
+/// The message and hint for an operator that has no definition for these
+/// types. The compiler uses it too, when it knows the types in advance.
+pub fn no_binary(op: &str, a: Kind, b: Kind) -> (String, Option<String>) {
+    let same = a.tag == b.tag && (!a.is_struct() || std::ptr::eq(a.def.unwrap(), b.def.unwrap()));
+    let msg = if same {
+        let two = match a.tag {
+            NONE => "`none` values".to_string(),
+            BOOL => "bools".into(),
+            INT => "ints".into(),
+            FLOAT => "floats".into(),
+            STR => "strs".into(),
+            FN => "functions".into(),
+            STRUCT => format!("{}s", a.name()),
+            _ => "tuples".into(),
+        };
+        format!("`{op}` is not defined for two {two}")
+    } else {
+        format!("`{op}` is not defined for {} and {}", a.a(), b.a())
     };
+    let either = |tag| a.tag == tag || b.tag == tag;
+    let hint = if op == "+" && a.tag == STR && b.tag == STR {
+        "to join two strings use `++`".to_string()
+    } else if op == "+" && either(STR) {
+        "to join text use `++`, and turn the other value into text with `str(...)`".into()
+    } else if op == "++" {
+        "`++` joins two strings; turn the other value into text with `str(...)`".into()
+    } else if either(NONE) {
+        "one side is `none`: perhaps a function ended without giving a value, or an `if` has no `else`".into()
+    } else if either(STRUCT) {
+        format!("an operator is a function, so you can define it for your type: `fn {op}(a: {}, b: {}) {{ ... }}`", a.name(), b.name())
+    } else if either(FN) {
+        "one side is a function itself; to use its result, call it: `name(...)`".into()
+    } else if either(STR) {
+        "a str is text, not a number; `int(...)` or `float(...)` reads a number from text".into()
+    } else if either(BOOL) {
+        "a bool is `true` or `false` and cannot be used as a number".into()
+    } else if either(TUPLE) {
+        "take the tuple apart first: `let (a, b) = pair`".into()
+    } else {
+        return (msg, None);
+    };
+    (msg, Some(hint))
+}
+
+pub fn no_unary(op: &str, kind: Kind) -> (String, Option<String>) {
+    let hint = match (op, kind.tag) {
+        (_, STRUCT) => Some(format!("an operator is a function, so you can define it for your type: `fn {op}(a: {}) {{ ... }}`", kind.name())),
+        ("!", INT | FLOAT) => Some("`!` works on a bool; to test a number compare it: `n == 0`".into()),
+        ("!", NONE) => Some("to test for `none` write `x == none`".into()),
+        ("-", STR) => Some("a str is text, not a number; `int(...)` or `float(...)` reads a number from text".into()),
+        _ => None,
+    };
+    (format!("`{op}` is not defined for {}", kind.a()), hint)
+}
+
+/// `op_at` is the operator's index in `BINARY_OPS` in the top 8 bits, over the packed position.
+pub extern "C" fn rhom_binary(op_at: u64, a: Value, b: Value) -> Value {
+    let op = BINARY_OPS[(op_at >> 56) as usize];
+    let undefined = || {
+        let (msg, hint) = no_binary(op, Kind::of(a), Kind::of(b));
+        fail(msg, op_at, hint.as_deref())
+    };
+    // For a struct the operator is whatever the program has defined. Without a
+    // definition, two structs are still equal when their fields are.
+    if a.tag == STRUCT || b.tag == STRUCT {
+        if let Some(v) = user_operator(op, &[a, b]) {
+            return v;
+        }
+        return match op {
+            "==" => Value::bool(equal(a, b)),
+            "!=" => match user_operator("==", &[a, b]) {
+                Some(v) if v.tag == BOOL => Value::bool(v.bits == 0),
+                Some(v) => v,
+                None => Value::bool(!equal(a, b)),
+            },
+            _ => undefined(),
+        };
+    }
     match op {
         "==" => return Value::bool(equal(a, b)),
         "!=" => return Value::bool(!equal(a, b)),
@@ -165,7 +459,7 @@ pub extern "C" fn rhom_binary(op_line: u64, a: Value, b: Value) -> Value {
     if let (INT, INT) = (a.tag, b.tag) {
         let (x, y) = (a.bits as i64, b.bits as i64);
         if matches!(op, "/" | "%") && y == 0 {
-            return fail(format!("division by zero{}", at_line(line)));
+            return rhom_division_by_zero(op_at);
         }
         return match op {
             "+" => Value::int(x.wrapping_add(y)),
@@ -194,38 +488,128 @@ pub extern "C" fn rhom_binary(op_line: u64, a: Value, b: Value) -> Value {
     }
 }
 
-pub extern "C" fn rhom_unary(op_line: u64, a: Value) -> Value {
-    let op = UNARY_OPS[(op_line & 0xff) as usize];
-    match (op, a.tag) {
-        ("-", INT) => Value::int((a.bits as i64).wrapping_neg()),
-        ("-", FLOAT) => Value::float(-f64::from_bits(a.bits)),
-        ("!", BOOL) => Value::bool(a.bits == 0),
-        _ => fail(format!("no definition of {op}({}){}", a.type_name(), at_line(op_line >> 8))),
+pub extern "C" fn rhom_division_by_zero(at: u64) -> Value {
+    fail("an int cannot be divided by zero".into(), at, Some("check that the number on the right is not 0 before dividing"))
+}
+
+pub extern "C" fn rhom_unary(op_at: u64, v: Value) -> Value {
+    let op = UNARY_OPS[(op_at >> 56) as usize];
+    if v.tag == STRUCT {
+        if let Some(result) = user_operator(op, &[v]) {
+            return result;
+        }
+    }
+    match (op, v.tag) {
+        ("-", INT) => Value::int((v.bits as i64).wrapping_neg()),
+        ("-", FLOAT) => Value::float(-f64::from_bits(v.bits)),
+        ("!", BOOL) => Value::bool(v.bits == 0),
+        _ => {
+            let (msg, hint) = no_unary(op, Kind::of(v));
+            fail(msg, op_at, hint.as_deref())
+        }
     }
 }
+
+// Other helpers for compiled code
 
 pub extern "C" fn rhom_global_set(global: *const Global, v: Value) -> Value {
     unsafe { &*global }.set(v);
     Value::NONE
 }
 
-pub extern "C" fn rhom_unbound(global: *const Global, line: u64) -> Value {
-    fail(format!("`{}` is not defined{}", unsafe { &*global }.name, at_line(line)))
+pub extern "C" fn rhom_unbound(global: *const Global, at: u64) -> Value {
+    let name = unsafe { &*global }.name.clone();
+    raise(Raised { msg: format!("`{name}` is not defined"), at, unbound: Some(name), ..Raised::default() })
 }
 
-pub extern "C" fn rhom_not_callable(v: Value, line: u64) -> Value {
-    fail(format!("cannot call a value of type {}{}", v.type_name(), at_line(line)))
+pub extern "C" fn rhom_not_callable(v: Value, at: u64) -> Value {
+    let hint = match v.tag {
+        NONE => "the name holds `none`; check where it was given its value",
+        _ => "only a function can be followed by `(...)`; check the name before the bracket",
+    };
+    fail(format!("this is {}, and only a function can be called", Kind::of(v).a()), at, Some(hint))
 }
 
-pub extern "C" fn rhom_not_bool(v: Value, line: u64) -> Value {
-    fail(format!("a condition must be a bool, not {}{}", v.type_name(), at_line(line)))
+/// The message and hint for a condition that is not a bool. The compiler uses it too.
+pub fn not_bool(kind: Kind) -> (String, &'static str) {
+    let hint = match kind.tag {
+        INT | FLOAT => "compare the number with something, for example `n != 0`",
+        NONE => "to test for `none` write `x != none`",
+        STR => "compare the text with something, for example `s != \"\"`",
+        FN => "this is a function itself; to use its result, call it: `name(...)`",
+        _ => "use a comparison such as `==` or `<`, which gives true or false",
+    };
+    (format!("a condition must be true or false, but this is {}", kind.a()), hint)
+}
+
+pub extern "C" fn rhom_not_bool(v: Value, at: u64) -> Value {
+    let (msg, hint) = not_bool(Kind::of(v));
+    fail(msg, at, Some(hint))
 }
 
 pub extern "C" fn rhom_arity(closure: *const Closure, argc: u64) -> Value {
     let c = unsafe { &*closure };
-    let name = if c.name.is_null() { "a function".to_string() } else { format!("`{}`", unsafe { &*c.name }) };
-    let s = if c.arity == 1 { "" } else { "s" };
-    fail(format!("{name} takes {} argument{s} but was called with {argc}", c.arity))
+    let name = if c.name.is_null() { None } else { Some(unsafe { &*c.name }.clone()) };
+    let shown = name.as_ref().map_or("this function".to_string(), |n| format!("`{n}`"));
+    let plural = |n: u64| if n == 1 { "" } else { "s" };
+    raise(Raised {
+        msg: format!("{shown} takes {} argument{}, but this call gives it {argc}", c.arity, plural(c.arity)),
+        callee: name,
+        ..Raised::default()
+    })
+}
+
+/// A value of the wrong type where a type was declared. `what` names the
+/// place, as in "parameter `r` of `area`"; `want_at` is the wanted type's tag
+/// in the top 8 bits, over the packed position.
+pub extern "C" fn rhom_expected(v: Value, what: *const String, want_at: u64) -> Value {
+    wrong_type(v, unsafe { &*what }, Kind { tag: want_at >> 56, def: None }, want_at & POSITION)
+}
+
+/// The same, where a struct was declared.
+pub extern "C" fn rhom_expected_struct(v: Value, what: *const String, def: *const StructDef, at: u64) -> Value {
+    wrong_type(v, unsafe { &*what }, Kind { tag: STRUCT, def: Some(unsafe { &*def }) }, at)
+}
+
+fn wrong_type(v: Value, what: &str, want: Kind, at: u64) -> Value {
+    let (msg, hint) = expected(what, want, Kind::of(v));
+    // "parameter `r` of `area`" names the function that was called.
+    let callee = what.rsplit_once(" of `").map(|(_, name)| name.trim_end_matches('`').to_string());
+    raise(Raised { msg, at, hint, callee, ..Raised::default() })
+}
+
+/// Whether a value is an instance of a struct, in `bits`.
+pub extern "C" fn rhom_instance(v: Value, def: *const StructDef) -> Value {
+    Value { tag: NONE, bits: (v.tag == STRUCT && std::ptr::eq(v.as_struct().def, def)) as u64 }
+}
+
+/// A value of the wrong type came back where compiled code relies on the
+/// type: from `,return` at the break prompt, or from a user-defined operator.
+pub extern "C" fn rhom_bad_substitute(v: Value, what: *const String, want: *const String) -> Value {
+    let (what, want) = unsafe { (&*what, &*want) };
+    raise(Raised { msg: format!("{what} must be {want}, but it is {}", Kind::of(v).a()), fatal: true, ..Raised::default() })
+}
+
+/// The message and hint for a value of one type where another was declared.
+/// The compiler uses it too, when it knows the type in advance.
+pub fn expected(what: &str, want: Kind, found: Kind) -> (String, Option<String>) {
+    let stale = |kind: Kind| kind.def.is_some_and(|d| !d.current.load(Ordering::Acquire));
+    let hint = match (want.tag, found.tag) {
+        (STRUCT, STRUCT) if stale(want) => Some(format!(
+            "`{0}` was defined again after the code here was compiled; send the definition of the function again, so that it uses the new `{0}`",
+            want.name()
+        )),
+        (STRUCT, STRUCT) if stale(found) => Some(format!("`{0}` was defined again after this value was made; make the value again", found.name())),
+        (_, NONE) => Some("the value is `none`: perhaps a function ended without giving a value, or an `if` has no `else`".into()),
+        (INT, FLOAT) => Some("a float is not turned into an int automatically; `int(...)` drops the part after the point".into()),
+        (INT | FLOAT, STR) => Some("to read a number from text use `int(...)` or `float(...)`".into()),
+        (STR, _) => Some("turn the value into text with `str(...)`".into()),
+        (BOOL, INT | FLOAT) => Some("compare the number with something, for example `n != 0`".into()),
+        (_, FN) => Some("this is a function itself; to use its result, call it: `name(...)`".into()),
+        (STRUCT, _) => Some(format!("make one with `{}(...)`", want.name())),
+        _ => None,
+    };
+    (format!("{what} must be {}, but this is {}", want.a(), found.a()), hint)
 }
 
 pub extern "C" fn rhom_tuple(n: u64, items: *const Value) -> Value {
@@ -238,13 +622,39 @@ pub extern "C" fn rhom_tuple_items(v: Value, n: u64) -> Value {
     Value { tag: NONE, bits: items }
 }
 
-pub extern "C" fn rhom_closure(code: u64, arity: u64, name: *const String, ncaptures: u64, captures: *const Value) -> Value {
+pub extern "C" fn rhom_no_match(v: Value, at: u64) -> Value {
+    raise(Raised {
+        msg: format!("none of the patterns of this `match` fits the value {}", v.repr()),
+        at,
+        hint: Some("add a last arm `_ => ...` to say what happens for every other value".into()),
+        fatal: true,
+        ..Raised::default()
+    })
+}
+
+pub extern "C" fn rhom_no_fit(v: Value, at: u64) -> Value {
+    let hint = match v.tag {
+        TUPLE => "the pattern and the tuple must have the same number of parts, and any literal in the pattern must be equal",
+        _ => "the pattern on the left takes a tuple apart, so the right side must be a tuple",
+    };
+    raise(Raised {
+        msg: format!("the value {} does not fit the pattern on the left of `=`", v.repr()),
+        at,
+        hint: Some(hint.into()),
+        fatal: true,
+        ..Raised::default()
+    })
+}
+
+pub extern "C" fn rhom_closure(code: u64, arity: u64, name: *const String, ncaptures: u64, captures: *const Value, typed: u64, signature: u64) -> Value {
     let captures = unsafe { std::slice::from_raw_parts(captures, ncaptures as usize) }.to_vec();
     let closure = Closure {
         code: unsafe { std::mem::transmute::<u64, Code>(code) },
         arity,
         captures: captures.leak().as_ptr(),
         name,
+        typed: typed as *const (),
+        signature,
     };
     Value { tag: FN, bits: leak(closure) as u64 }
 }
@@ -254,14 +664,261 @@ pub extern "C" fn rhom_box(v: Value) -> Value {
     Value { tag: BOX, bits: leak(v) as u64 }
 }
 
-pub extern "C" fn rhom_fail(msg: *const String, line: u64) -> Value {
-    fail(format!("{}{}", unsafe { &*msg }, at_line(line)))
+/// An id for a typed signature, such as "int,float->any". Two functions with
+/// the same id have typed entries of the same machine type, so a caller
+/// compiled against one may call the other. Ids start at 1.
+pub fn signature_id(text: &str) -> u64 {
+    static TABLE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut table = TABLE.lock().unwrap_or_else(|e| e.into_inner());
+    let at = table.iter().position(|s| s == text).unwrap_or_else(|| {
+        table.push(text.to_string());
+        table.len() - 1
+    });
+    at as u64 + 1
+}
+
+// Functions with several definitions
+
+fn defined(cases: &[&'static Case]) -> Vec<&'static Case> {
+    cases.iter().copied().filter(|c| c.cell.get().is_some()).collect()
+}
+
+/// The case for these arguments.
+fn pick_case(cases: &[&'static Case], args: &[Value]) -> Choice {
+    choose(&defined(cases), args.len(), |ty, i| ty.fit_value(args[i]).map_or(Fit::No, Fit::Yes))
+}
+
+/// Call a function value.
+pub fn call(f: Value, args: &[Value]) -> Value {
+    let closure = f.as_closure();
+    unsafe { (closure.code)(closure, args.len() as u64, args.as_ptr()) }
+}
+
+/// The types of some arguments, as a phrase: "(an int, a str)".
+fn kinds(args: &[Value]) -> String {
+    if args.is_empty() {
+        return "no arguments".into();
+    }
+    format!("({})", args.iter().map(|v| Kind::of(*v).a()).collect::<Vec<_>>().join(", "))
+}
+
+fn ambiguous(name: &str, a: &Case, b: &Case, args: &[Value]) -> Value {
+    fail(
+        format!("two definitions of `{name}` fit {} equally well: `{}` and `{}`", kinds(args), a.heading, b.heading),
+        0,
+        Some("add a definition whose parameters have exactly these types"),
+    )
+}
+
+/// What the cell of a function with several definitions holds: it chooses a
+/// definition by the arguments. Its captures are the cases and the function.
+unsafe extern "C" fn dispatch(c: *const Closure, argc: u64, argv: *const Value) -> Value {
+    let cases = &*((*(*c).captures).bits as *const Vec<&'static Case>);
+    let generic = &*((*(*c).captures.add(1)).bits as *const Generic);
+    let args = args(argc, argv);
+    match pick_case(cases, args) {
+        Choice::One(case) => call(case.cell.get().unwrap(), args),
+        Choice::Ambiguous(a, b) => ambiguous(&generic.name, a, b, args),
+        _ => {
+            let name = &generic.name;
+            if name == "[]" || name == "[]=" {
+                let hint = "indexing works on a struct that defines `fn [](...)`; arrays are not part of Rhom yet";
+                return fail(format!("this is {}, which cannot be indexed", Kind::of(args[0]).a()), 0, Some(hint));
+            }
+            let right_count = defined(cases).iter().any(|c| c.variadic || c.params.len() == args.len());
+            let msg = if right_count {
+                format!("no definition of `{name}` takes {}", kinds(args))
+            } else {
+                format!("no definition of `{name}` takes {} argument{}", args.len(), if args.len() == 1 { "" } else { "s" })
+            };
+            raise(Raised { msg, callee: Some(name.clone()), ..Raised::default() })
+        }
+    }
+}
+
+pub fn dispatcher(generic: &'static Generic, cases: Vec<&'static Case>, stamp: u64) -> Value {
+    let captures = vec![Value { tag: NONE, bits: leak(cases) as u64 }, Value { tag: NONE, bits: generic as *const Generic as u64 }];
+    let closure = Closure {
+        code: dispatch,
+        arity: VARIADIC,
+        captures: captures.leak().as_ptr(),
+        name: leak(generic.name.clone()),
+        typed: std::ptr::null(),
+        signature: stamp,
+    };
+    Value { tag: FN, bits: leak(closure) as u64 }
+}
+
+/// A stamp for a new set of definitions. These never collide with a `signature_id`.
+pub fn fresh_stamp() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1 << 40);
+    NEXT.fetch_add(1, Ordering::AcqRel)
+}
+
+/// A `fn` definition has run: add its case to the function, or replace the
+/// case with the same parameter types, and update the name's cell.
+pub extern "C" fn rhom_define(case: *const Case, f: Value) -> Value {
+    let case: &'static Case = unsafe { &*case };
+    let generic = case.owner;
+    let mut state = generic.state();
+    case.cell.set(f);
+    match state.cases.iter().position(|c| c.variadic == case.variadic && c.params == case.params) {
+        Some(i) => state.cases[i] = case,
+        None => state.cases.push(case),
+    }
+    if state.cases.len() == 1 && !generic.operator {
+        generic.global.set(f);
+        state.stamp = case.signature;
+    } else {
+        // The compiler's stamp holds if nothing else changed the function in between.
+        state.stamp = if state.cases.len() == case.predicted.0 && case.predicted.1 != 0 { case.predicted.1 } else { fresh_stamp() };
+        generic.global.set(dispatcher(generic, state.cases.clone(), state.stamp));
+    }
+    Value::NONE
+}
+
+/// What the program has defined for an operator and these values, if anything.
+fn user_operator(op: &str, args: &[Value]) -> Option<Value> {
+    let operators = OPERATORS.get();
+    if operators.is_null() {
+        return None;
+    }
+    let generic = unsafe { &*operators }.get(op)?;
+    let cases = generic.state().cases.clone();
+    match pick_case(&cases, args) {
+        Choice::One(case) => Some(call(case.cell.get()?, args)),
+        Choice::Ambiguous(a, b) => Some(ambiguous(op, a, b, args)),
+        _ => None,
+    }
+}
+
+// Structs
+
+/// "`Point` has 2 fields (x, y), but this gives it 3 values"
+pub fn wrong_field_count(def: &StructDef, given: usize) -> String {
+    let names: Vec<&str> = def.fields.iter().map(|f| f.0.as_str()).collect();
+    let n = names.len();
+    let fields = match n {
+        0 => "no fields".to_string(),
+        1 => format!("1 field ({})", names[0]),
+        _ => format!("{n} fields ({})", names.join(", ")),
+    };
+    format!("`{}` has {fields}, but this gives it {given} value{}", def.name, if given == 1 { "" } else { "s" })
+}
+
+pub fn no_field(def: &StructDef, name: &str) -> (String, String) {
+    let names: Vec<&str> = def.fields.iter().map(|f| f.0.as_str()).collect();
+    let hint = match nearest(name, names.iter().copied()) {
+        Some(near) => format!("did you mean `{near}`?"),
+        None if names.is_empty() => format!("`{}` has no fields", def.name),
+        None => format!("the fields of `{}` are: {}", def.name, names.join(", ")),
+    };
+    (format!("`{}` has no field `{name}`", def.name), hint)
+}
+
+pub fn no_fields(kind: Kind, name: &str) -> (String, String) {
+    (
+        format!("this is {}, which has no fields", kind.a()),
+        format!("only a struct has fields; to call a function `{name}` on the value, add the brackets: `.{name}()`"),
+    )
+}
+
+/// A value for a field, converted if it is an int for a float, or the error.
+fn field_value(def: &StructDef, index: usize, v: Value, at: u64) -> Result<Value, Value> {
+    let (name, ty) = &def.fields[index];
+    match ty.fit_value(v) {
+        Some(1) => Ok(Value::float(v.bits as i64 as f64)),
+        Some(_) => Ok(v),
+        None => {
+            let (msg, hint) = expected(&format!("field `{name}` of `{}`", def.name), ty.kind(), Kind::of(v));
+            Err(raise(Raised { msg, at, hint, callee: Some(def.name.clone()), ..Raised::default() }))
+        }
+    }
+}
+
+/// The function that a struct's name holds: it makes a value from one argument per field.
+unsafe extern "C" fn construct(c: *const Closure, argc: u64, argv: *const Value) -> Value {
+    let def: &'static StructDef = &*((*(*c).captures).bits as *const StructDef);
+    let args = args(argc, argv);
+    if args.len() != def.fields.len() {
+        return raise(Raised { msg: wrong_field_count(def, args.len()), callee: Some(def.name.clone()), ..Raised::default() });
+    }
+    let mut fields = Vec::with_capacity(args.len());
+    for (i, v) in args.iter().enumerate() {
+        match field_value(def, i, *v, 0) {
+            Ok(v) => fields.push(v),
+            Err(e) => return e,
+        }
+    }
+    Value::structure(def, fields)
+}
+
+/// A `struct` definition has run: its name now holds the function that makes one.
+pub extern "C" fn rhom_define_struct(def: *const StructDef, global: *const Global) -> Value {
+    let def: &'static StructDef = unsafe { &*def };
+    let inner = Value { tag: NONE, bits: def as *const StructDef as u64 };
+    unsafe { &*global }.set(Value::function(construct, def.fields.len() as u64, Some(&def.name), vec![inner]));
+    Value::NONE
+}
+
+/// Make a struct from values the compiler has already checked.
+pub extern "C" fn rhom_struct(def: *const StructDef, fields: *const Value) -> Value {
+    let def: &'static StructDef = unsafe { &*def };
+    Value::structure(def, unsafe { std::slice::from_raw_parts(fields, def.fields.len()) }.to_vec())
+}
+
+/// Read a field of a value whose type is not known until now.
+pub extern "C" fn rhom_field(v: Value, name: *const String, at: u64) -> Value {
+    let name = unsafe { &*name };
+    if v.tag != STRUCT {
+        let (msg, hint) = no_fields(Kind::of(v), name);
+        return fail(msg, at, Some(&hint));
+    }
+    match v.as_struct().def.field(name) {
+        Some(i) => v.fields()[i],
+        None => {
+            let (msg, hint) = no_field(v.as_struct().def, name);
+            fail(msg, at, Some(&hint))
+        }
+    }
+}
+
+/// A copy of a struct with one field changed. The compiler has checked the value.
+pub extern "C" fn rhom_with(object: u64, index: u64, v: Value) -> Value {
+    let object = Value { tag: STRUCT, bits: object };
+    let mut fields = object.fields().to_vec();
+    fields[index as usize] = v;
+    Value::structure(object.as_struct().def, fields)
+}
+
+/// The same, for a value whose type is not known until now.
+pub extern "C" fn rhom_with_named(object: Value, name: *const String, v: Value, at: u64) -> Value {
+    let name = unsafe { &*name };
+    if object.tag != STRUCT {
+        let (msg, hint) = no_fields(Kind::of(object), name);
+        return fail(msg, at, Some(&hint));
+    }
+    let def = object.as_struct().def;
+    let Some(i) = def.field(name) else {
+        let (msg, hint) = no_field(def, name);
+        return fail(msg, at, Some(&hint));
+    };
+    match field_value(def, i, v, at) {
+        Ok(v) => rhom_with(object.bits, i as u64, v),
+        Err(e) => e,
+    }
 }
 
 // Built-in functions. Each has the generic entry signature.
 
 unsafe fn args<'a>(argc: u64, argv: *const Value) -> &'a [Value] {
     if argc == 0 { &[] } else { std::slice::from_raw_parts(argv, argc as usize) }
+}
+
+/// The error for a built-in given a value it cannot use. The caller adds the position.
+fn unusable(name: &str, needs: &str, v: Value) -> Value {
+    let hint = if v.tag == STR && needs == "a number" { Some("to read a number from text use `int(...)` or `float(...)`") } else { None };
+    fail(format!("`{name}` needs {needs}, but it was given {}", Kind::of(v).a()), 0, hint)
 }
 
 unsafe extern "C" fn builtin_print(_: *const Closure, argc: u64, argv: *const Value) -> Value {
@@ -281,17 +938,109 @@ unsafe extern "C" fn builtin_str(_: *const Closure, _: u64, argv: *const Value) 
     Value::str((*argv).display())
 }
 
+unsafe extern "C" fn builtin_int(_: *const Closure, _: u64, argv: *const Value) -> Value {
+    let v = *argv;
+    match v.tag {
+        INT => v,
+        FLOAT => {
+            let x = f64::from_bits(v.bits);
+            if x.is_finite() && x.abs() < 9.2e18 {
+                Value::int(x.trunc() as i64)
+            } else {
+                fail(format!("`int` cannot make an int from {}", v.display()), 0, Some("the float is too large for an int, or is not a number"))
+            }
+        }
+        STR => match v.as_str().trim().parse::<i64>() {
+            Ok(n) => Value::int(n),
+            Err(_) => fail(
+                format!("`int` cannot read {} as a whole number", v.repr()),
+                0,
+                Some("the text must be digits only, with an optional `-` in front; for a number with a point use `float(...)`"),
+            ),
+        },
+        _ => unusable("int", "a number or a str", v),
+    }
+}
+
+unsafe extern "C" fn builtin_float(_: *const Closure, _: u64, argv: *const Value) -> Value {
+    let v = *argv;
+    match v.tag {
+        FLOAT => v,
+        INT => Value::float(v.bits as i64 as f64),
+        STR => match v.as_str().trim().parse::<f64>() {
+            Ok(x) => Value::float(x),
+            Err(_) => fail(format!("`float` cannot read {} as a number", v.repr()), 0, Some("the text must be a number such as \"3\", \"-0.5\" or \"1e6\"")),
+        },
+        _ => unusable("float", "a number or a str", v),
+    }
+}
+
 /// Seconds since the first call, for timing.
 unsafe extern "C" fn builtin_clock(_: *const Closure, _: u64, _: *const Value) -> Value {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     Value::float(START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64())
 }
 
-unsafe extern "C" fn builtin_sqrt(_: *const Closure, _: u64, argv: *const Value) -> Value {
-    match numbers(*argv, *argv) {
-        Some((x, _)) => Value::float(x.sqrt()),
-        None => fail(format!("no definition of sqrt({})", (*argv).type_name())),
+/// Functions of one number that give a float.
+macro_rules! float_functions {
+    ($($code:ident, $name:literal, $f:expr;)*) => {
+        $(unsafe extern "C" fn $code(_: *const Closure, _: u64, argv: *const Value) -> Value {
+            let f: fn(f64) -> f64 = $f;
+            match numbers(*argv, *argv) {
+                Some((x, _)) => Value::float(f(x)),
+                None => unusable($name, "a number", *argv),
+            }
+        })*
+    };
+}
+
+float_functions! {
+    builtin_sqrt, "sqrt", f64::sqrt;
+    builtin_sin, "sin", f64::sin;
+    builtin_cos, "cos", f64::cos;
+    builtin_tan, "tan", f64::tan;
+    builtin_asin, "asin", f64::asin;
+    builtin_acos, "acos", f64::acos;
+    builtin_atan, "atan", f64::atan;
+    builtin_exp, "exp", f64::exp;
+    builtin_log, "log", f64::ln;
+    builtin_floor, "floor", f64::floor;
+    builtin_ceil, "ceil", f64::ceil;
+    builtin_round, "round", f64::round;
+    builtin_radians, "radians", f64::to_radians;
+    builtin_degrees, "degrees", f64::to_degrees;
+}
+
+/// Two numbers for a function of two, or the error for the first argument that is not one.
+unsafe fn two_numbers(name: &str, argv: *const Value) -> Result<(f64, f64), Value> {
+    let (x, y) = (*argv, *argv.add(1));
+    numbers(x, y).ok_or_else(|| unusable(name, "two numbers", if numbers(x, x).is_some() { y } else { x }))
+}
+
+unsafe extern "C" fn builtin_atan2(_: *const Closure, _: u64, argv: *const Value) -> Value {
+    two_numbers("atan2", argv).map_or_else(|e| e, |(y, x)| Value::float(y.atan2(x)))
+}
+
+unsafe extern "C" fn builtin_pow(_: *const Closure, _: u64, argv: *const Value) -> Value {
+    two_numbers("pow", argv).map_or_else(|e| e, |(x, y)| Value::float(x.powf(y)))
+}
+
+/// The smaller or larger of two numbers. Two ints give an int.
+unsafe fn pick(name: &str, argv: *const Value, larger: bool) -> Value {
+    let (a, b) = (*argv, *argv.add(1));
+    match two_numbers(name, argv) {
+        Err(e) => e,
+        Ok(_) if a.tag == INT && b.tag == INT => Value::int(if larger { (a.bits as i64).max(b.bits as i64) } else { (a.bits as i64).min(b.bits as i64) }),
+        Ok((x, y)) => Value::float(if larger { x.max(y) } else { x.min(y) }),
     }
+}
+
+unsafe extern "C" fn builtin_min(_: *const Closure, _: u64, argv: *const Value) -> Value {
+    pick("min", argv, false)
+}
+
+unsafe extern "C" fn builtin_max(_: *const Closure, _: u64, argv: *const Value) -> Value {
+    pick("max", argv, true)
 }
 
 unsafe extern "C" fn builtin_abs(_: *const Closure, _: u64, argv: *const Value) -> Value {
@@ -299,19 +1048,28 @@ unsafe extern "C" fn builtin_abs(_: *const Closure, _: u64, argv: *const Value) 
     match v.tag {
         INT => Value::int((v.bits as i64).wrapping_abs()),
         FLOAT => Value::float(f64::from_bits(v.bits).abs()),
-        _ => fail(format!("no definition of abs({})", v.type_name())),
+        _ => unusable("abs", "a number", v),
     }
 }
 
-/// Name, arity and code of each built-in. The arity is checked by the wrapper below.
-pub fn builtins() -> Vec<(&'static str, Value)> {
-    let table: [(&str, u64, Code); 5] = [
-        ("print", VARIADIC, builtin_print),
-        ("str", 1, builtin_str),
-        ("clock", 0, builtin_clock),
-        ("sqrt", 1, builtin_sqrt),
-        ("abs", 1, builtin_abs),
-    ];
+pub struct Builtin {
+    pub name: &'static str,
+    /// The heading, as `describe` and error notes show it.
+    pub heading: &'static str,
+    pub doc: &'static str,
+    /// How many arguments it takes, or `VARIADIC`.
+    pub arity: u64,
+    pub value: Value,
+}
+
+/// Constants of the prelude.
+pub const CONSTANTS: &[(&str, f64, &str)] = &[
+    ("PI", std::f64::consts::PI, "The ratio of a circle's circumference to its diameter."),
+    ("TAU", std::f64::consts::TAU, "A full turn in radians: 2 * PI."),
+];
+
+/// The functions of the prelude: in scope everywhere, with no import.
+pub fn builtins() -> Vec<Builtin> {
     // A built-in is reached through a checking entry that holds the real
     // code as its one capture, so the built-ins themselves can trust argc.
     unsafe extern "C" fn checked(c: *const Closure, argc: u64, argv: *const Value) -> Value {
@@ -321,11 +1079,37 @@ pub fn builtins() -> Vec<(&'static str, Value)> {
         let code = std::mem::transmute::<u64, Code>((*(*c).captures).bits);
         code(c, argc, argv)
     }
+    let table: Vec<(&str, &str, &str, u64, Code)> = vec![
+        ("print", "fn print(values...)", "Print the values on one line, separated by spaces.", VARIADIC, builtin_print),
+        ("str", "fn str(value)", "The value as text.", 1, builtin_str),
+        ("int", "fn int(value)", "An int from a float (the fraction is dropped) or from text.", 1, builtin_int),
+        ("float", "fn float(value)", "A float from an int or from text.", 1, builtin_float),
+        ("clock", "fn clock()", "Seconds since the program started, for timing.", 0, builtin_clock),
+        ("abs", "fn abs(x)", "A number without its sign.", 1, builtin_abs),
+        ("min", "fn min(a, b)", "The smaller of two numbers.", 2, builtin_min),
+        ("max", "fn max(a, b)", "The larger of two numbers.", 2, builtin_max),
+        ("sqrt", "fn sqrt(x)", "The square root of a number.", 1, builtin_sqrt),
+        ("pow", "fn pow(x, y)", "x raised to the power y.", 2, builtin_pow),
+        ("exp", "fn exp(x)", "e raised to the power x.", 1, builtin_exp),
+        ("log", "fn log(x)", "The natural logarithm of x.", 1, builtin_log),
+        ("sin", "fn sin(angle)", "The sine of an angle in radians.", 1, builtin_sin),
+        ("cos", "fn cos(angle)", "The cosine of an angle in radians.", 1, builtin_cos),
+        ("tan", "fn tan(angle)", "The tangent of an angle in radians.", 1, builtin_tan),
+        ("asin", "fn asin(x)", "The angle in radians whose sine is x.", 1, builtin_asin),
+        ("acos", "fn acos(x)", "The angle in radians whose cosine is x.", 1, builtin_acos),
+        ("atan", "fn atan(x)", "The angle in radians whose tangent is x.", 1, builtin_atan),
+        ("atan2", "fn atan2(y, x)", "The angle in radians of the point (x, y), from -PI to PI.", 2, builtin_atan2),
+        ("radians", "fn radians(degrees)", "An angle in degrees, converted to radians.", 1, builtin_radians),
+        ("degrees", "fn degrees(radians)", "An angle in radians, converted to degrees.", 1, builtin_degrees),
+        ("floor", "fn floor(x)", "The nearest whole number below x, as a float.", 1, builtin_floor),
+        ("ceil", "fn ceil(x)", "The nearest whole number above x, as a float.", 1, builtin_ceil),
+        ("round", "fn round(x)", "The nearest whole number to x, as a float.", 1, builtin_round),
+    ];
     table
         .into_iter()
-        .map(|(name, arity, code)| {
+        .map(|(name, heading, doc, arity, code)| {
             let inner = Value { tag: NONE, bits: code as *const () as u64 };
-            (name, Value::function(checked, arity, Some(name), vec![inner]))
+            Builtin { name, heading, doc, arity, value: Value::function(checked, arity, Some(name), vec![inner]) }
         })
         .collect()
 }

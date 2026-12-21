@@ -1,7 +1,9 @@
 //! One ORC LLJIT for the image. Each top-level form is added as its own module.
 
 use inkwell::module::Module;
-use inkwell::targets::{InitializationConfig, Target};
+use inkwell::passes::PassBuilderOptions;
+use inkwell::targets::{CodeModel, InitializationConfig, RelocMode, Target, TargetMachine};
+use inkwell::OptimizationLevel;
 use llvm_sys::error::{LLVMConsumeError, LLVMErrorRef, LLVMGetErrorMessage};
 use llvm_sys::orc2::lljit::{
     LLVMOrcCreateLLJIT, LLVMOrcCreateLLJITBuilder, LLVMOrcLLJITAddLLVMIRModule, LLVMOrcLLJITGetMainJITDylib,
@@ -13,6 +15,8 @@ use std::ffi::{CStr, CString};
 /// Lives as long as the image: compiled code is never unloaded yet.
 pub struct Jit {
     jit: LLVMOrcLLJITRef,
+    /// Describes the host to the optimiser.
+    machine: TargetMachine,
 }
 
 // LLJIT may be used from several threads: adding a module and looking up a
@@ -37,7 +41,25 @@ impl Jit {
         if !err.is_null() {
             return Err(format!("creating the JIT: {}", message(err)));
         }
-        Ok(Jit { jit })
+        let triple = TargetMachine::get_default_triple();
+        let machine = Target::from_triple(&triple)
+            .map_err(|e| e.to_string())?
+            .create_target_machine(
+                &triple,
+                &TargetMachine::get_host_cpu_name().to_string(),
+                &TargetMachine::get_host_cpu_features().to_string(),
+                OptimizationLevel::Default,
+                RelocMode::Default,
+                CodeModel::Default,
+            )
+            .ok_or("no target machine for the host")?;
+        Ok(Jit { jit, machine })
+    }
+
+    /// Optimise a module before it is added. Without this, every local stays in memory
+    /// and typed code gains little. The caller must hold the image's lock.
+    pub fn optimise(&self, module: &Module) -> Result<(), String> {
+        module.run_passes("default<O2>", &self.machine, PassBuilderOptions::create()).map_err(|e| format!("optimising: {}", e.to_string()))
     }
 
     /// Hand a module to the JIT and return the address of `symbol` in it.

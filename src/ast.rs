@@ -1,9 +1,11 @@
-//! Syntax tree for the core language (stage 1 of the implementation plan).
+//! Syntax tree for the core language.
+
+use crate::diag::Pos;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Expr {
     pub kind: ExprKind,
-    pub line: u32,
+    pub pos: Pos,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -36,6 +38,24 @@ pub enum ExprKind {
     Break(Option<Box<Expr>>),
     Continue,
     Return(Option<Box<Expr>>),
+    // The rest are only forms at the top level of a file or at the prompt.
+    Struct(Box<StructDecl>),
+    /// `pub` before a definition: other modules may use the name.
+    Pub(Box<Expr>),
+    /// `import a.b`, `import a.b as c`, `import a.b { x, y }`
+    Import { module: String, alias: Option<String>, names: Vec<(String, Pos)> },
+    /// `in a.b`: the forms that follow are compiled in that module.
+    In(String),
+    /// `reload a.b`: evaluate the module's file again.
+    Reload(String),
+    /// `reset a.b`: give every `var` of the module its starting value again.
+    Reset(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StructDecl {
+    pub name: String,
+    pub fields: Vec<Param>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -49,6 +69,7 @@ pub struct FnDef {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Param {
     pub name: String,
+    pub pos: Pos,
     pub mutable: bool,
     pub ty: Option<Type>,
 }
@@ -70,4 +91,40 @@ pub enum Pattern {
     /// A literal: number, string, bool or `none`.
     Literal(Box<Expr>),
     Tuple(Vec<Pattern>),
+}
+
+impl std::fmt::Display for Type {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let list = |items: &[Type]| items.iter().map(Type::to_string).collect::<Vec<_>>().join(", ");
+        match self {
+            Type::Name(name, args) if args.is_empty() => write!(f, "{name}"),
+            Type::Name(name, args) => write!(f, "{name}<{}>", list(args)),
+            Type::Array(item) => write!(f, "[{item}]"),
+            Type::Map(key, value) => write!(f, "[{key}: {value}]"),
+            Type::Tuple(items) => write!(f, "({})", list(items)),
+            Type::Optional(inner) => write!(f, "{inner}?"),
+        }
+    }
+}
+
+impl std::fmt::Display for FnDef {
+    /// The function's heading: `fn area(r: float) -> float`.
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let params: Vec<String> = self
+            .params
+            .iter()
+            .map(|p| {
+                let var = if p.mutable { "var " } else { "" };
+                match &p.ty {
+                    Some(ty) => format!("{var}{}: {ty}", p.name),
+                    None => format!("{var}{}", p.name),
+                }
+            })
+            .collect();
+        write!(f, "fn {}({})", self.name.as_deref().unwrap_or(""), params.join(", "))?;
+        match &self.ret {
+            Some(ty) => write!(f, " -> {ty}"),
+            None => Ok(()),
+        }
+    }
 }

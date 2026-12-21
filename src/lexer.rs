@@ -3,6 +3,8 @@
 //! Statements end at the newline, so the lexer emits `Newline` tokens. It drops
 //! them inside `( )` and `[ ]`, where a line break can never end a statement.
 
+use crate::diag::{Diagnostic, Pos};
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tok {
     Int(i64),
@@ -18,21 +20,18 @@ pub enum Tok {
 #[derive(Debug, Clone)]
 pub struct Token {
     pub tok: Tok,
-    pub line: u32,
+    pub pos: Pos,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Error {
-    pub msg: String,
-    pub line: u32,
-    /// The input ended early; more lines could make it valid. The REPL uses
-    /// this to decide whether to keep reading.
-    pub incomplete: bool,
+/// The tokens of a text, and the innermost bracket still open at its end, if any.
+pub struct Lexed {
+    pub tokens: Vec<Token>,
+    pub unclosed: Option<(char, Pos)>,
 }
 
 const KEYWORDS: &[&str] = &[
     "let", "var", "fn", "if", "else", "match", "while", "loop", "for", "in", "break", "continue",
-    "return", "true", "false", "none",
+    "return", "true", "false", "none", "struct", "import", "pub",
 ];
 
 /// Longest first, so that `..=` is not read as `..` then `=`.
@@ -41,24 +40,27 @@ const SYMBOLS: &[&str] = &[
     "[", "]", ",", ":", ".", "=", "<", ">", "+", "-", "*", "/", "%", "!", "@", "$", "?",
 ];
 
-pub fn lex(src: &str) -> Result<Vec<Token>, Error> {
+pub fn lex(src: &str) -> Result<Lexed, Diagnostic> {
     let b: Vec<char> = src.chars().collect();
     let mut i = 0;
     let mut line = 1u32;
+    let mut line_start = 0;
     let mut out: Vec<Token> = Vec::new();
-    let mut delims: Vec<char> = Vec::new();
-    let fail = |msg: &str, line| Error { msg: msg.to_string(), line, incomplete: false };
+    let mut delims: Vec<(char, Pos)> = Vec::new();
 
     while i < b.len() {
         let c = b[i];
+        let pos = Pos { line, col: (i - line_start) as u32 + 1 };
+        let fail = |msg: &str| Diagnostic::new(msg, pos);
         if c == '\n' {
-            let ends_statement = matches!(delims.last(), None | Some('{'));
+            let ends_statement = matches!(delims.last(), None | Some(('{', _)));
             let repeated = matches!(out.last().map(|t| &t.tok), None | Some(Tok::Newline));
             if ends_statement && !repeated {
-                out.push(Token { tok: Tok::Newline, line });
+                out.push(Token { tok: Tok::Newline, pos });
             }
             line += 1;
             i += 1;
+            line_start = i;
         } else if c.is_whitespace() {
             i += 1;
         } else if c == '/' && b.get(i + 1) == Some(&'/') {
@@ -70,7 +72,10 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Error> {
             let mut s = String::new();
             loop {
                 match b.get(i) {
-                    None | Some('\n') => return Err(fail("unterminated string", line)),
+                    None | Some('\n') => {
+                        return Err(fail("this string has no closing quote")
+                            .hint("add `\"` where the text ends; a string cannot continue onto the next line"))
+                    }
                     Some('"') => break,
                     Some('\\') => {
                         i += 1;
@@ -79,7 +84,12 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Error> {
                             Some('t') => '\t',
                             Some('0') => '\0',
                             Some(&e @ ('\\' | '"' | '{' | '}')) => e,
-                            _ => return Err(fail("unknown escape in string", line)),
+                            other => {
+                                let found = other.map_or("the end of the text".to_string(), |c| format!("`\\{c}`"));
+                                let at = Pos { line, col: (i - line_start) as u32 };
+                                return Err(Diagnostic::new(format!("{found} is not an escape that a string understands"), at)
+                                    .hint("the escapes are `\\n` (new line), `\\t` (tab), `\\\"` and `\\\\`; for a plain backslash write `\\\\`"));
+                            }
                         });
                     }
                     Some(&ch) => s.push(ch),
@@ -87,7 +97,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Error> {
                 i += 1;
             }
             i += 1;
-            out.push(Token { tok: Tok::Str(s), line });
+            out.push(Token { tok: Tok::Str(s), pos });
         } else if c.is_ascii_digit() {
             let start = i;
             let digit = |k: usize| b.get(k).is_some_and(|d| d.is_ascii_digit());
@@ -114,12 +124,19 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Error> {
                 }
             }
             let text: String = b[start..i].iter().collect();
+            if b.get(i).is_some_and(|d| d.is_alphabetic() || *d == '_') {
+                return Err(fail(&format!("`{text}{}...` is neither a number nor a name", b[i]))
+                    .hint("a name must start with a letter; between a number and a name there must be a space or an operator"));
+            }
             let tok = if float {
-                Tok::Float(text.parse().map_err(|_| fail("bad number", line))?)
+                Tok::Float(text.parse().map_err(|_| fail("this is not a number Rhom can read"))?)
             } else {
-                Tok::Int(text.parse().map_err(|_| fail("integer too large", line))?)
+                Tok::Int(text.parse().map_err(|_| {
+                    fail("this whole number is too large for an int")
+                        .hint("the largest int is 9223372036854775807; with a decimal point, as in `1.0e19`, it is a float")
+                })?)
             };
-            out.push(Token { tok, line });
+            out.push(Token { tok, pos });
         } else if c.is_alphabetic() || c == '_' {
             let start = i;
             while b.get(i).is_some_and(|d| d.is_alphanumeric() || *d == '_') {
@@ -130,25 +147,34 @@ pub fn lex(src: &str) -> Result<Vec<Token>, Error> {
                 Some(k) => Tok::Kw(k),
                 None => Tok::Ident(text),
             };
-            out.push(Token { tok, line });
+            out.push(Token { tok, pos });
         } else {
             let sym = SYMBOLS
                 .iter()
                 .find(|s| s.chars().enumerate().all(|(k, ch)| b.get(i + k) == Some(&ch)));
             let Some(sym) = sym else {
-                return Err(fail(&format!("unexpected character `{c}`"), line));
+                let hint = match c {
+                    ';' => "Rhom has no semicolons: a statement ends at the end of its line",
+                    '\'' => "text is written in double quotes: \"like this\"",
+                    '#' => "a comment starts with `//`",
+                    '&' => "\"and\" is written `&&`",
+                    '|' => "\"or\" is written `||`",
+                    '^' => "there is no `^` operator; to square a number multiply it by itself: `x * x`",
+                    _ => "remove it, or put it inside a string if it is meant as text",
+                };
+                return Err(fail(&format!("the character `{c}` has no meaning here")).hint(hint));
             };
             match *sym {
-                "(" | "[" | "{" => delims.push(c),
+                "(" | "[" | "{" => delims.push((c, pos)),
                 ")" | "]" | "}" => {
                     delims.pop();
                 }
                 _ => {}
             }
             i += sym.chars().count();
-            out.push(Token { tok: Tok::Sym(sym), line });
+            out.push(Token { tok: Tok::Sym(sym), pos });
         }
     }
-    out.push(Token { tok: Tok::Eof, line });
-    Ok(out)
+    out.push(Token { tok: Tok::Eof, pos: Pos { line, col: (i - line_start) as u32 + 1 } });
+    Ok(Lexed { tokens: out, unclosed: delims.last().copied() })
 }

@@ -1,73 +1,206 @@
-//! Syntax tree to LLVM IR, for dynamically typed (`any`) code.
+//! Syntax tree to LLVM IR.
 //!
 //! One top-level form becomes one module. Inside it the form is the body of a
-//! function of no arguments, and each `fn` is a further function. All of them
-//! have the generic entry signature `(closure, argc, argv) -> Value`.
+//! function of no arguments, and each `fn` is a further function.
 //!
-//! - A value is the pair `{ tag, bits }`, kept as an LLVM struct.
+//! Every function is compiled twice over:
+//!
+//! - a typed entry `(closure, params...) -> { failed, result }`, which holds
+//!   the function's code. A parameter or result with a type annotation is an
+//!   unboxed machine value here; one without is an `any`, the pair `{ tag, bits }`.
+//! - a generic entry `(closure, argc, argv) -> Value`, which checks and
+//!   unboxes its arguments, calls the typed entry and boxes the result. Any
+//!   caller can use it knowing nothing about the function.
+//!
+//! Each expression is compiled to a value with a static type (`Ty`). Where
+//! the types are known, arithmetic is machine arithmetic. Where a value is
+//! `any`, the work is a call into `runtime`, by absolute address.
+//!
 //! - A global name is read through its cell on every use, so a redefinition
 //!   is seen by the next call.
-//! - Operators and other work that depends on run-time types are calls into
-//!   `runtime`, by absolute address.
-//! - An error is a returned `ERROR` value, tested after every call.
+//! - A function may have several definitions (cases). Where the types of the
+//!   arguments decide the case, the call goes straight to its typed entry,
+//!   after checking that the function in the name's cell still carries the
+//!   stamp it had when the call was compiled. If the function has changed
+//!   since, the call goes through the generic entry, which is always right.
+//! - An error is reported by a runtime call at the place it happens, with
+//!   every frame still present. The call returns the `ERROR` marker, and then
+//!   every function returns `failed` (or the marker) to its caller; or it
+//!   returns a value given at the break prompt, and the code goes on with it.
+//! - The typed entry links a frame record into its thread's list, so that
+//!   the runtime can list the running functions and their locals.
 
 use crate::ast::*;
-use crate::runtime::{self as rt, Global, BINARY_OPS, UNARY_OPS};
+use crate::diag::{nearest, Diagnostic, Pos};
+use crate::runtime::{self as rt, FrameInfo, Global, LiveLocal, LocalInfo, BINARY_OPS, UNARY_OPS};
+use crate::types::{choose, Case, Choice, Generic, GenericState, StructDef, Ty};
 use crate::value::{self, leak};
 use inkwell::basic_block::BasicBlock;
 use inkwell::builder::{Builder, BuilderError};
 use inkwell::context::ContextRef;
 use inkwell::module::Module;
-use inkwell::types::{BasicMetadataTypeEnum, BasicType, FunctionType, IntType, PointerType, StructType};
-use inkwell::values::{BasicMetadataValueEnum, BasicValue, FunctionValue, IntValue, PointerValue, StructValue};
-use inkwell::{AddressSpace, AtomicOrdering, IntPredicate};
+use inkwell::types::{BasicMetadataTypeEnum, BasicType, BasicTypeEnum, FloatType, FunctionType, IntType, PointerType, StructType};
+use inkwell::values::{BasicMetadataValueEnum, BasicValue, BasicValueEnum, FunctionValue, IntValue, PointerValue, StructValue};
+use inkwell::{AddressSpace, AtomicOrdering, FloatPredicate, IntPredicate};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::AtomicPtr;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
-pub struct CompileError {
-    pub msg: String,
-    pub line: u32,
-}
-
-impl From<BuilderError> for CompileError {
+impl From<BuilderError> for Diagnostic {
     fn from(e: BuilderError) -> Self {
-        CompileError { msg: format!("internal: {e}"), line: 0 }
+        Diagnostic::new(format!("internal compiler error: {e}"), Pos::default())
     }
 }
 
-type R<T> = Result<T, CompileError>;
+type R<T> = Result<T, Diagnostic>;
 
-fn error<T>(line: u32, msg: impl Into<String>) -> R<T> {
-    Err(CompileError { msg: msg.into(), line })
-}
+// The image's names
 
 pub struct GlobalInfo {
     pub global: &'static Global,
     /// Defined with `var`, so assignment is allowed.
     pub mutable: bool,
+    /// A definition of the name has been compiled; before that it has only been mentioned.
+    pub declared: bool,
+    /// Marked `pub`: other modules may use it.
+    pub public: bool,
+    /// Set when the name is a function defined with `fn`.
+    pub generic: Option<&'static Generic>,
+    /// Set when the name is a struct.
+    pub strukt: Option<&'static StructDef>,
 }
 
-/// The image's global names. Entries are created on first mention, so code
-/// may refer to a function that is defined later.
-pub type Globals = HashMap<String, GlobalInfo>;
+#[derive(Default)]
+pub struct ModuleInfo {
+    pub names: HashMap<String, GlobalInfo>,
+    /// `import a.b as c` lets this module write `c.name`: "c" -> "a.b".
+    pub qualifiers: HashMap<String, String>,
+    /// `import a.b { x }` lets this module write `x`: "x" -> "a.b".
+    pub imported: HashMap<String, String>,
+    /// Its file is being evaluated now, so not all its names exist yet.
+    pub loading: bool,
+    pub file: Option<PathBuf>,
+    /// The names its file defined when it was last loaded.
+    pub file_names: HashSet<String>,
+    /// The top-level `var` forms of its file, for `reset`.
+    pub vars: Vec<(Expr, u32)>,
+}
 
-pub fn global_cell(globals: &mut Globals, name: &str) -> &'static Global {
-    globals
-        .entry(name.to_string())
-        .or_insert_with(|| GlobalInfo {
-            global: Box::leak(Box::new(Global { cell: AtomicPtr::new(std::ptr::null_mut()), name: name.to_string() })),
+/// The module of the built-in names, which every module sees.
+pub const PRELUDE: &str = "";
+
+/// Every module's names. An entry is created on first mention, so code may
+/// refer to a function that is defined later.
+#[derive(Default)]
+pub struct Globals {
+    pub modules: HashMap<String, ModuleInfo>,
+}
+
+impl Globals {
+    pub fn module(&mut self, name: &str) -> &mut ModuleInfo {
+        self.modules.entry(name.to_string()).or_default()
+    }
+
+    pub fn info(&mut self, module: &str, name: &str) -> &mut GlobalInfo {
+        self.module(module).names.entry(name.to_string()).or_insert_with(|| GlobalInfo {
+            global: Global::new(name),
             mutable: false,
+            declared: false,
+            public: false,
+            generic: None,
+            strukt: None,
         })
-        .global
+    }
+
+    pub fn get(&self, module: &str, name: &str) -> Option<&GlobalInfo> {
+        self.modules.get(module)?.names.get(name)
+    }
+
+    /// The module whose `name` is meant when the name is written in `module`:
+    /// its own definition, then an import, then the prelude. A name not yet
+    /// defined anywhere is taken to be one the module will define.
+    pub fn home_of(&self, module: &str, name: &str) -> String {
+        let declared = |m: &str| self.get(m, name).is_some_and(|g| g.declared);
+        if declared(module) {
+            return module.to_string();
+        }
+        if let Some(from) = self.modules.get(module).and_then(|m| m.imported.get(name)) {
+            return from.clone();
+        }
+        if declared(PRELUDE) {
+            return PRELUDE.to_string();
+        }
+        module.to_string()
+    }
+
+    /// The names that can be written in a module, without the operators.
+    pub fn visible(&self, module: &str) -> Vec<String> {
+        let declared = |m: &str| {
+            self.modules.get(m).into_iter().flat_map(|m| m.names.iter().filter(|(_, g)| g.declared).map(|(n, _)| n.clone())).collect::<Vec<_>>()
+        };
+        let imported = self.modules.get(module).into_iter().flat_map(|m| m.imported.keys().cloned());
+        let mut names: Vec<String> = declared(module).into_iter().chain(imported).chain(declared(PRELUDE)).filter(|n| !is_operator(n)).collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// Check that `module.name` may be used from the module `from`.
+    pub fn check_export(&self, from: &str, module: &str, name: &str, pos: Pos) -> R<()> {
+        let loading = self.modules.get(module).is_some_and(|m| m.loading);
+        match self.get(module, name) {
+            Some(g) if g.declared && (g.public || module == from) => Ok(()),
+            Some(g) if g.declared => Err(Diagnostic::new(format!("`{name}` is private to the module `{module}`"), pos)
+                .hint(format!("to use it from other modules, write `pub` before its definition in `{module}`"))),
+            // Two modules may import each other; the name may be defined further down the file.
+            _ if loading => Ok(()),
+            _ => {
+                let public: Vec<&str> =
+                    self.modules.get(module).into_iter().flat_map(|m| m.names.iter().filter(|(_, g)| g.declared && g.public).map(|(n, _)| n.as_str())).collect();
+                let d = Diagnostic::new(format!("the module `{module}` has no name `{name}`"), pos);
+                Err(match nearest(name, public.iter().copied()) {
+                    Some(near) => d.hint(format!("did you mean `{near}`?")),
+                    None => d,
+                })
+            }
+        }
+    }
+}
+
+/// `+`, `[]` and the like, as opposed to a name made of letters.
+pub fn is_operator(name: &str) -> bool {
+    !name.starts_with(|c: char| c.is_alphabetic() || c == '_')
+}
+
+/// A string that opens a function body, with something after it, is the function's docstring.
+fn docstring(def: &FnDef) -> Option<String> {
+    match &def.body.kind {
+        ExprKind::Block(body) if body.len() > 1 => match &body[0].kind {
+            ExprKind::Str(text) => Some(text.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+// The compiler
+
+/// A compiled expression: its static type and its LLVM value.
+#[derive(Clone, Copy)]
+struct TV<'c> {
+    ty: Ty,
+    v: BasicValueEnum<'c>,
 }
 
 #[derive(Clone, Copy)]
 struct Local<'c> {
     /// A stack slot holding the value, or for `boxed`, holding a pointer to it on the heap.
     ptr: PointerValue<'c>,
-    /// A `var` that some closure captures lives on the heap, shared with the closure.
+    /// A `var` that some closure captures lives on the heap, as an `any`, shared with the closure.
     boxed: bool,
     mutable: bool,
+    ty: Ty,
 }
 
 #[derive(Clone, Copy)]
@@ -78,18 +211,35 @@ struct Loop<'c> {
     result: Option<PointerValue<'c>>,
 }
 
+/// A function's frame record, and what it needs to unlink it.
+#[derive(Clone, Copy)]
+struct Record<'c> {
+    record: PointerValue<'c>,
+    /// The thread's list head, and what it held when the function was entered.
+    head: PointerValue<'c>,
+    prev: PointerValue<'c>,
+    info: &'static FrameInfo,
+}
+
 /// The function being compiled.
 struct Frame<'c> {
     function: FunctionValue<'c>,
     /// Positioned in the entry block, so that every alloca runs once per call
     /// however deep in a loop the code that needs it is.
     allocas: Builder<'c>,
+    start: BasicBlock<'c>,
     scopes: Vec<HashMap<String, Local<'c>>>,
     loops: Vec<Loop<'c>>,
     /// Names that nested functions capture. A `var` with one of these names is boxed.
     captured: HashSet<String>,
-    /// The form itself, where `let` defines a global.
+    /// The form itself, where `let`, `fn` and `struct` define globals.
     top: bool,
+    /// The result type of a typed entry, or `None` in a generic entry. It decides how an error is returned.
+    ret: Option<Ty>,
+    /// The function as error messages name it: "`area`" or "this function".
+    shown: String,
+    /// A typed entry has a frame record; a generic entry does not.
+    record: Option<Record<'c>>,
 }
 
 pub struct Codegen<'c, 'g> {
@@ -99,17 +249,40 @@ pub struct Codegen<'c, 'g> {
     globals: &'g mut Globals,
     value_ty: StructType<'c>,
     i64t: IntType<'c>,
+    bool_t: IntType<'c>,
+    f64t: FloatType<'c>,
     ptr_t: PointerType<'c>,
     code_ty: FunctionType<'c>,
     frames: Vec<Frame<'c>>,
+    /// The image's id for the source text being compiled, for positions in errors.
+    source: u32,
     form_id: u32,
     next_fn: u32,
+    /// The module the form belongs to.
+    home: String,
+    /// The form is marked `pub`.
+    public: bool,
+    /// The definition being compiled, so that a function can call itself by its typed entry.
+    pending: Option<&'static Case>,
+    /// Record where each local lives, for the break prompt. It costs speed:
+    /// a local whose address is recorded stays in memory.
+    locals: bool,
+    /// The locals of a stopped frame, which a form typed at the break prompt can read and assign.
+    frame_locals: Vec<LiveLocal>,
 }
 
-type V<'c> = StructValue<'c>;
+type Any<'c> = StructValue<'c>;
+
+/// An `any` as a compiled expression.
+fn any<'c>(v: Any<'c>) -> TV<'c> {
+    TV { ty: Ty::Any, v: v.into() }
+}
+
+/// What comes back from the break prompt's `,return` in place of a failed operation.
+const RETURNED: &str = "the value given to `,return`";
 
 impl<'c, 'g> Codegen<'c, 'g> {
-    pub fn new(ctx: ContextRef<'c>, globals: &'g mut Globals, form_id: u32) -> Self {
+    pub fn new(ctx: ContextRef<'c>, globals: &'g mut Globals, form_id: u32, source: u32, home: &str, locals: bool, frame_locals: Vec<LiveLocal>) -> Self {
         let i64t = ctx.i64_type();
         let ptr_t = ctx.ptr_type(AddressSpace::default());
         let value_ty = ctx.struct_type(&[i64t.into(), i64t.into()], false);
@@ -117,27 +290,126 @@ impl<'c, 'g> Codegen<'c, 'g> {
             module: ctx.create_module(&format!("form{form_id}")),
             b: ctx.create_builder(),
             code_ty: value_ty.fn_type(&[ptr_t.into(), i64t.into(), ptr_t.into()], false),
+            bool_t: ctx.bool_type(),
+            f64t: ctx.f64_type(),
             ctx,
             globals,
             value_ty,
             i64t,
             ptr_t,
             frames: Vec::new(),
+            source,
             form_id,
             next_fn: 0,
+            home: home.to_string(),
+            public: false,
+            pending: None,
+            locals,
+            frame_locals,
         }
     }
 
-    /// Compile a top-level form. Returns the symbol to look up and call.
+    /// Compile a top-level form. Returns the symbol of its generic entry, to look up and call.
     pub fn form(&mut self, form: &Expr) -> R<String> {
+        let form = match &form.kind {
+            ExprKind::Pub(inner) => {
+                self.public = true;
+                inner
+            }
+            _ => form,
+        };
         let symbol = format!("rhom_form_{}", self.form_id);
-        self.function(&symbol, &[], form, &[], true)?;
+        self.function(&symbol, "this form", &[], &[], Ty::Any, form, &[], true).map_err(|mut d| {
+            d.source = self.source;
+            d
+        })?;
         Ok(symbol)
     }
 
     /// Give up the module; the builders are dropped first, as ORC requires.
     pub fn into_module(self) -> Module<'c> {
         self.module
+    }
+
+    // Types
+
+    fn lty(&self, ty: Ty) -> BasicTypeEnum<'c> {
+        match ty {
+            Ty::Any => self.value_ty.into(),
+            // A str and a struct are pointers to heap objects.
+            Ty::Int | Ty::Str | Ty::Struct(_) => self.i64t.into(),
+            Ty::Float => self.f64t.into(),
+            Ty::Bool => self.bool_t.into(),
+        }
+    }
+
+    /// What a typed entry returns: whether it failed, and its result.
+    fn typed_result(&self, ret: Ty) -> StructType<'c> {
+        self.ctx.struct_type(&[self.bool_t.into(), self.lty(ret)], false)
+    }
+
+    fn typed_entry(&self, params: &[Ty], ret: Ty) -> FunctionType<'c> {
+        let mut all: Vec<BasicMetadataTypeEnum> = vec![self.ptr_t.into()];
+        all.extend(params.iter().map(|t| BasicMetadataTypeEnum::from(self.lty(*t))));
+        self.typed_result(ret).fn_type(&all, false)
+    }
+
+    /// The module that `q.` refers to here, if `q` names an import and not a variable.
+    fn qualifier(&self, q: &str) -> Option<String> {
+        if self.lookup(q).is_some() || self.globals.get(&self.home, q).is_some_and(|g| g.declared) {
+            return None;
+        }
+        self.globals.modules.get(&self.home)?.qualifiers.get(q).cloned()
+    }
+
+    /// The struct a type name refers to here, if it is one.
+    fn struct_named(&self, name: &str, pos: Pos) -> R<Option<&'static StructDef>> {
+        let (module, name) = match name.rsplit_once('.') {
+            Some((q, name)) => {
+                let Some(module) = self.qualifier(q) else {
+                    return Err(Diagnostic::new(format!("`{q}` is not a module imported here"), pos)
+                        .hint(format!("import the module at the top of the file; then `{q}.{name}` names its type")));
+                };
+                self.globals.check_export(&self.home, &module, name, pos)?;
+                (module, name)
+            }
+            None => (self.globals.home_of(&self.home, name), name),
+        };
+        Ok(self.globals.get(&module, name).and_then(|g| g.strukt))
+    }
+
+    /// The type an annotation names.
+    fn annotation(&self, ty: &Type, pos: Pos) -> R<Ty> {
+        const KNOWN: [(&str, Ty); 5] = [("int", Ty::Int), ("float", Ty::Float), ("bool", Ty::Bool), ("str", Ty::Str), ("any", Ty::Any)];
+        let text = ty.to_string();
+        if let Some((_, known)) = KNOWN.iter().find(|(name, _)| *name == text) {
+            return Ok(*known);
+        }
+        if let Type::Name(name, args) = ty {
+            if args.is_empty() {
+                if let Some(def) = self.struct_named(name, pos)? {
+                    return Ok(Ty::Struct(def));
+                }
+            }
+        }
+        let visible = self.globals.visible(&self.home);
+        let structs = visible.iter().filter(|n| self.struct_named(n, pos).is_ok_and(|s| s.is_some())).map(String::as_str);
+        let other = match text.as_str() {
+            "string" | "String" | "text" | "char" => Some("str"),
+            "integer" | "Int" | "long" | "i64" | "number" => Some("int"),
+            "double" | "Float" | "f64" | "real" => Some("float"),
+            "boolean" | "Bool" => Some("bool"),
+            _ => nearest(&text, KNOWN.iter().map(|(name, _)| *name).chain(structs)),
+        };
+        let hint = match other {
+            Some(name) => format!("did you mean `{name}`? The types so far are int, float, bool, str, any and the structs you define"),
+            None => "the types so far are int, float, bool, str, any and the structs you define; a struct must be defined before it is used as a type".to_string(),
+        };
+        Err(Diagnostic::new(format!("`{text}` is not a type that Rhom has yet"), pos).hint(hint))
+    }
+
+    fn annotated(&self, ty: &Option<Type>, pos: Pos) -> R<Ty> {
+        ty.as_ref().map_or(Ok(Ty::Any), |t| self.annotation(t, pos))
     }
 
     // Small pieces
@@ -150,25 +422,71 @@ impl<'c, 'g> Codegen<'c, 'g> {
         self.i64t.const_int(n, false)
     }
 
-    fn konst(&self, tag: u64, bits: u64) -> V<'c> {
+    /// The address of something the image keeps for good, as a constant.
+    fn addr<T>(&self, x: &'static T) -> IntValue<'c> {
+        self.int(x as *const T as u64)
+    }
+
+    fn text(&self, s: &str) -> IntValue<'c> {
+        self.int(leak(s.to_string()) as u64)
+    }
+
+    /// A position, as the word that runtime helpers take.
+    fn loc(&self, pos: Pos) -> IntValue<'c> {
+        self.int(rt::pack(self.source, pos))
+    }
+
+    /// A position with an operator or type code in its top byte.
+    fn loc_with(&self, pos: Pos, code: u64) -> IntValue<'c> {
+        self.int(rt::pack(self.source, pos) | code << 56)
+    }
+
+    fn any_const(&self, tag: u64, bits: u64) -> Any<'c> {
         self.ctx.const_struct(&[self.int(tag).into(), self.int(bits).into()], false)
     }
 
-    fn none(&self) -> V<'c> {
-        self.konst(value::NONE, 0)
+    fn none(&self) -> TV<'c> {
+        TV { ty: Ty::Any, v: self.any_const(value::NONE, 0).into() }
     }
 
-    fn tag(&self, v: V<'c>) -> R<IntValue<'c>> {
+    fn tag(&self, v: Any<'c>) -> R<IntValue<'c>> {
         Ok(self.b.build_extract_value(v, 0, "tag")?.into_int_value())
     }
 
-    fn bits(&self, v: V<'c>) -> R<IntValue<'c>> {
+    fn bits(&self, v: Any<'c>) -> R<IntValue<'c>> {
         Ok(self.b.build_extract_value(v, 1, "bits")?.into_int_value())
     }
 
-    fn make(&self, tag: IntValue<'c>, bits: IntValue<'c>) -> R<V<'c>> {
+    /// A value as the two words a runtime helper takes.
+    fn words(&self, v: Any<'c>) -> R<[IntValue<'c>; 2]> {
+        Ok([self.tag(v)?, self.bits(v)?])
+    }
+
+    fn make(&self, tag: IntValue<'c>, bits: IntValue<'c>) -> R<Any<'c>> {
         let v = self.b.build_insert_value(self.value_ty.get_undef(), tag, 0, "v")?.into_struct_value();
         Ok(self.b.build_insert_value(v, bits, 1, "v")?.into_struct_value())
+    }
+
+    /// A typed value as an `any`.
+    fn boxed(&self, tv: TV<'c>) -> R<Any<'c>> {
+        let bits = match tv.ty {
+            Ty::Any => return Ok(tv.v.into_struct_value()),
+            Ty::Int | Ty::Str | Ty::Struct(_) => tv.v.into_int_value(),
+            Ty::Float => self.b.build_bit_cast(tv.v, self.i64t, "bits")?.into_int_value(),
+            Ty::Bool => self.b.build_int_z_extend(tv.v.into_int_value(), self.i64t, "bits")?,
+        };
+        self.make(self.int(tv.ty.tag()), bits)
+    }
+
+    /// The payload of an `any` that is known to hold a value of type `ty`.
+    fn unboxed(&self, v: Any<'c>, ty: Ty) -> R<BasicValueEnum<'c>> {
+        let bits = self.bits(v)?;
+        Ok(match ty {
+            Ty::Any => v.into(),
+            Ty::Int | Ty::Str | Ty::Struct(_) => bits.into(),
+            Ty::Float => self.b.build_bit_cast(bits, self.f64t, "f")?,
+            Ty::Bool => self.b.build_int_compare(IntPredicate::NE, bits, self.int(0), "b")?.into(),
+        })
     }
 
     fn to_ptr(&self, addr: IntValue<'c>) -> R<PointerValue<'c>> {
@@ -179,7 +497,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
         Ok(self.b.build_ptr_to_int(ptr, self.i64t, "a")?)
     }
 
-    fn load(&self, ptr: PointerValue<'c>) -> R<V<'c>> {
+    fn load_any(&self, ptr: PointerValue<'c>) -> R<Any<'c>> {
         Ok(self.b.build_load(self.value_ty, ptr, "v")?.into_struct_value())
     }
 
@@ -190,6 +508,12 @@ impl<'c, 'g> Codegen<'c, 'g> {
     /// The address of element `i` of an array of values.
     fn item(&self, base: PointerValue<'c>, i: usize) -> R<PointerValue<'c>> {
         Ok(unsafe { self.b.build_in_bounds_gep(self.value_ty, base, &[self.int(i as u64)], "item")? })
+    }
+
+    /// The address of word `i` of a heap object or a frame record (see
+    /// `value::Closure`, `types::StructObj` and `runtime::FrameRecord`).
+    fn word(&self, object: PointerValue<'c>, i: u64) -> R<PointerValue<'c>> {
+        Ok(unsafe { self.b.build_in_bounds_gep(self.i64t, object, &[self.int(i)], "field")? })
     }
 
     /// A stack slot, allocated in the entry block.
@@ -215,14 +539,22 @@ impl<'c, 'g> Codegen<'c, 'g> {
         self.b.get_insert_block().unwrap()
     }
 
+    /// Branch on `cond` to two new blocks, and continue in the first. Returns the second.
+    fn split(&self, cond: IntValue<'c>, yes: &str, no: &str) -> R<BasicBlock<'c>> {
+        let (yes, no) = (self.block(yes), self.block(no));
+        self.b.build_conditional_branch(cond, yes, no)?;
+        self.at(yes);
+        Ok(no)
+    }
+
     /// After a `break`, `continue` or `return`: somewhere for the code that follows it to go.
-    fn after_jump(&self) -> V<'c> {
+    fn after_jump(&self) -> TV<'c> {
         self.at(self.block("dead"));
         self.none()
     }
 
     /// Call a runtime helper. Every argument is one machine word, so a value is passed as two.
-    fn rt(&self, addr: usize, args: &[IntValue<'c>]) -> R<V<'c>> {
+    fn rt(&self, addr: usize, args: &[IntValue<'c>]) -> R<Any<'c>> {
         let params: Vec<BasicMetadataTypeEnum> = args.iter().map(|_| self.i64t.into()).collect();
         let args: Vec<BasicMetadataValueEnum> = args.iter().map(|a| (*a).into()).collect();
         let f = self.to_ptr(self.int(addr as u64))?;
@@ -230,31 +562,181 @@ impl<'c, 'g> Codegen<'c, 'g> {
         Ok(call.try_as_basic_value().unwrap_basic().into_struct_value())
     }
 
-    /// Return from the function at once with `v`. Used on the error paths.
-    fn ret(&self, v: V<'c>) -> R<()> {
-        self.b.build_return(Some(&v))?;
+    // Frame records
+
+    /// At the start of a typed entry: put its record at the head of the thread's list.
+    fn link(&mut self, name: &str) -> R<()> {
+        let info: &'static FrameInfo = Box::leak(Box::new(FrameInfo { name: name.to_string(), module: self.home.clone(), locals: Mutex::new(Vec::new()) }));
+        let record = self.alloca(self.i64t.array_type(4), "frame")?;
+        let head = self.to_ptr(self.bits(self.rt(rt::rhom_frames as *const () as usize, &[])?)?)?;
+        let prev = self.load_ptr(head)?;
+        self.b.build_store(self.word(record, 0)?, prev)?;
+        self.b.build_store(self.word(record, 1)?, self.addr(info))?;
+        self.b.build_store(self.word(record, 2)?, self.int(0))?;
+        self.b.build_store(head, record)?;
+        self.frame().record = Some(Record { record, head, prev, info });
         Ok(())
     }
 
-    /// If `v` is the error marker, return it to the caller; otherwise continue with it.
-    fn check(&self, v: V<'c>) -> R<V<'c>> {
+    /// Before a return: take the record off the list.
+    fn unlink(&self) -> R<()> {
+        if let Some(r) = self.frames.last().unwrap().record {
+            self.b.build_store(r.head, r.prev)?;
+        }
+        Ok(())
+    }
+
+    /// Before a call: note in the record where the function is.
+    fn mark(&self, pos: Pos) -> R<()> {
+        if let Some(r) = self.frames.last().unwrap().record {
+            self.b.build_store(self.word(r.record, 2)?, self.loc(pos))?;
+        }
+        Ok(())
+    }
+
+    /// Note in the record where a local lives.
+    fn register(&self, name: &str, local: Local<'c>) -> R<()> {
+        let Some(r) = self.frames.last().unwrap().record else { return Ok(()) };
+        if !self.locals {
+            return Ok(());
+        }
+        let index = {
+            let mut locals = r.info.locals.lock().unwrap_or_else(|e| e.into_inner());
+            locals.push(LocalInfo { name: name.to_string(), ty: local.ty, boxed: local.boxed });
+            locals.len() as u64 - 1
+        };
+        let slots = self.load_ptr(self.word(r.record, 3)?)?;
+        let slot = unsafe { self.b.build_in_bounds_gep(self.ptr_t, slots, &[self.int(index)], "slot")? };
+        self.b.build_store(slot, local.ptr)?;
+        Ok(())
+    }
+
+    // Leaving a function
+
+    /// Return to the caller saying that an error was raised. The runtime holds the error.
+    fn ret_error(&self) -> R<()> {
+        self.unlink()?;
+        match self.frames.last().unwrap().ret {
+            Some(ret) => {
+                let failed = self.ctx.const_struct(&[self.bool_t.const_int(1, false).into(), self.lty(ret).const_zero()], false);
+                self.b.build_return(Some(&failed))?;
+            }
+            None => {
+                self.b.build_return(Some(&self.any_const(value::ERROR, 0)))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Return a result from a typed entry.
+    fn ret_ok(&self, v: BasicValueEnum<'c>, ret: Ty) -> R<()> {
+        self.unlink()?;
+        let ok = self.typed_result(ret).const_zero();
+        let result = self.b.build_insert_value(ok, v, 1, "result")?.into_struct_value();
+        self.b.build_return(Some(&result))?;
+        Ok(())
+    }
+
+    /// The result of a helper or generic call: leave the function if it is the error marker.
+    fn check(&self, v: Any<'c>) -> R<Any<'c>> {
         let is_error = self.b.build_int_compare(IntPredicate::EQ, self.tag(v)?, self.int(value::ERROR), "is_error")?;
-        let (unwind, ok) = (self.block("unwind"), self.block("ok"));
-        self.b.build_conditional_branch(is_error, unwind, ok)?;
-        self.at(unwind);
-        self.ret(v)?;
-        self.at(ok);
+        self.unwind_if_not(self.b.build_not(is_error, "fine")?)?;
         Ok(v)
+    }
+
+    /// Continue if `fine`; otherwise leave the function with the error.
+    fn unwind_if_not(&self, fine: IntValue<'c>) -> R<()> {
+        let unwind = self.split(fine, "ok", "unwind")?;
+        let ok = self.here();
+        self.at(unwind);
+        self.ret_error()?;
+        self.at(ok);
+        Ok(())
+    }
+
+    /// Whether a value is of a type, or can be given where the type is declared (an int for a float).
+    fn fits(&self, tag: IntValue<'c>, bits: IntValue<'c>, ty: Ty) -> R<IntValue<'c>> {
+        let is = |t: u64| self.b.build_int_compare(IntPredicate::EQ, tag, self.int(t), "is");
+        Ok(match ty {
+            Ty::Any => self.bool_t.const_int(1, false),
+            Ty::Float => self.b.build_or(is(value::FLOAT)?, is(value::INT)?, "fits")?,
+            Ty::Struct(def) => {
+                let answer = self.rt(rt::rhom_instance as *const () as usize, &[tag, bits, self.addr(def)])?;
+                self.b.build_int_compare(IntPredicate::NE, self.bits(answer)?, self.int(0), "fits")?
+            }
+            ty => is(ty.tag())?,
+        })
+    }
+
+    /// An `any` that `fits` a type, as a value of the type.
+    fn from_any(&self, v: Any<'c>, ty: Ty) -> R<BasicValueEnum<'c>> {
+        if ty != Ty::Float {
+            return self.unboxed(v, ty);
+        }
+        let [tag, bits] = self.words(v)?;
+        let is_int = self.b.build_int_compare(IntPredicate::EQ, tag, self.int(value::INT), "is_int")?;
+        let from_int = self.b.build_signed_int_to_float(bits, self.f64t, "from_int")?;
+        let as_float = self.b.build_bit_cast(bits, self.f64t, "as_float")?.into_float_value();
+        Ok(self.b.build_select(is_int, from_int, as_float, "f")?)
+    }
+
+    /// What a helper that raised an error returned: the error marker, and the
+    /// function is left; or a value to go on with, which must be of the type
+    /// the code here relies on. `what` names the value if it is not.
+    fn recover(&self, v: Any<'c>, ty: Ty, what: &str) -> R<BasicValueEnum<'c>> {
+        let v = self.check(v)?;
+        if ty == Ty::Any {
+            return Ok(v.into());
+        }
+        let [tag, bits] = self.words(v)?;
+        let bad = self.split(self.fits(tag, bits, ty)?, "ok", "bad_value")?;
+        let ok = self.here();
+        self.at(bad);
+        self.rt(rt::rhom_bad_substitute as *const () as usize, &[tag, bits, self.text(what), self.text(&ty.kind().a())])?;
+        self.ret_error()?;
+        self.at(ok);
+        self.from_any(v, ty)
+    }
+
+    /// If `fine`, the value that `normal` computes. Otherwise call a helper
+    /// that raises an error; the code then unwinds, or goes on with the value
+    /// given at the break prompt in place of the normal one.
+    fn raise_or(
+        &self,
+        fine: IntValue<'c>,
+        helper: usize,
+        args: &[IntValue<'c>],
+        ty: Ty,
+        normal: impl FnOnce(&Self) -> R<BasicValueEnum<'c>>,
+    ) -> R<BasicValueEnum<'c>> {
+        let (ok, bad, end) = (self.block("ok"), self.block("raise"), self.block("end"));
+        self.b.build_conditional_branch(fine, ok, bad)?;
+        self.at(bad);
+        let given = self.recover(self.rt(helper, args)?, ty, RETURNED)?;
+        let bad_end = self.here();
+        self.b.build_unconditional_branch(end)?;
+        self.at(ok);
+        let usual = normal(self)?;
+        let ok_end = self.here();
+        self.b.build_unconditional_branch(end)?;
+        self.at(end);
+        let phi = self.b.build_phi(self.lty(ty), "v")?;
+        phi.add_incoming(&[(&usual, ok_end), (&given, bad_end)]);
+        Ok(phi.as_basic_value())
     }
 
     /// A safe point: test the flag, and call the runtime if it is set.
     fn safepoint(&self) -> R<()> {
         let flag = self.to_ptr(self.int(&rt::SAFEPOINT as *const _ as u64))?;
         let i32t = self.ctx.i32_type();
-        let set = self.b.build_load(i32t, flag, "safepoint")?.into_int_value();
-        let requested = self.b.build_int_compare(IntPredicate::NE, set, i32t.const_zero(), "requested")?;
-        let (slow, cont) = (self.block("safepoint"), self.block("cont"));
-        self.b.build_conditional_branch(requested, slow, cont)?;
+        let set = self.b.build_load(i32t, flag, "safepoint")?;
+        // Another thread sets the flag, so the load must not be moved out of a loop.
+        if let Some(load) = set.as_instruction_value() {
+            let _ = load.set_volatile(true);
+        }
+        let quiet = self.b.build_int_compare(IntPredicate::EQ, set.into_int_value(), i32t.const_zero(), "quiet")?;
+        let slow = self.split(quiet, "cont", "safepoint")?;
+        let cont = self.here();
         self.at(slow);
         self.check(self.rt(rt::rhom_safepoint as *const () as usize, &[])?)?;
         self.b.build_unconditional_branch(cont)?;
@@ -262,89 +744,145 @@ impl<'c, 'g> Codegen<'c, 'g> {
         Ok(())
     }
 
+    // Conversions between static types
+
+    /// `tv` as a value of type `to`. `what` names the place for the error message,
+    /// as in "parameter `r` of `area`". An `any` is checked when the code runs; a
+    /// value of a known wrong type is an error now.
+    fn coerce(&self, tv: TV<'c>, to: Ty, what: &str, pos: Pos) -> R<BasicValueEnum<'c>> {
+        match (tv.ty, to) {
+            (from, to) if from == to => Ok(tv.v),
+            (_, Ty::Any) => Ok(self.boxed(tv)?.into()),
+            (Ty::Int, Ty::Float) => Ok(self.b.build_signed_int_to_float(tv.v.into_int_value(), self.f64t, "f")?.into()),
+            (Ty::Any, to) => {
+                let v = tv.v.into_struct_value();
+                let [tag, bits] = self.words(v)?;
+                let fits = self.fits(tag, bits, to)?;
+                let what = self.text(what);
+                let (helper, args) = match to {
+                    Ty::Struct(def) => (rt::rhom_expected_struct as *const () as usize, vec![tag, bits, what, self.addr(def), self.loc(pos)]),
+                    _ => (rt::rhom_expected as *const () as usize, vec![tag, bits, what, self.loc_with(pos, to.tag())]),
+                };
+                self.raise_or(fits, helper, &args, to, |cg| cg.from_any(v, to))
+            }
+            (from, to) => {
+                let (msg, hint) = rt::expected(what, to.kind(), from.kind());
+                let d = Diagnostic::new(msg, pos);
+                Err(match hint {
+                    Some(hint) => d.hint(hint),
+                    None => d,
+                })
+            }
+        }
+    }
+
     /// The condition of an `if`, `while`, `&&` or `||`, as an i1. Anything but a bool is an error.
     fn condition(&mut self, e: &Expr) -> R<IntValue<'c>> {
-        let v = self.expr(e)?;
-        let (tag, bits) = (self.tag(v)?, self.bits(v)?);
-        let is_bool = self.b.build_int_compare(IntPredicate::EQ, tag, self.int(value::BOOL), "is_bool")?;
-        let (bad, ok) = (self.block("not_bool"), self.block("ok"));
-        self.b.build_conditional_branch(is_bool, ok, bad)?;
-        self.at(bad);
-        self.ret(self.rt(rt::rhom_not_bool as *const () as usize, &[tag, bits, self.int(e.line as u64)])?)?;
-        self.at(ok);
-        Ok(self.b.build_int_compare(IntPredicate::NE, bits, self.int(0), "cond")?)
+        let tv = self.expr(e)?;
+        match tv.ty {
+            Ty::Bool => Ok(tv.v.into_int_value()),
+            Ty::Any => {
+                let v = tv.v.into_struct_value();
+                let [tag, bits] = self.words(v)?;
+                let is_bool = self.b.build_int_compare(IntPredicate::EQ, tag, self.int(value::BOOL), "is_bool")?;
+                let cond = self.raise_or(is_bool, rt::rhom_not_bool as *const () as usize, &[tag, bits, self.loc(e.pos)], Ty::Bool, |cg| {
+                    Ok(cg.b.build_int_compare(IntPredicate::NE, bits, cg.int(0), "cond")?.into())
+                })?;
+                Ok(cond.into_int_value())
+            }
+            other => {
+                let (msg, hint) = rt::not_bool(other.kind());
+                Err(Diagnostic::new(msg, e.pos).hint(hint))
+            }
+        }
     }
 
     // Variables
 
     fn lookup(&self, name: &str) -> Option<Local<'c>> {
-        self.frames.last().unwrap().scopes.iter().rev().find_map(|s| s.get(name)).copied()
+        self.frames.last()?.scopes.iter().rev().find_map(|s| s.get(name)).copied()
     }
 
-    /// Where a local's value is: its slot, or for a boxed one, the heap cell its slot points to.
-    fn place(&self, local: Local<'c>) -> R<PointerValue<'c>> {
-        if local.boxed { self.load_ptr(local.ptr) } else { Ok(local.ptr) }
+    fn read_local(&self, local: Local<'c>) -> R<TV<'c>> {
+        let v = if local.boxed {
+            // The heap cell holds an `any`, but only values of the variable's type are ever stored in it.
+            self.unboxed(self.load_any(self.load_ptr(local.ptr)?)?, local.ty)?
+        } else {
+            self.b.build_load(self.lty(local.ty), local.ptr, "v")?
+        };
+        Ok(TV { ty: local.ty, v })
     }
 
-    fn declare(&mut self, name: &str, v: V<'c>, mutable: bool) -> R<()> {
+    /// Store a value that already has the local's type.
+    fn write_local(&self, local: Local<'c>, v: BasicValueEnum<'c>) -> R<()> {
+        if local.boxed {
+            self.b.build_store(self.load_ptr(local.ptr)?, self.boxed(TV { ty: local.ty, v })?)?;
+        } else {
+            self.b.build_store(local.ptr, v)?;
+        }
+        Ok(())
+    }
+
+    fn declare(&mut self, name: &str, tv: TV<'c>, mutable: bool) -> R<()> {
         let boxed = mutable && self.frame().captured.contains(name);
         let ptr = if boxed {
             let slot = self.alloca(self.ptr_t, name)?;
-            let heap = self.rt(rt::rhom_box as *const () as usize, &[self.tag(v)?, self.bits(v)?])?;
+            let heap = self.rt(rt::rhom_box as *const () as usize, &self.words(self.boxed(tv)?)?)?;
             self.b.build_store(slot, self.to_ptr(self.bits(heap)?)?)?;
             slot
         } else {
-            let slot = self.alloca(self.value_ty, name)?;
-            self.b.build_store(slot, v)?;
+            let slot = self.alloca(self.lty(tv.ty), name)?;
+            self.b.build_store(slot, tv.v)?;
             slot
         };
-        self.frame().scopes.last_mut().unwrap().insert(name.to_string(), Local { ptr, boxed, mutable });
-        Ok(())
+        let local = Local { ptr, boxed, mutable, ty: tv.ty };
+        self.frame().scopes.last_mut().unwrap().insert(name.to_string(), local);
+        self.register(name, local)
     }
 
-    fn global_addr(&mut self, name: &str) -> IntValue<'c> {
-        let addr = global_cell(self.globals, name) as *const Global as u64;
-        self.int(addr)
-    }
-
-    fn read_global(&mut self, name: &str, line: u32) -> R<V<'c>> {
-        let addr = self.global_addr(name);
+    /// The current value of a global, read through its cell.
+    fn read_cell(&self, global: &'static Global, pos: Pos) -> R<Any<'c>> {
+        let addr = self.addr(global);
         // `cell` is the first field of `Global`, so the global's address is the cell's.
         let current = self.load_ptr(self.to_ptr(addr)?)?;
         if let Some(load) = current.as_instruction_value() {
+            // Another thread may redefine the global at any time.
             let _ = load.set_atomic_ordering(AtomicOrdering::Acquire);
+            let _ = load.set_volatile(true);
         }
-        let unbound = self.b.build_is_null(current, "unbound")?;
-        let (bad, ok) = (self.block("unbound"), self.block("ok"));
-        self.b.build_conditional_branch(unbound, bad, ok)?;
-        self.at(bad);
-        self.ret(self.rt(rt::rhom_unbound as *const () as usize, &[addr, self.int(line as u64)])?)?;
-        self.at(ok);
-        self.load(current)
+        let bound = self.b.build_is_not_null(current, "bound")?;
+        let v = self.raise_or(bound, rt::rhom_unbound as *const () as usize, &[addr, self.loc(pos)], Ty::Any, |cg| Ok(cg.load_any(current)?.into()))?;
+        Ok(v.into_struct_value())
     }
 
-    fn write_global(&mut self, name: &str, v: V<'c>) -> R<()> {
-        let addr = self.global_addr(name);
-        self.rt(rt::rhom_global_set as *const () as usize, &[addr, self.tag(v)?, self.bits(v)?])?;
+    fn read_global(&mut self, home: &str, name: &str, pos: Pos) -> R<Any<'c>> {
+        let global = self.globals.info(home, name).global;
+        self.read_cell(global, pos)
+    }
+
+    fn write_global(&self, global: &'static Global, v: Any<'c>) -> R<()> {
+        let [tag, bits] = self.words(v)?;
+        self.rt(rt::rhom_global_set as *const () as usize, &[self.addr(global), tag, bits])?;
         Ok(())
     }
 
-    /// Evaluate expressions into a stack array, as arguments or tuple items.
-    fn values(&mut self, items: &[Expr]) -> R<PointerValue<'c>> {
+    /// Store values into a stack array, as arguments, tuple items or fields.
+    fn values(&self, items: &[TV<'c>]) -> R<PointerValue<'c>> {
         let array = self.array(items.len(), "values")?;
         for (i, item) in items.iter().enumerate() {
-            let v = self.expr(item)?;
-            self.b.build_store(self.item(array, i)?, v)?;
+            self.b.build_store(self.item(array, i)?, self.boxed(*item)?)?;
         }
         Ok(array)
     }
 
+    fn exprs(&mut self, items: &[Expr]) -> R<Vec<TV<'c>>> {
+        items.iter().map(|e| self.expr(e)).collect()
+    }
+
     // Functions
 
-    /// Compile a function. `captures` are the enclosing function's locals that the body uses.
-    fn function(&mut self, symbol: &str, params: &[Param], body: &Expr, captures: &[(String, Local<'c>)], top: bool) -> R<FunctionValue<'c>> {
-        let resume_at = self.b.get_insert_block();
-        let function = self.module.add_function(symbol, self.code_ty, None);
+    /// Start compiling a function: its entry block for allocas, and a start block for its code.
+    fn enter(&mut self, function: FunctionValue<'c>, ret: Option<Ty>, shown: &str, captured: HashSet<String>, top: bool) {
         let entry = self.ctx.append_basic_block(function, "entry");
         let start = self.ctx.append_basic_block(function, "start");
         let allocas = self.ctx.create_builder();
@@ -352,117 +890,642 @@ impl<'c, 'g> Codegen<'c, 'g> {
         self.frames.push(Frame {
             function,
             allocas,
+            start,
             scopes: vec![HashMap::new()],
             loops: Vec::new(),
-            captured: captured_names(body),
+            captured,
             top,
+            ret,
+            shown: shown.to_string(),
+            record: None,
         });
         self.at(start);
+    }
 
-        let closure = function.get_nth_param(0).unwrap().into_pointer_value();
-        let argc = function.get_nth_param(1).unwrap().into_int_value();
-        let argv = function.get_nth_param(2).unwrap().into_pointer_value();
+    fn leave(&mut self) -> R<()> {
+        let frame = self.frames.pop().unwrap();
+        if let Some(r) = frame.record {
+            // How many locals there are is only known now. The entry block runs first, so
+            // the array for their addresses is made there, and starts out empty.
+            let n = r.info.locals.lock().unwrap_or_else(|e| e.into_inner()).len() as u64;
+            let slots = if n == 0 {
+                self.ptr_t.const_null()
+            } else {
+                let slots = frame.allocas.build_array_alloca(self.ptr_t, self.int(n), "slots")?;
+                for i in 0..n {
+                    let slot = unsafe { frame.allocas.build_in_bounds_gep(self.ptr_t, slots, &[self.int(i)], "slot")? };
+                    frame.allocas.build_store(slot, self.ptr_t.const_null())?;
+                }
+                slots
+            };
+            let field = unsafe { frame.allocas.build_in_bounds_gep(self.i64t, r.record, &[self.int(3)], "slots_field")? };
+            frame.allocas.build_store(field, slots)?;
+        }
+        frame.allocas.build_unconditional_branch(frame.start)?;
+        Ok(())
+    }
 
-        let wrong = self.b.build_int_compare(IntPredicate::NE, argc, self.int(params.len() as u64), "wrong_argc")?;
-        let (bad, ok) = (self.block("arity"), self.block("ok"));
-        self.b.build_conditional_branch(wrong, bad, ok)?;
-        self.at(bad);
-        self.ret(self.rt(rt::rhom_arity as *const () as usize, &[self.to_int(closure)?, argc])?)?;
-        self.at(ok);
+    /// Compile a function: its typed entry, which holds the code, and its generic entry.
+    /// `captures` are the enclosing function's locals that the body uses. Returns (generic, typed).
+    #[allow(clippy::too_many_arguments)]
+    fn function(
+        &mut self,
+        symbol: &str,
+        shown: &str,
+        params: &[Param],
+        ptys: &[Ty],
+        rty: Ty,
+        body: &Expr,
+        captures: &[(String, Local<'c>)],
+        top: bool,
+    ) -> R<(FunctionValue<'c>, FunctionValue<'c>)> {
+        let resume_at = self.b.get_insert_block();
+
+        // The typed entry.
+        let typed = self.module.add_function(&format!("{symbol}_typed"), self.typed_entry(ptys, rty), None);
+        self.enter(typed, Some(rty), shown, captured_names(body), top);
+        self.link(if top { "top level" } else { shown.trim_matches('`') })?;
         self.safepoint()?;
-
+        if top {
+            // At the break prompt, the locals of the stopped frame are in scope, where they live.
+            for local in std::mem::take(&mut self.frame_locals) {
+                let ptr = self.to_ptr(self.int(local.slot))?;
+                // Any of them can be assigned from there, a `let` too: it is a tool for trying a fix.
+                self.frame().scopes[0].insert(local.name, Local { ptr, boxed: local.boxed, mutable: true, ty: local.ty });
+            }
+        }
         if !captures.is_empty() {
-            // `Closure::captures` is the third word of the closure.
-            let field = unsafe { self.b.build_in_bounds_gep(self.i64t, closure, &[self.int(2)], "captures")? };
-            let base = self.load_ptr(field)?;
+            let closure = typed.get_nth_param(0).unwrap().into_pointer_value();
+            let base = self.load_ptr(self.word(closure, 2)?)?;
             for (i, (name, outer)) in captures.iter().enumerate() {
-                let v = self.load(self.item(base, i)?)?;
+                let v = self.load_any(self.item(base, i)?)?;
                 let local = if outer.boxed {
                     // The capture is the pointer to the shared heap cell.
                     let slot = self.alloca(self.ptr_t, name)?;
                     self.b.build_store(slot, self.to_ptr(self.bits(v)?)?)?;
-                    Local { ptr: slot, boxed: true, mutable: true }
+                    Local { ptr: slot, boxed: true, mutable: true, ty: outer.ty }
                 } else {
-                    let slot = self.alloca(self.value_ty, name)?;
-                    self.b.build_store(slot, v)?;
-                    Local { ptr: slot, boxed: false, mutable: false }
+                    let slot = self.alloca(self.lty(outer.ty), name)?;
+                    self.b.build_store(slot, self.unboxed(v, outer.ty)?)?;
+                    Local { ptr: slot, boxed: false, mutable: false, ty: outer.ty }
                 };
                 self.frame().scopes[0].insert(name.clone(), local);
+                self.register(name, local)?;
             }
         }
         for (i, p) in params.iter().enumerate() {
-            let v = self.load(self.item(argv, i)?)?;
-            self.declare(&p.name, v, p.mutable)?;
+            let v = typed.get_nth_param(i as u32 + 1).unwrap();
+            self.declare(&p.name, TV { ty: ptys[i], v }, p.mutable)?;
         }
-
         let result = match &body.kind {
-            ExprKind::Let { mutable, pattern, value, .. } if top => {
-                let v = self.expr(value)?;
-                self.bind(pattern, v, *mutable, true, body.line)?;
+            ExprKind::Let { mutable, pattern, ty, value } if top => {
+                let tv = self.expr(value)?;
+                let declared = ty.as_ref().map(|t| self.annotation(t, body.pos)).transpose()?;
+                self.bind(pattern, tv, *mutable, true, declared, body.pos)?;
                 self.none()
             }
+            ExprKind::Fn(def) if top && def.name.is_some() => self.define(def, body.pos)?,
+            ExprKind::Struct(decl) if top => self.define_struct(decl)?,
             _ => self.expr(body)?,
         };
-        self.ret(result)?;
+        let result = self.coerce(result, rty, &format!("the result of {shown}"), body.pos)?;
+        self.ret_ok(result, rty)?;
+        self.leave()?;
 
-        let frame = self.frames.pop().unwrap();
-        frame.allocas.build_unconditional_branch(start)?;
+        // The generic entry.
+        let generic = self.module.add_function(symbol, self.code_ty, None);
+        self.enter(generic, None, shown, HashSet::new(), false);
+        let closure = generic.get_nth_param(0).unwrap().into_pointer_value();
+        let argc = generic.get_nth_param(1).unwrap().into_int_value();
+        let argv = generic.get_nth_param(2).unwrap().into_pointer_value();
+        let right_count = self.b.build_int_compare(IntPredicate::EQ, argc, self.int(params.len() as u64), "right_count")?;
+        let wrong_count = self.split(right_count, "ok", "arity")?;
+        let ok = self.here();
+        self.at(wrong_count);
+        // Either the error marker, or a value given at the break prompt to stand for the call.
+        let instead = self.rt(rt::rhom_arity as *const () as usize, &[self.to_int(closure)?, argc])?;
+        self.b.build_return(Some(&instead))?;
+        self.at(ok);
+        let mut args: Vec<BasicMetadataValueEnum> = vec![closure.into()];
+        for (i, p) in params.iter().enumerate() {
+            let v = any(self.load_any(self.item(argv, i)?)?);
+            // The position is not known here; the runtime takes the place of the call from the caller's frame.
+            args.push(self.coerce(v, ptys[i], &format!("parameter `{}` of {shown}", p.name), Pos::default())?.into());
+        }
+        let outcome = self.b.build_call(typed, &args, "outcome")?.try_as_basic_value().unwrap_basic().into_struct_value();
+        let failed = self.b.build_extract_value(outcome, 0, "failed")?.into_int_value();
+        self.unwind_if_not(self.b.build_not(failed, "fine")?)?;
+        let result = TV { ty: rty, v: self.b.build_extract_value(outcome, 1, "result")? };
+        self.b.build_return(Some(&self.boxed(result)?))?;
+        self.leave()?;
+
         if let Some(block) = resume_at {
             self.at(block);
         }
-        Ok(function)
+        Ok((generic, typed))
     }
 
-    /// A `fn` expression: compile its code, then emit the creation of the closure.
-    fn closure(&mut self, def: &FnDef) -> R<V<'c>> {
+    /// The types in a function's heading, and the id of its typed entry's
+    /// machine type (0 if nothing is typed).
+    fn signature_of(&self, def: &FnDef, pos: Pos) -> R<(Vec<Ty>, Ty, u64)> {
+        let ptys = def.params.iter().map(|p| self.annotated(&p.ty, p.pos)).collect::<R<Vec<Ty>>>()?;
+        let rty = self.annotated(&def.ret, pos)?;
+        if rty == Ty::Any && ptys.iter().all(|t| *t == Ty::Any) {
+            return Ok((ptys, rty, 0));
+        }
+        // Two structs of one name are different types, so a struct is named by its address.
+        let name = |t: &Ty| match t {
+            Ty::Struct(def) => format!("{}@{:p}", def.name, *def),
+            t => t.name(),
+        };
+        let text = format!("{}->{}", ptys.iter().map(name).collect::<Vec<_>>().join(","), name(&rty));
+        Ok((ptys, rty, rt::signature_id(&text)))
+    }
+
+    /// Compile a function's code, then emit the creation of its function value.
+    fn closure(&mut self, def: &FnDef, ptys: &[Ty], rty: Ty, id: u64) -> R<Any<'c>> {
+        let shown = def.name.as_ref().map_or("this function".to_string(), |n| format!("`{n}`"));
         let captures: Vec<(String, Local<'c>)> =
             free_names(def).into_iter().filter_map(|n| self.lookup(&n).map(|local| (n, local))).collect();
         let symbol = format!("rhom_fn_{}_{}", self.form_id, self.next_fn);
         self.next_fn += 1;
-        let function = self.function(&symbol, &def.params, &def.body, &captures, false)?;
+        let (generic, typed) = self.function(&symbol, &shown, &def.params, ptys, rty, &def.body, &captures, false)?;
 
         let array = self.array(captures.len(), "captures")?;
         for (i, (_, local)) in captures.iter().enumerate() {
             let v = if local.boxed {
                 self.make(self.int(value::BOX), self.to_int(self.load_ptr(local.ptr)?)?)?
             } else {
-                self.load(local.ptr)?
+                self.boxed(self.read_local(*local)?)?
             };
             self.b.build_store(self.item(array, i)?, v)?;
         }
         let name = def.name.as_ref().map_or(0, |n| leak(n.clone()) as u64);
-        let code = self.to_int(function.as_global_value().as_pointer_value())?;
-        let args = [code, self.int(def.params.len() as u64), self.int(name), self.int(captures.len() as u64), self.to_int(array)?];
-        let v = self.rt(rt::rhom_closure as *const () as usize, &args)?;
-        if let Some(name) = &def.name {
-            self.write_global(name, v)?;
+        let args = [
+            self.to_int(generic.as_global_value().as_pointer_value())?,
+            self.int(def.params.len() as u64),
+            self.int(name),
+            self.int(captures.len() as u64),
+            self.to_int(array)?,
+            self.to_int(typed.as_global_value().as_pointer_value())?,
+            self.int(id),
+        ];
+        self.rt(rt::rhom_closure as *const () as usize, &args)
+    }
+
+    /// The function that a top-level `fn name` adds a definition to.
+    fn generic_for(&mut self, name: &str, ptys: &[Ty], pos: Pos) -> R<&'static Generic> {
+        let operator = is_operator(name);
+        let any_struct = ptys.iter().any(|t| matches!(t, Ty::Struct(_)));
+        let own_struct = ptys.iter().any(|t| matches!(t, Ty::Struct(def) if def.module == self.home));
+        if operator {
+            let n = ptys.len();
+            let (fits, needs) = match name {
+                "-" => (n == 1 || n == 2, "one parameter (for `-a`) or two (for `a - b`)"),
+                "!" => (n == 1, "one parameter"),
+                "[]" => (n >= 2, "the value that is indexed and at least one index"),
+                "[]=" => (n >= 3, "the value that is indexed, at least one index, and the new value"),
+                _ => (n == 2, "two parameters, the left side and the right side"),
+            };
+            if !fits {
+                return Err(Diagnostic::new(format!("a definition of `{name}` takes {needs}"), pos));
+            }
+            if !any_struct {
+                return Err(Diagnostic::new(format!("a definition of `{name}` needs a parameter whose type is a struct"), pos)
+                    .hint(format!("what `{name}` does for the built-in types cannot be changed; define it for a type of your own, as in `fn {name}(a: Color, b: Color)`")));
+            }
         }
-        Ok(v)
+        let mut home = if operator { PRELUDE.to_string() } else { self.globals.home_of(&self.home, name) };
+        let existing = self.globals.get(&home, name);
+        if existing.is_some_and(|g| g.declared && g.strukt.is_some()) && home == self.home {
+            return Err(Diagnostic::new(format!("`{name}` is a struct, so a function cannot have its name"), pos).hint("give the function another name"));
+        }
+        // A function of the prelude or of another module: this definition joins
+        // it, which is how a new type takes part in existing functions.
+        if let Some(theirs) = existing.and_then(|g| g.generic).filter(|_| home != self.home) {
+            if operator || own_struct {
+                return Ok(theirs);
+            }
+            let whose = if home == PRELUDE { "a built-in function".to_string() } else { format!("a function of the module `{home}`") };
+            return Err(Diagnostic::new(format!("`{name}` is {whose}, and this definition would change what it does"), pos).hint(format!(
+                "give your function another name. To make `{name}` work for a struct of this module, give a parameter that struct's type"
+            )));
+        }
+        home = self.home.clone();
+        let public = self.public;
+        let info = self.globals.info(&home, name);
+        info.declared = true;
+        info.mutable = false;
+        info.public |= public;
+        info.strukt = None;
+        let global = info.global;
+        Ok(*info.generic.get_or_insert_with(|| {
+            Box::leak(Box::new(Generic { name: name.to_string(), global, operator: false, state: Mutex::new(GenericState { cases: Vec::new(), stamp: 0 }) }))
+        }))
+    }
+
+    /// The case that a definition will add to its function, or put in place of the one with the same parameter types.
+    fn prepare(&self, generic: &'static Generic, ptys: &[Ty], rty: Ty, id: u64, def: &FnDef) -> &'static Case {
+        let state = generic.state();
+        let existing = state.cases.iter().copied().find(|c| !c.variadic && c.params == ptys);
+        // The same signature again: callers compiled against the old case can go on using its cell.
+        let same = existing.filter(|c| c.signature == id && c.ret == rty);
+        let after = state.cases.len() + existing.is_none() as usize;
+        let predicted = if after == 1 && !generic.operator {
+            (1, id)
+        } else {
+            (after, if same.is_some() && state.stamp != 0 { state.stamp } else { rt::fresh_stamp() })
+        };
+        Box::leak(Box::new(Case {
+            owner: generic,
+            params: ptys.to_vec(),
+            variadic: false,
+            ret: rty,
+            heading: def.to_string(),
+            doc: docstring(def),
+            cell: same.map_or_else(|| Global::new(&generic.name), |c| c.cell),
+            signature: id,
+            predicted,
+        }))
+    }
+
+    /// A top-level `fn name`.
+    fn define(&mut self, def: &FnDef, pos: Pos) -> R<TV<'c>> {
+        let name = def.name.clone().unwrap();
+        let (ptys, rty, id) = self.signature_of(def, pos)?;
+        let generic = self.generic_for(&name, &ptys, pos)?;
+        let case = self.prepare(generic, &ptys, rty, id, def);
+        // Known while the body is compiled, so that the function can call itself by its typed entry.
+        self.pending = Some(case);
+        let made = self.closure(def, &ptys, rty, id);
+        self.pending = None;
+        let f = made?;
+        let [tag, bits] = self.words(f)?;
+        self.rt(rt::rhom_define as *const () as usize, &[self.addr(case), tag, bits])?;
+        Ok(any(f))
+    }
+
+    /// A top-level `struct`.
+    fn define_struct(&mut self, decl: &StructDecl) -> R<TV<'c>> {
+        let mut fields: Vec<(String, Ty)> = Vec::new();
+        for field in &decl.fields {
+            if fields.iter().any(|(name, _)| *name == field.name) {
+                return Err(Diagnostic::new(format!("the field `{}` is declared twice", field.name), field.pos).hint("give each field its own name"));
+            }
+            fields.push((field.name.clone(), self.annotated(&field.ty, field.pos)?));
+        }
+        let old = self.globals.get(&self.home, &decl.name).filter(|g| g.declared).and_then(|g| g.strukt);
+        let def = match old {
+            // The same fields as before: values made earlier still belong to the struct.
+            Some(old) if old.fields == fields => old,
+            _ => {
+                if let Some(old) = old {
+                    old.current.store(false, Ordering::Release);
+                }
+                Box::leak(Box::new(StructDef { name: decl.name.clone(), module: self.home.clone(), fields, current: AtomicBool::new(true) }))
+            }
+        };
+        let (home, public) = (self.home.clone(), self.public);
+        let info = self.globals.info(&home, &decl.name);
+        info.declared = true;
+        info.mutable = false;
+        info.public = public;
+        info.generic = None;
+        info.strukt = Some(def);
+        let global = info.global;
+        self.rt(rt::rhom_define_struct as *const () as usize, &[self.addr(def), self.addr(global)])?;
+        Ok(self.none())
+    }
+
+    // Calls
+
+    /// Call a function value through its generic entry.
+    fn generic_call(&self, f: Any<'c>, args: &[TV<'c>], pos: Pos) -> R<Any<'c>> {
+        self.mark(pos)?;
+        let [tag, bits] = self.words(f)?;
+        let is_fn = self.b.build_int_compare(IntPredicate::EQ, tag, self.int(value::FN), "is_fn")?;
+        let result =
+            self.raise_or(is_fn, rt::rhom_not_callable as *const () as usize, &[tag, bits, self.loc(pos)], Ty::Any, |cg| Ok(cg.invoke(bits, args)?.into()))?;
+        Ok(result.into_struct_value())
+    }
+
+    /// Call the generic entry of a closure, given its address.
+    fn invoke(&self, closure: IntValue<'c>, args: &[TV<'c>]) -> R<Any<'c>> {
+        let argv = self.values(args)?;
+        let closure = self.to_ptr(closure)?;
+        // `Closure::code` is the first word of the closure.
+        let code = self.load_ptr(closure)?;
+        let call_args = [closure.into(), self.int(args.len() as u64).into(), argv.into()];
+        let result = self.b.build_indirect_call(self.code_ty, code, &call_args, "result")?;
+        self.check(result.try_as_basic_value().unwrap_basic().into_struct_value())
+    }
+
+    /// The cases of a function as they will be once the definition being compiled has run,
+    /// the stamp the function will then carry, and whether it will have just one case.
+    fn cases_of(&self, generic: &'static Generic) -> (Vec<&'static Case>, u64, bool) {
+        let state = generic.state();
+        let (mut cases, mut stamp) = (state.cases.clone(), state.stamp);
+        if let Some(pending) = self.pending.filter(|p| std::ptr::eq(p.owner, generic)) {
+            match cases.iter().position(|c| !c.variadic && c.params == pending.params) {
+                Some(i) => cases[i] = pending,
+                None => cases.push(pending),
+            }
+            stamp = pending.predicted.1;
+        }
+        let single = cases.len() == 1 && !generic.operator;
+        (cases, stamp, single)
+    }
+
+    /// Call the global `name` of the module `home`.
+    fn call_global(&mut self, home: &str, name: &str, args: &[TV<'c>], arg_pos: &[Pos], pos: Pos) -> R<TV<'c>> {
+        let (strukt, generic) = self.globals.get(home, name).map_or((None, None), |g| (g.strukt, g.generic));
+        if let Some(def) = strukt {
+            return self.construct(def, args, arg_pos, pos);
+        }
+        if let Some(generic) = generic {
+            let (cases, stamp, single) = self.cases_of(generic);
+            let right_count: Vec<&'static Case> = cases.iter().copied().filter(|c| c.variadic || c.params.len() == args.len()).collect();
+            // With one candidate, the call is compiled for it, and a wrong argument is reported in its terms.
+            let chosen = match right_count[..] {
+                [only] => Some(only),
+                _ => match choose(&cases, args.len(), |param, i| param.fit_ty(args[i].ty)) {
+                    Choice::One(case) => Some(case),
+                    _ => None,
+                },
+            };
+            if let Some(case) = chosen.filter(|c| c.signature != 0 && stamp != 0 && !c.variadic) {
+                return self.typed_call(home, name, case, stamp, single, args, arg_pos, pos);
+            }
+        }
+        let f = self.read_global(home, name, pos)?;
+        Ok(any(self.generic_call(f, args, pos)?))
+    }
+
+    /// Call one case of a global function by its typed entry, if the function
+    /// still has the definitions it had when this code was compiled.
+    #[allow(clippy::too_many_arguments)]
+    fn typed_call(&mut self, home: &str, name: &str, case: &'static Case, stamp: u64, single: bool, args: &[TV<'c>], arg_pos: &[Pos], pos: Pos) -> R<TV<'c>> {
+        let f = self.read_global(home, name, pos)?;
+        self.mark(pos)?;
+        let [tag, bits] = self.words(f)?;
+        let is_fn = self.b.build_int_compare(IntPredicate::EQ, tag, self.int(value::FN), "is_fn")?;
+        let ret = case.ret;
+        let result = self.raise_or(is_fn, rt::rhom_not_callable as *const () as usize, &[tag, bits, self.loc(pos)], ret, |cg| {
+            let named = cg.to_ptr(bits)?;
+            let current = cg.b.build_load(cg.i64t, cg.word(named, 5)?, "stamp")?.into_int_value();
+            let same = cg.b.build_int_compare(IntPredicate::EQ, current, cg.int(stamp), "same_stamp")?;
+            let (fast, slow, end) = (cg.block("typed"), cg.block("generic"), cg.block("end"));
+            cg.b.build_conditional_branch(same, fast, slow)?;
+
+            cg.at(fast);
+            // With one case the name's cell holds the function itself. With several it
+            // holds the dispatcher, and the case's own cell holds the function.
+            let closure = if single {
+                named
+            } else {
+                let cell = cg.load_ptr(cg.to_ptr(cg.addr(case.cell))?)?;
+                if let Some(load) = cell.as_instruction_value() {
+                    let _ = load.set_atomic_ordering(AtomicOrdering::Acquire);
+                }
+                cg.to_ptr(cg.bits(cg.load_any(cell)?)?)?
+            };
+            let mut typed_args: Vec<BasicMetadataValueEnum> = vec![closure.into()];
+            for (i, arg) in args.iter().enumerate() {
+                typed_args.push(cg.coerce(*arg, case.params[i], &format!("argument {} of `{name}`", i + 1), arg_pos[i])?.into());
+            }
+            let entry = cg.load_ptr(cg.word(closure, 4)?)?;
+            let outcome = cg.b.build_indirect_call(cg.typed_entry(&case.params, ret), entry, &typed_args, "outcome")?;
+            let outcome = outcome.try_as_basic_value().unwrap_basic().into_struct_value();
+            let failed = cg.b.build_extract_value(outcome, 0, "failed")?.into_int_value();
+            cg.unwind_if_not(cg.b.build_not(failed, "fine")?)?;
+            let fast_result = cg.b.build_extract_value(outcome, 1, "result")?;
+            let fast_end = cg.here();
+            cg.b.build_unconditional_branch(end)?;
+
+            cg.at(slow);
+            let result = cg.invoke(bits, args)?;
+            let slow_result = cg.coerce(any(result), ret, &format!("the result of `{name}`"), pos)?;
+            let slow_end = cg.here();
+            cg.b.build_unconditional_branch(end)?;
+
+            cg.at(end);
+            let phi = cg.b.build_phi(cg.lty(ret), "result")?;
+            phi.add_incoming(&[(&fast_result, fast_end), (&slow_result, slow_end)]);
+            Ok(phi.as_basic_value())
+        })?;
+        Ok(TV { ty: ret, v: result })
+    }
+
+    /// What the program has defined for an operator and operands of these types, if the types decide it.
+    fn user_operator(&mut self, op: &str, args: &[TV<'c>], pos: Pos) -> R<Option<TV<'c>>> {
+        let Some(generic) = self.globals.get(PRELUDE, op).and_then(|g| g.generic) else { return Ok(None) };
+        let (cases, stamp, _) = self.cases_of(generic);
+        match choose(&cases, args.len(), |param, i| param.fit_ty(args[i].ty)) {
+            Choice::One(case) if case.signature != 0 && stamp != 0 => {
+                Ok(Some(self.typed_call(PRELUDE, op, case, stamp, false, args, &vec![pos; args.len()], pos)?))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    // Structs
+
+    /// `Point(1, 2)` where `Point` is known to be a struct.
+    fn construct(&mut self, def: &'static StructDef, args: &[TV<'c>], arg_pos: &[Pos], pos: Pos) -> R<TV<'c>> {
+        if args.len() != def.fields.len() {
+            let mut d = Diagnostic::new(rt::wrong_field_count(def, args.len()), pos);
+            d.note = Some(format!("`{}` is defined as `{}`", def.name, def.heading()));
+            return Err(d);
+        }
+        let mut fields = Vec::with_capacity(args.len());
+        for (i, (name, ty)) in def.fields.iter().enumerate() {
+            let v = self.coerce(args[i], *ty, &format!("field `{name}` of `{}`", def.name), arg_pos[i])?;
+            fields.push(TV { ty: *ty, v });
+        }
+        let array = self.values(&fields)?;
+        let made = self.rt(rt::rhom_struct as *const () as usize, &[self.addr(def), self.to_int(array)?])?;
+        Ok(TV { ty: Ty::Struct(def), v: self.bits(made)?.into() })
+    }
+
+    /// `object.name`
+    fn field(&mut self, object: TV<'c>, name: &str, pos: Pos) -> R<TV<'c>> {
+        match object.ty {
+            Ty::Struct(def) => {
+                let Some(index) = def.field(name) else {
+                    let (msg, hint) = rt::no_field(def, name);
+                    return Err(Diagnostic::new(msg, pos).hint(hint));
+                };
+                let ty = def.fields[index].1;
+                let fields = self.load_ptr(self.word(self.to_ptr(object.v.into_int_value())?, 1)?)?;
+                let v = self.load_any(self.item(fields, index)?)?;
+                Ok(TV { ty, v: self.unboxed(v, ty)? })
+            }
+            Ty::Any => {
+                let [tag, bits] = self.words(object.v.into_struct_value())?;
+                let v = self.rt(rt::rhom_field as *const () as usize, &[tag, bits, self.text(name), self.loc(pos)])?;
+                Ok(any(self.check(v)?))
+            }
+            other => {
+                let (msg, hint) = rt::no_fields(other.kind(), name);
+                Err(Diagnostic::new(msg, pos).hint(hint))
+            }
+        }
+    }
+
+    /// A copy of a struct with one field given a new value.
+    fn with_field(&mut self, object: TV<'c>, name: &str, v: TV<'c>, value_pos: Pos, pos: Pos) -> R<TV<'c>> {
+        match object.ty {
+            Ty::Struct(def) => {
+                let Some(index) = def.field(name) else {
+                    let (msg, hint) = rt::no_field(def, name);
+                    return Err(Diagnostic::new(msg, pos).hint(hint));
+                };
+                let ty = def.fields[index].1;
+                let v = self.coerce(v, ty, &format!("field `{name}` of `{}`", def.name), value_pos)?;
+                let [tag, bits] = self.words(self.boxed(TV { ty, v })?)?;
+                let made = self.rt(rt::rhom_with as *const () as usize, &[object.v.into_int_value(), self.int(index as u64), tag, bits])?;
+                Ok(TV { ty: object.ty, v: self.bits(made)?.into() })
+            }
+            Ty::Any => {
+                let [o_tag, o_bits] = self.words(object.v.into_struct_value())?;
+                let [tag, bits] = self.words(self.boxed(v)?)?;
+                let made = self.rt(rt::rhom_with_named as *const () as usize, &[o_tag, o_bits, self.text(name), tag, bits, self.loc(pos)])?;
+                Ok(any(self.check(made)?))
+            }
+            other => {
+                let (msg, hint) = rt::no_fields(other.kind(), name);
+                Err(Diagnostic::new(msg, pos).hint(hint))
+            }
+        }
+    }
+
+    // Assignment
+
+    /// Check, before anything runs, that the variable an assignment changes can be changed.
+    fn assignable(&self, target: &Expr, pos: Pos) -> R<()> {
+        let mut root = target;
+        loop {
+            match &root.kind {
+                ExprKind::Field { object, .. } => root = object,
+                // What `a[i] = v` does is up to the definition of `[]=`.
+                ExprKind::Index { .. } => return Ok(()),
+                _ => break,
+            }
+        }
+        let ExprKind::Name(name) = &root.kind else {
+            return Err(Diagnostic::new("only a variable can be assigned to", root.pos).hint("the left of `=` must start with a name declared with `var`"));
+        };
+        let fixed = || {
+            Diagnostic::new(format!("`{name}` was declared with `let`, so its value cannot be changed"), pos)
+                .hint(format!("declare it with `var {name} = ...` if it needs to change"))
+        };
+        match self.lookup(name) {
+            Some(local) if local.mutable => Ok(()),
+            Some(_) => Err(fixed()),
+            None if self.qualifier(name).is_some() => {
+                let module = self.qualifier(name).unwrap();
+                Err(Diagnostic::new(format!("`{name}.` names something in the module `{module}`, and only that module can assign to its variables"), pos)
+                    .hint(format!("call a function of `{module}` that changes it")))
+            }
+            None => {
+                let home = self.globals.home_of(&self.home, name);
+                match self.globals.get(&home, name) {
+                    Some(info) if info.mutable && home == self.home => Ok(()),
+                    Some(info) if info.mutable => Err(Diagnostic::new(format!("`{name}` belongs to the module `{home}`, and only that module can assign to it"), pos)
+                        .hint(format!("call a function of `{home}` that changes it"))),
+                    Some(info) if info.global.get().is_some() => Err(fixed()),
+                    _ => {
+                        let visible = self.globals.visible(&self.home);
+                        let frame = self.frames.last().unwrap();
+                        let names = frame.scopes.iter().flat_map(|s| s.keys()).chain(&visible).map(String::as_str);
+                        let hint = match nearest(name, names) {
+                            Some(near) => format!("did you mean `{near}`?"),
+                            None => format!("declare it first: `var {name} = ...`"),
+                        };
+                        Err(Diagnostic::new(format!("`{name}` is not defined, so it cannot be assigned"), pos).hint(hint))
+                    }
+                }
+            }
+        }
+    }
+
+    /// Store a value in the place an assignment names. A struct is a value:
+    /// `p.x = v` gives the variable `p` a copy of the struct with `x` changed.
+    fn assign(&mut self, target: &Expr, v: TV<'c>, value_pos: Pos, pos: Pos) -> R<()> {
+        match &target.kind {
+            ExprKind::Name(name) => match self.lookup(name) {
+                Some(local) => {
+                    let v = self.coerce(v, local.ty, &format!("`{name}`"), value_pos)?;
+                    self.write_local(local, v)
+                }
+                None => {
+                    let home = self.home.clone();
+                    let global = self.globals.info(&home, name).global;
+                    self.write_global(global, self.boxed(v)?)
+                }
+            },
+            ExprKind::Field { object, name } => {
+                let whole = self.expr(object)?;
+                let changed = self.with_field(whole, name, v, value_pos, target.pos)?;
+                self.assign(object, changed, value_pos, pos)
+            }
+            ExprKind::Index { object, args } => {
+                let mut all = vec![self.expr(object)?];
+                all.extend(self.exprs(args)?);
+                all.push(v);
+                let mut places = vec![object.pos];
+                places.extend(args.iter().map(|a| a.pos));
+                places.push(value_pos);
+                self.call_global(PRELUDE, "[]=", &all, &places, target.pos)?;
+                Ok(())
+            }
+            _ => Err(Diagnostic::new("only a variable can be assigned to", target.pos)),
+        }
     }
 
     // Patterns
 
-    /// Test `v` against a pattern and bind its names. On a mismatch control goes to `fail`.
-    fn pattern(&mut self, pat: &Pattern, v: V<'c>, fail: BasicBlock<'c>, mutable: bool, global: bool) -> R<()> {
+    /// Test a value against a pattern and bind its names. On a mismatch control goes to `fail`.
+    /// `declared` is the type annotation of a `let` or `var`, which applies to a single name.
+    #[allow(clippy::too_many_arguments)]
+    fn pattern(&mut self, pat: &Pattern, tv: TV<'c>, fail: BasicBlock<'c>, mutable: bool, global: bool, declared: Option<Ty>, pos: Pos) -> R<()> {
         match pat {
             Pattern::Wildcard => {}
             Pattern::Bind(name) if global => {
-                global_cell(self.globals, name);
-                self.globals.get_mut(name).unwrap().mutable = mutable;
-                self.write_global(name, v)?;
+                let checked = match declared {
+                    Some(ty) => TV { ty, v: self.coerce(tv, ty, &format!("`{name}`"), pos)? },
+                    None => tv,
+                };
+                let (home, public) = (self.home.clone(), self.public);
+                let info = self.globals.info(&home, name);
+                info.declared = true;
+                info.mutable = mutable;
+                info.public = public;
+                info.generic = None;
+                info.strukt = None;
+                let global = info.global;
+                self.write_global(global, self.boxed(checked)?)?;
             }
-            Pattern::Bind(name) => self.declare(name, v, mutable)?,
+            Pattern::Bind(name) => {
+                // A `let` takes the type of its value. A `var` may be given other values later, so it is `any` unless declared.
+                let ty = declared.unwrap_or(if mutable { Ty::Any } else { tv.ty });
+                let v = self.coerce(tv, ty, &format!("`{name}`"), pos)?;
+                self.declare(name, TV { ty, v }, mutable)?;
+            }
             Pattern::Literal(lit) => {
                 let want = self.expr(lit)?;
-                let op = self.int(BINARY_OPS.iter().position(|o| *o == "==").unwrap() as u64);
-                let same = self.rt(rt::rhom_binary as *const () as usize, &[op, self.tag(v)?, self.bits(v)?, self.tag(want)?, self.bits(want)?])?;
+                let op = BINARY_OPS.iter().position(|o| *o == "==").unwrap() as u64;
+                let [a_tag, a_bits] = self.words(self.boxed(tv)?)?;
+                let [b_tag, b_bits] = self.words(self.boxed(want)?)?;
+                let same = self.check(self.rt(rt::rhom_binary as *const () as usize, &[self.int(op << 56), a_tag, a_bits, b_tag, b_bits])?)?;
                 let matched = self.b.build_int_compare(IntPredicate::NE, self.bits(same)?, self.int(0), "matched")?;
                 let ok = self.block("matched");
                 self.b.build_conditional_branch(matched, ok, fail)?;
                 self.at(ok);
             }
             Pattern::Tuple(parts) => {
-                let found = self.rt(rt::rhom_tuple_items as *const () as usize, &[self.tag(v)?, self.bits(v)?, self.int(parts.len() as u64)])?;
+                let [tag, bits] = self.words(self.boxed(tv)?)?;
+                let found = self.rt(rt::rhom_tuple_items as *const () as usize, &[tag, bits, self.int(parts.len() as u64)])?;
                 let items = self.bits(found)?;
                 let matched = self.b.build_int_compare(IntPredicate::NE, items, self.int(0), "is_tuple")?;
                 let ok = self.block("matched");
@@ -470,53 +1533,211 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 self.at(ok);
                 let base = self.to_ptr(items)?;
                 for (i, part) in parts.iter().enumerate() {
-                    let item = self.load(self.item(base, i)?)?;
-                    self.pattern(part, item, fail, mutable, global)?;
+                    let item = any(self.load_any(self.item(base, i)?)?);
+                    self.pattern(part, item, fail, mutable, global, None, pos)?;
                 }
             }
         }
         Ok(())
     }
 
-    /// A `let` or `var`: the pattern must match, or it is a run-time error.
-    fn bind(&mut self, pat: &Pattern, v: V<'c>, mutable: bool, global: bool, line: u32) -> R<()> {
+    /// A `let` or `var`: the pattern must fit, or it is a run-time error.
+    fn bind(&mut self, pat: &Pattern, tv: TV<'c>, mutable: bool, global: bool, declared: Option<Ty>, pos: Pos) -> R<()> {
+        if declared.is_some() && !matches!(pat, Pattern::Bind(_)) {
+            return Err(Diagnostic::new("a type can only be given to a single name", pos)
+                .hint("take the type off, or bind the tuple to one name first and take it apart on the next line"));
+        }
         let mismatch = self.block("mismatch");
-        self.pattern(pat, v, mismatch, mutable, global)?;
+        self.pattern(pat, tv, mismatch, mutable, global, declared, pos)?;
         let resume = self.here();
         self.at(mismatch);
-        self.fail("the value does not match the pattern", line)?;
+        let [tag, bits] = self.words(self.boxed(tv)?)?;
+        self.rt(rt::rhom_no_fit as *const () as usize, &[tag, bits, self.loc(pos)])?;
+        self.ret_error()?;
         self.at(resume);
         Ok(())
     }
 
-    /// Emit a run-time error with a fixed message.
-    fn fail(&self, msg: &str, line: u32) -> R<()> {
-        let msg = self.int(leak(msg.to_string()) as u64);
-        self.ret(self.rt(rt::rhom_fail as *const () as usize, &[msg, self.int(line as u64)])?)
+    // Operators
+
+    fn unary(&mut self, op: &'static str, tv: TV<'c>, pos: Pos) -> R<TV<'c>> {
+        if let Ty::Struct(_) = tv.ty {
+            if let Some(result) = self.user_operator(op, &[tv], pos)? {
+                return Ok(result);
+            }
+        }
+        Ok(match (op, tv.ty) {
+            ("-", Ty::Int) => TV { ty: Ty::Int, v: self.b.build_int_neg(tv.v.into_int_value(), "neg")?.into() },
+            ("-", Ty::Float) => TV { ty: Ty::Float, v: self.b.build_float_neg(tv.v.into_float_value(), "neg")?.into() },
+            ("!", Ty::Bool) => TV { ty: Ty::Bool, v: self.b.build_not(tv.v.into_int_value(), "not")?.into() },
+            // For a struct the definition, if there is one, is found when the code runs.
+            (_, Ty::Any | Ty::Struct(_)) => {
+                let code = UNARY_OPS.iter().position(|o| *o == op).unwrap() as u64;
+                let [tag, bits] = self.words(self.boxed(tv)?)?;
+                self.mark(pos)?;
+                let v = self.rt(rt::rhom_unary as *const () as usize, &[self.loc_with(pos, code), tag, bits])?;
+                if op == "!" {
+                    TV { ty: Ty::Bool, v: self.recover(v, Ty::Bool, "the result of `!`")? }
+                } else {
+                    any(self.check(v)?)
+                }
+            }
+            (_, known) => {
+                let (msg, hint) = rt::no_unary(op, known.kind());
+                let d = Diagnostic::new(msg, pos);
+                return Err(hint.map_or(d.clone(), |h| d.hint(h)));
+            }
+        })
+    }
+
+    fn binary(&mut self, op: &'static str, a: TV<'c>, b: TV<'c>, pos: Pos) -> R<TV<'c>> {
+        let arithmetic = matches!(op, "+" | "-" | "*" | "/" | "%");
+        let equality = matches!(op, "==" | "!=");
+        let number = |t: Ty| matches!(t, Ty::Int | Ty::Float);
+
+        // An operator on a struct is a function that the program defines.
+        let structs = matches!(a.ty, Ty::Struct(_)) || matches!(b.ty, Ty::Struct(_));
+        if structs {
+            if let Some(result) = self.user_operator(op, &[a, b], pos)? {
+                return Ok(result);
+            }
+        }
+
+        // Both ints: machine integer arithmetic. It wraps on overflow, as the runtime's does.
+        if a.ty == Ty::Int && b.ty == Ty::Int && op != "++" {
+            let (x, y) = (a.v.into_int_value(), b.v.into_int_value());
+            if arithmetic {
+                let v = match op {
+                    "+" => self.b.build_int_add(x, y, "add")?,
+                    "-" => self.b.build_int_sub(x, y, "sub")?,
+                    "*" => self.b.build_int_mul(x, y, "mul")?,
+                    _ => {
+                        let nonzero = self.b.build_int_compare(IntPredicate::NE, y, self.int(0), "nonzero")?;
+                        let v = self.raise_or(nonzero, rt::rhom_division_by_zero as *const () as usize, &[self.loc(pos)], Ty::Int, |cg| {
+                            // Dividing the smallest int by -1 overflows, which the machine instruction must not see.
+                            let by_minus_one = cg.b.build_int_compare(IntPredicate::EQ, y, cg.i64t.const_all_ones(), "by_minus_one")?;
+                            let safe = cg.b.build_select(by_minus_one, cg.int(1), y, "safe")?.into_int_value();
+                            Ok(if op == "/" {
+                                let q = cg.b.build_int_signed_div(x, safe, "div")?;
+                                cg.b.build_select(by_minus_one, cg.b.build_int_neg(x, "neg")?, q, "div")?
+                            } else {
+                                let r = cg.b.build_int_signed_rem(x, safe, "rem")?;
+                                cg.b.build_select(by_minus_one, cg.int(0), r, "rem")?
+                            })
+                        })?;
+                        v.into_int_value()
+                    }
+                };
+                return Ok(TV { ty: Ty::Int, v: v.into() });
+            }
+            let predicate = match op {
+                "==" => IntPredicate::EQ,
+                "!=" => IntPredicate::NE,
+                "<" => IntPredicate::SLT,
+                "<=" => IntPredicate::SLE,
+                ">" => IntPredicate::SGT,
+                _ => IntPredicate::SGE,
+            };
+            return Ok(TV { ty: Ty::Bool, v: self.b.build_int_compare(predicate, x, y, "cmp")?.into() });
+        }
+
+        // Two numbers, at least one a float: machine float arithmetic.
+        if number(a.ty) && number(b.ty) && op != "++" {
+            let x = self.coerce(a, Ty::Float, "", pos)?.into_float_value();
+            let y = self.coerce(b, Ty::Float, "", pos)?.into_float_value();
+            if arithmetic {
+                let v = match op {
+                    "+" => self.b.build_float_add(x, y, "add")?,
+                    "-" => self.b.build_float_sub(x, y, "sub")?,
+                    "*" => self.b.build_float_mul(x, y, "mul")?,
+                    "/" => self.b.build_float_div(x, y, "div")?,
+                    _ => self.b.build_float_rem(x, y, "rem")?,
+                };
+                return Ok(TV { ty: Ty::Float, v: v.into() });
+            }
+            let predicate = match op {
+                "==" => FloatPredicate::OEQ,
+                "!=" => FloatPredicate::UNE,
+                "<" => FloatPredicate::OLT,
+                "<=" => FloatPredicate::OLE,
+                ">" => FloatPredicate::OGT,
+                _ => FloatPredicate::OGE,
+            };
+            return Ok(TV { ty: Ty::Bool, v: self.b.build_float_compare(predicate, x, y, "cmp")?.into() });
+        }
+
+        if a.ty == Ty::Bool && b.ty == Ty::Bool && equality {
+            let predicate = if op == "==" { IntPredicate::EQ } else { IntPredicate::NE };
+            return Ok(TV { ty: Ty::Bool, v: self.b.build_int_compare(predicate, a.v.into_int_value(), b.v.into_int_value(), "cmp")?.into() });
+        }
+
+        // The rest is decided when the code runs, unless the types are known and no definition can fit.
+        let dynamic = a.ty == Ty::Any || b.ty == Ty::Any || structs;
+        let strings = a.ty == Ty::Str && b.ty == Ty::Str && !arithmetic;
+        if !(dynamic || equality || strings) {
+            let (msg, hint) = rt::no_binary(op, a.ty.kind(), b.ty.kind());
+            let d = Diagnostic::new(msg, pos);
+            return Err(hint.map_or(d.clone(), |h| d.hint(h)));
+        }
+        let code = BINARY_OPS.iter().position(|o| *o == op).unwrap() as u64;
+        let [a_tag, a_bits] = self.words(self.boxed(a)?)?;
+        let [b_tag, b_bits] = self.words(self.boxed(b)?)?;
+        // The operator may turn out to be a function of the program, so this is a call.
+        self.mark(pos)?;
+        let v = self.rt(rt::rhom_binary as *const () as usize, &[self.loc_with(pos, code), a_tag, a_bits, b_tag, b_bits])?;
+        // What the operator gives is known even when its operands are not.
+        Ok(match op {
+            "++" => TV { ty: Ty::Str, v: self.recover(v, Ty::Str, "the result of `++`")? },
+            _ if arithmetic => any(self.check(v)?),
+            _ => TV { ty: Ty::Bool, v: self.recover(v, Ty::Bool, &format!("the result of `{op}`"))? },
+        })
+    }
+
+    /// Join the branches of an `if` or a `match`. If they all have one type the result has it; otherwise it is an `any`.
+    fn merge(&mut self, arms: Vec<(TV<'c>, BasicBlock<'c>)>, end: BasicBlock<'c>) -> R<TV<'c>> {
+        let ty = if arms.iter().all(|(tv, _)| tv.ty == arms[0].0.ty) { arms[0].0.ty } else { Ty::Any };
+        let mut incoming = Vec::new();
+        for (tv, block) in arms {
+            self.at(block);
+            let v = if tv.ty == ty { tv.v } else { self.boxed(tv)?.into() };
+            self.b.build_unconditional_branch(end)?;
+            incoming.push((v, block));
+        }
+        self.at(end);
+        let phi = self.b.build_phi(self.lty(ty), "joined")?;
+        for (v, block) in &incoming {
+            phi.add_incoming(&[(v, *block)]);
+        }
+        Ok(TV { ty, v: phi.as_basic_value() })
     }
 
     // Expressions
 
-    fn expr(&mut self, e: &Expr) -> R<V<'c>> {
-        let line = e.line;
+    fn expr(&mut self, e: &Expr) -> R<TV<'c>> {
+        let pos = e.pos;
+        let not_yet = |what: &str| Err(Diagnostic::new(format!("{what} not part of Rhom yet"), pos));
+        let top_only = |what: &str, hint: &str| Err(Diagnostic::new(format!("{what} can only be at the top level of a file, not inside a function or a block"), pos).hint(hint));
         Ok(match &e.kind {
-            ExprKind::Int(n) => self.konst(value::INT, *n as u64),
-            ExprKind::Float(x) => self.konst(value::FLOAT, x.to_bits()),
-            ExprKind::Bool(b) => self.konst(value::BOOL, *b as u64),
+            ExprKind::Int(n) => TV { ty: Ty::Int, v: self.int(*n as u64).into() },
+            ExprKind::Float(x) => TV { ty: Ty::Float, v: self.f64t.const_float(*x).into() },
+            ExprKind::Bool(b) => TV { ty: Ty::Bool, v: self.bool_t.const_int(*b as u64, false).into() },
             ExprKind::None => self.none(),
-            ExprKind::Str(s) => self.konst(value::STR, leak(s.clone()) as u64),
+            ExprKind::Str(s) => TV { ty: Ty::Str, v: self.text(s).into() },
             ExprKind::Name(name) => match self.lookup(name) {
-                Some(local) => self.load(self.place(local)?)?,
-                None => self.read_global(name, line)?,
+                Some(local) => self.read_local(local)?,
+                None => {
+                    let home = self.globals.home_of(&self.home, name);
+                    any(self.read_global(&home, name, pos)?)
+                }
             },
             ExprKind::Tuple(items) => {
-                let array = self.values(items)?;
-                self.rt(rt::rhom_tuple as *const () as usize, &[self.int(items.len() as u64), self.to_int(array)?])?
+                let items = self.exprs(items)?;
+                let array = self.values(&items)?;
+                any(self.rt(rt::rhom_tuple as *const () as usize, &[self.int(items.len() as u64), self.to_int(array)?])?)
             }
             ExprKind::Unary { op, expr } => {
-                let v = self.expr(expr)?;
-                let code = UNARY_OPS.iter().position(|o| o == op).unwrap() as u64 | (line as u64) << 8;
-                self.check(self.rt(rt::rhom_unary as *const () as usize, &[self.int(code), self.tag(v)?, self.bits(v)?])?)?
+                let tv = self.expr(expr)?;
+                self.unary(op, tv, pos)?
             }
             ExprKind::Binary { op: op @ ("&&" | "||"), left, right } => {
                 // `a && b` skips `b` when `a` is false; `a || b` skips it when `a` is true.
@@ -534,11 +1755,9 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 let more_end = self.here();
                 self.b.build_unconditional_branch(end)?;
                 self.at(end);
-                let bool_t = self.ctx.bool_type();
-                let phi = self.b.build_phi(bool_t, "logic")?;
-                phi.add_incoming(&[(&bool_t.const_int(!is_and as u64, false), from), (&second, more_end)]);
-                let bits = self.b.build_int_z_extend(phi.as_basic_value().into_int_value(), self.i64t, "bits")?;
-                self.make(self.int(value::BOOL), bits)?
+                let phi = self.b.build_phi(self.bool_t, "logic")?;
+                phi.add_incoming(&[(&self.bool_t.const_int(!is_and as u64, false), from), (&second, more_end)]);
+                TV { ty: Ty::Bool, v: phi.as_basic_value() }
             }
             ExprKind::Binary { op: "|>", left, right } => {
                 // `a |> f(b)` is `f(a, b)`; `a |> f` is `f(a)`.
@@ -548,39 +1767,59 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 };
                 let mut args = vec![(**left).clone()];
                 args.extend(rest.iter().cloned());
-                self.expr(&Expr { kind: ExprKind::Call { callee, args }, line })?
+                self.expr(&Expr { kind: ExprKind::Call { callee, args }, pos: right.pos })?
             }
-            ExprKind::Binary { op: ".." | "..=", .. } => return error(line, "ranges are not implemented yet"),
+            ExprKind::Binary { op: ".." | "..=", .. } => return not_yet("ranges are"),
             ExprKind::Binary { op, left, right } => {
                 let a = self.expr(left)?;
                 let b = self.expr(right)?;
-                let code = BINARY_OPS.iter().position(|o| o == op).unwrap() as u64 | (line as u64) << 8;
-                let args = [self.int(code), self.tag(a)?, self.bits(a)?, self.tag(b)?, self.bits(b)?];
-                self.check(self.rt(rt::rhom_binary as *const () as usize, &args)?)?
+                self.binary(op, a, b, pos)?
             }
             ExprKind::Call { callee, args } => {
-                // `x.f(y)` is `f(x, y)`.
+                let arg_pos: Vec<Pos> = args.iter().map(|a| a.pos).collect();
                 if let ExprKind::Field { object, name } = &callee.kind {
+                    // `m.f(x)` calls `f` of the imported module `m`.
+                    if let ExprKind::Name(q) = &object.kind {
+                        if let Some(module) = self.qualifier(q) {
+                            self.globals.check_export(&self.home, &module, name, callee.pos)?;
+                            let values = self.exprs(args)?;
+                            return self.call_global(&module, name, &values, &arg_pos, pos);
+                        }
+                    }
+                    // `x.f(y)` is `f(x, y)`.
                     let mut all = vec![(**object).clone()];
                     all.extend(args.iter().cloned());
-                    let callee = Box::new(Expr { kind: ExprKind::Name(name.clone()), line: callee.line });
-                    return self.expr(&Expr { kind: ExprKind::Call { callee, args: all }, line });
+                    let callee = Box::new(Expr { kind: ExprKind::Name(name.clone()), pos: callee.pos });
+                    return self.expr(&Expr { kind: ExprKind::Call { callee, args: all }, pos });
+                }
+                let values = self.exprs(args)?;
+                if let ExprKind::Name(name) = &callee.kind {
+                    if self.lookup(name).is_none() {
+                        let home = self.globals.home_of(&self.home, name);
+                        return self.call_global(&home, name, &values, &arg_pos, pos);
+                    }
                 }
                 let f = self.expr(callee)?;
-                let argv = self.values(args)?;
-                let (tag, bits) = (self.tag(f)?, self.bits(f)?);
-                let is_fn = self.b.build_int_compare(IntPredicate::EQ, tag, self.int(value::FN), "is_fn")?;
-                let (bad, ok) = (self.block("not_fn"), self.block("call"));
-                self.b.build_conditional_branch(is_fn, ok, bad)?;
-                self.at(bad);
-                self.ret(self.rt(rt::rhom_not_callable as *const () as usize, &[tag, bits, self.int(line as u64)])?)?;
-                self.at(ok);
-                // `Closure::code` is the first word of the closure.
-                let closure = self.to_ptr(bits)?;
-                let code = self.load_ptr(closure)?;
-                let call_args = [closure.into(), self.int(args.len() as u64).into(), argv.into()];
-                let result = self.b.build_indirect_call(self.code_ty, code, &call_args, "result")?;
-                self.check(result.try_as_basic_value().unwrap_basic().into_struct_value())?
+                any(self.generic_call(self.boxed(f)?, &values, pos)?)
+            }
+            ExprKind::Field { object, name } => {
+                // `m.name` is a name of the imported module `m`.
+                if let ExprKind::Name(q) = &object.kind {
+                    if let Some(module) = self.qualifier(q) {
+                        self.globals.check_export(&self.home, &module, name, pos)?;
+                        return Ok(any(self.read_global(&module, name, pos)?));
+                    }
+                }
+                let whole = self.expr(object)?;
+                self.field(whole, name, pos)?
+            }
+            ExprKind::Index { object, args } => {
+                // `a[i, j]` calls the function `[]` with `a`, `i` and `j`.
+                let mut all = vec![self.expr(object)?];
+                all.extend(self.exprs(args)?);
+                let mut places = vec![object.pos];
+                places.extend(args.iter().map(|a| a.pos));
+                self.call_global(PRELUDE, "[]", &all, &places, pos)?
             }
             ExprKind::Block(body) => {
                 self.frame().scopes.push(HashMap::new());
@@ -598,7 +1837,6 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 self.at(yes);
                 let a = self.expr(then)?;
                 let yes_end = self.here();
-                self.b.build_unconditional_branch(end)?;
                 self.at(no);
                 // Without an `else`, the value when the condition is false is `none`.
                 let b = match els {
@@ -606,71 +1844,56 @@ impl<'c, 'g> Codegen<'c, 'g> {
                     None => self.none(),
                 };
                 let no_end = self.here();
-                self.b.build_unconditional_branch(end)?;
-                self.at(end);
-                let phi = self.b.build_phi(self.value_ty, "if")?;
-                phi.add_incoming(&[(&a, yes_end), (&b, no_end)]);
-                phi.as_basic_value().into_struct_value()
+                self.merge(vec![(a, yes_end), (b, no_end)], end)?
             }
             ExprKind::Match { subject, arms } => {
                 let v = self.expr(subject)?;
-                let end = self.block("end");
                 let mut results = Vec::new();
                 for (pat, body) in arms {
                     let next = self.block("next_arm");
                     self.frame().scopes.push(HashMap::new());
-                    self.pattern(pat, v, next, false, false)?;
+                    self.pattern(pat, v, next, false, false, None, pos)?;
                     let r = self.expr(body)?;
                     self.frame().scopes.pop();
                     results.push((r, self.here()));
-                    self.b.build_unconditional_branch(end)?;
                     self.at(next);
                 }
-                self.fail("no arm of the match fits the value", line)?;
-                self.at(end);
+                let [tag, bits] = self.words(self.boxed(v)?)?;
+                self.rt(rt::rhom_no_match as *const () as usize, &[tag, bits, self.loc(pos)])?;
+                self.ret_error()?;
                 if results.is_empty() {
-                    self.none()
+                    self.after_jump()
                 } else {
-                    let phi = self.b.build_phi(self.value_ty, "match")?;
-                    for (r, from) in &results {
-                        phi.add_incoming(&[(r, *from)]);
-                    }
-                    phi.as_basic_value().into_struct_value()
+                    let end = self.block("end");
+                    self.merge(results, end)?
                 }
             }
-            ExprKind::Fn(def) => self.closure(def)?,
-            ExprKind::Let { mutable, pattern, value, .. } => {
-                let v = self.expr(value)?;
-                self.bind(pattern, v, *mutable, false, line)?;
+            ExprKind::Fn(def) => {
+                if let Some(name) = &def.name {
+                    return top_only("a function with a name", &format!("for a function inside a function, write `let {name} = fn(...) {{ ... }}`"));
+                }
+                let (ptys, rty, id) = self.signature_of(def, pos)?;
+                any(self.closure(def, &ptys, rty, id)?)
+            }
+            ExprKind::Let { mutable, pattern, ty, value } => {
+                let tv = self.expr(value)?;
+                let declared = ty.as_ref().map(|t| self.annotation(t, pos)).transpose()?;
+                self.bind(pattern, tv, *mutable, false, declared, pos)?;
                 self.none()
             }
             ExprKind::Assign { target, value } => {
-                let ExprKind::Name(name) = &target.kind else {
-                    return error(line, "assignment to a field or an index is not implemented yet");
-                };
-                match self.lookup(name) {
-                    Some(local) if local.mutable => {
-                        let v = self.expr(value)?;
-                        self.b.build_store(self.place(local)?, v)?;
-                    }
-                    Some(_) => return error(line, format!("`{name}` cannot be assigned: it is not a `var`")),
-                    None => match self.globals.get(name) {
-                        Some(info) if info.mutable => {
-                            let v = self.expr(value)?;
-                            self.write_global(name, v)?;
-                        }
-                        Some(_) => return error(line, format!("`{name}` cannot be assigned: it is not a `var`")),
-                        None => return error(line, format!("`{name}` is not defined")),
-                    },
-                }
+                self.assignable(target, pos)?;
+                let v = self.expr(value)?;
+                self.assign(target, v, value.pos, pos)?;
                 self.none()
             }
             ExprKind::While { cond, body } => {
-                let (head, inside, end) = (self.block("while"), self.block("body"), self.block("end"));
+                let (head, end) = (self.block("while"), self.block("end"));
                 self.b.build_unconditional_branch(head)?;
                 self.at(head);
                 self.safepoint()?;
                 let c = self.condition(cond)?;
+                let inside = self.block("body");
                 self.b.build_conditional_branch(c, inside, end)?;
                 self.at(inside);
                 self.frame().loops.push(Loop { continue_to: head, break_to: end, result: None });
@@ -682,7 +1905,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
             }
             ExprKind::Loop(body) => {
                 let result = self.alloca(self.value_ty, "loop_value")?;
-                self.b.build_store(result, self.none())?;
+                self.b.build_store(result, self.any_const(value::NONE, 0))?;
                 let (head, end) = (self.block("loop"), self.block("end"));
                 self.b.build_unconditional_branch(head)?;
                 self.at(head);
@@ -692,18 +1915,22 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 self.frame().loops.pop();
                 self.b.build_unconditional_branch(head)?;
                 self.at(end);
-                self.load(result)?
+                any(self.load_any(result)?)
             }
             ExprKind::Break(val) => {
                 let Some(target) = self.frame().loops.last().copied() else {
-                    return error(line, "`break` outside a loop");
+                    return Err(Diagnostic::new("`break` is not inside a loop", pos)
+                        .hint("`break` leaves a `while` or a `loop`; to leave a function use `return`"));
                 };
                 match (val, target.result) {
                     (Some(e), Some(slot)) => {
-                        let v = self.expr(e)?;
-                        self.b.build_store(slot, v)?;
+                        let tv = self.expr(e)?;
+                        self.b.build_store(slot, self.boxed(tv)?)?;
                     }
-                    (Some(_), None) => return error(line, "`break` with a value needs a `loop`"),
+                    (Some(_), None) => {
+                        return Err(Diagnostic::new("`break` can give a value only in a `loop`", pos)
+                            .hint("a `while` has no value; store the result in a `var` before the `break`, or use `loop`"))
+                    }
                     _ => {}
                 }
                 self.b.build_unconditional_branch(target.break_to)?;
@@ -711,27 +1938,35 @@ impl<'c, 'g> Codegen<'c, 'g> {
             }
             ExprKind::Continue => {
                 let Some(target) = self.frame().loops.last().copied() else {
-                    return error(line, "`continue` outside a loop");
+                    return Err(Diagnostic::new("`continue` is not inside a loop", pos)
+                        .hint("`continue` starts the next pass of a `while` or a `loop`"));
                 };
                 self.b.build_unconditional_branch(target.continue_to)?;
                 self.after_jump()
             }
             ExprKind::Return(val) => {
-                if self.frame().top {
-                    return error(line, "`return` outside a function");
+                let (top, ret, shown) = {
+                    let frame = self.frames.last().unwrap();
+                    (frame.top, frame.ret.unwrap_or(Ty::Any), frame.shown.clone())
+                };
+                if top {
+                    return Err(Diagnostic::new("`return` is not inside a function", pos)
+                        .hint("`return` leaves a function early; outside one, just write the value"));
                 }
-                let v = match val {
+                let tv = match val {
                     Some(e) => self.expr(e)?,
                     None => self.none(),
                 };
-                self.ret(v)?;
+                let v = self.coerce(tv, ret, &format!("the result of {shown}"), pos)?;
+                self.ret_ok(v, ret)?;
                 self.after_jump()
             }
-            ExprKind::For { .. } => return error(line, "`for` is not implemented yet"),
-            ExprKind::Array(_) | ExprKind::Map(_) | ExprKind::Index { .. } => {
-                return error(line, "arrays, maps and indexing are not implemented yet")
-            }
-            ExprKind::Field { .. } => return error(line, "fields are not implemented yet"),
+            ExprKind::For { .. } => return not_yet("`for` loops are"),
+            ExprKind::Array(_) | ExprKind::Map(_) => return not_yet("arrays and maps are"),
+            ExprKind::Struct(_) => return top_only("a `struct`", "move the `struct` out, above the function that uses it"),
+            ExprKind::Pub(_) => return top_only("`pub`", "only a definition at the top level of a file can be used by other modules"),
+            ExprKind::Import { .. } => return top_only("an `import`", "put the imports at the top of the file"),
+            ExprKind::In(_) | ExprKind::Reload(_) | ExprKind::Reset(_) => return top_only("this", "type it at the prompt on a line of its own"),
         })
     }
 }
@@ -750,7 +1985,13 @@ fn children(e: &Expr) -> Vec<&Expr> {
         | ExprKind::Bool(_)
         | ExprKind::None
         | ExprKind::Name(_)
-        | ExprKind::Continue => vec![],
+        | ExprKind::Continue
+        | ExprKind::Struct(_)
+        | ExprKind::Import { .. }
+        | ExprKind::In(_)
+        | ExprKind::Reload(_)
+        | ExprKind::Reset(_) => vec![],
+        ExprKind::Pub(inner) => vec![inner],
         ExprKind::Tuple(items) | ExprKind::Array(items) | ExprKind::Block(items) => items.iter().collect(),
         ExprKind::Map(pairs) => pairs.iter().flat_map(|(k, v)| [k, v]).collect(),
         ExprKind::Unary { expr, .. } => vec![expr],

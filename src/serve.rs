@@ -36,7 +36,7 @@ fn connection(image: Arc<Image>, mut stream: TcpStream) {
     };
 
     let (queue, requests) = mpsc::channel::<Datum>();
-    let session = Arc::new(Session { image });
+    let session = Arc::new(Session::new(image, "main"));
     let worker = {
         let (session, out) = (session.clone(), out.clone());
         thread::spawn(move || {

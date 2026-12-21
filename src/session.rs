@@ -11,10 +11,12 @@
 use crate::image::Image;
 use crate::parser::parse;
 use crate::runtime;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub struct Session {
     pub image: Arc<Image>,
+    /// The module in which this session's forms are compiled. `in a.b` changes it.
+    module: Mutex<String>,
 }
 
 /// The result of evaluating a piece of source text.
@@ -23,18 +25,23 @@ pub struct Answer {
     pub values: Vec<String>,
     /// What the code printed, when output was captured.
     pub output: String,
-    /// The error that stopped evaluation, if one did. Forms after it were not run.
+    /// The report of the error that stopped evaluation, if one did. Forms after it were not run.
     pub error: Option<String>,
-}
-
-impl Answer {
     /// True when the host stopped the code, as opposed to the code failing.
-    pub fn host_stopped(&self) -> bool {
-        self.error.as_deref() == Some("interrupted")
-    }
+    pub host_stopped: bool,
+    /// The break prompt has already shown the error to the person.
+    pub broke: bool,
 }
 
 impl Session {
+    pub fn new(image: Arc<Image>, module: &str) -> Session {
+        Session { image, module: Mutex::new(module.to_string()) }
+    }
+
+    pub fn module(&self) -> String {
+        self.module.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     /// Whether `code` is a whole entry: `complete`, `incomplete` (keep reading) or `invalid`.
     pub fn framing(code: &str) -> &'static str {
         match parse(code) {
@@ -44,34 +51,30 @@ impl Session {
         }
     }
 
-    /// Evaluate source text, form by form. With `capture`, what the code
-    /// prints is collected into the answer and not written to standard output.
-    pub fn eval(&self, code: &str, capture: bool) -> Answer {
-        let mut answer = Answer { values: Vec::new(), output: String::new(), error: None };
-        let forms = match parse(code) {
-            Ok(forms) => forms,
-            Err(e) => {
-                answer.error = Some(format!("{} (line {})", e.msg, e.line));
-                return answer;
-            }
-        };
+    /// Evaluate source text, form by form. `name` is what an error calls
+    /// the text. With `capture`, what the code prints is collected into the
+    /// answer and not written to standard output.
+    pub fn eval(&self, code: &str, name: &str, capture: bool) -> Answer {
+        let mut module = self.module();
+        let answer = self.eval_in(code, name, &mut module, capture);
+        *self.module.lock().unwrap_or_else(|e| e.into_inner()) = module;
+        answer
+    }
+
+    /// The same, in a given module: an editor sends a form with the module of its file.
+    pub fn eval_in(&self, code: &str, name: &str, module: &mut String, capture: bool) -> Answer {
         if capture {
             runtime::capture_output();
         }
-        for form in &forms {
-            match self.image.eval_form(form) {
-                Ok(Some(text)) => answer.values.push(text),
-                Ok(None) => {}
-                Err(e) => {
-                    answer.error = Some(e);
-                    break;
-                }
-            }
+        let (values, failure) = self.image.eval_each(code, name, module);
+        Answer {
+            broke: failure.as_ref().is_some_and(|d| d.broke),
+            values,
+            output: if capture { runtime::take_output() } else { String::new() },
+            host_stopped: failure.as_ref().is_some_and(|d| d.interrupted),
+            // A report starts with "error: "; a client that shows `:message` adds its own label.
+            error: failure.map(|d| self.image.render(&d).trim_start_matches("error: ").to_string()),
         }
-        if capture {
-            answer.output = runtime::take_output();
-        }
-        answer
     }
 
     /// Answer one request of the wire protocol.
@@ -90,7 +93,11 @@ impl Session {
                     Ok(code) => code,
                     Err(reply) => return reply,
                 };
-                let answer = self.eval(code, true);
+                let name = request.text("name").unwrap_or("<eval>");
+                let answer = match request.text("module") {
+                    Some(module) => self.eval_in(code, name, &mut module.to_string(), true),
+                    None => self.eval(code, name, true),
+                };
                 let output = quote(&answer.output);
                 match &answer.error {
                     None => {
@@ -98,7 +105,7 @@ impl Session {
                         format!("(:id {id} :status ok :value {} :output {output})", quote(value))
                     }
                     Some(msg) => {
-                        let stopped = if answer.host_stopped() { "#t" } else { "#f" };
+                        let stopped = if answer.host_stopped { "#t" } else { "#f" };
                         format!("(:id {id} :status error :message {} :output {output} :host-stopped {stopped})", quote(msg))
                     }
                 }
@@ -109,13 +116,13 @@ impl Session {
             },
             "complete" => match need("prefix") {
                 Ok(prefix) => {
-                    let names: Vec<String> = self.image.names(prefix).iter().map(|n| quote(n)).collect();
+                    let names: Vec<String> = self.image.names(&self.module(), prefix).iter().map(|n| quote(n)).collect();
                     format!("(:id {id} :status ok :candidates ({}))", names.join(" "))
                 }
                 Err(reply) => reply,
             },
             "describe" => match need("name") {
-                Ok(name) => match self.image.describe(name) {
+                Ok(name) => match self.image.describe(&self.module(), name) {
                     None => format!("(:id {id} :status ok :bound #f)"),
                     Some(d) => {
                         let mut reply = format!("(:id {id} :status ok :bound #t :kind {} :value {}", quote(d.kind), quote(&d.value));
@@ -267,16 +274,17 @@ mod tests {
     #[test]
     fn the_protocol() {
         let (_turn, image) = image();
-        let session = Session { image: Arc::new(image) };
+        let session = Session::new(Arc::new(image), "main");
         let ask = |request: &str| session.handle(&read_datum(request).unwrap().0);
 
         assert_eq!(ask("(:op eval :id 1 :code \"print(\\\"hi\\\", 2)\\n1 + 2\")"), "(:id 1 :status ok :value \"3\" :output \"hi 2\\n\")");
         assert_eq!(ask("(:op \"eval\" :id 2 :code \"fn area(r) {\\n \\\"Circle area.\\\"\\n 3 * r * r\\n}\")"), "(:id 2 :status ok :value \"area\" :output \"\")");
         assert_eq!(ask("(:op eval :id 3 :code \"let k = 2\")"), "(:id 3 :status ok :value \"\" :output \"\")");
-        // What was printed before the failure travels with the error.
+        // What was printed before the failure travels with the error. The report points into the
+        // text that defined `area`, which was an earlier request.
         assert_eq!(
-            ask("(:op eval :id 4 :code \"print(1)\\narea(\\\"x\\\")\\nprint(2)\")"),
-            "(:id 4 :status error :message \"no definition of *(int, str) (line 3)\" :output \"1\\n\" :host-stopped #f)"
+            ask("(:op eval :id 4 :name \"scene.rhom\" :code \"print(1)\\narea(\\\"x\\\")\\nprint(2)\")"),
+            "(:id 4 :status error :message \"`*` is not defined for an int and a str\\n  at <eval>:3:4\\n  3 |  3 * r * r\\n    |    ^\\n  hint: a str is text, not a number; `int(...)` or `float(...)` reads a number from text\\n  backtrace:\\n    [0] area       at <eval>:3:4\\n    [1] top level  at scene.rhom:2:1\" :output \"1\\n\" :host-stopped #f)"
         );
         assert_eq!(ask("(:op parse :id 5 :code \"fn f() {\")"), "(:id 5 :status ok :framing incomplete)");
         assert_eq!(ask("(:op parse :id 5 :code \"f(1)\")"), "(:id 5 :status ok :framing complete)");

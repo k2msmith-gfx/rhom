@@ -16,6 +16,8 @@ pub const BOX: u64 = 7;
 /// Internal: returned in place of a value while an error unwinds. The message
 /// is held by the runtime.
 pub const ERROR: u64 = 8;
+/// A struct value: a pointer to a `types::StructObj`.
+pub const STRUCT: u64 = 9;
 
 /// Two machine words, so the C ABI passes and returns it in registers.
 #[repr(C)]
@@ -36,10 +38,18 @@ pub struct Closure {
     pub captures: *const Value,
     /// Null for an anonymous function.
     pub name: *const String,
+    /// The typed entry: takes and returns unboxed values. Null for a built-in.
+    pub typed: *const (),
+    /// Identifies the typed entry's machine type (`runtime::signature_id`), or
+    /// 0 if no parameter or result is typed. A typed caller checks this before
+    /// using `typed`, so it stays correct when the function is redefined.
+    pub signature: u64,
 }
 
 /// `Closure::arity` of a built-in that takes any number of arguments.
 pub const VARIADIC: u64 = u64::MAX;
+
+use crate::types::{StructDef, StructObj};
 
 pub fn leak<T>(x: T) -> *const T {
     Box::leak(Box::new(x))
@@ -74,8 +84,15 @@ impl Value {
             arity,
             captures: captures.leak().as_ptr(),
             name: name.map_or(std::ptr::null(), |n| leak(n.to_string())),
+            typed: std::ptr::null(),
+            signature: 0,
         };
         Value { tag: FN, bits: leak(closure) as u64 }
+    }
+
+    pub fn structure(def: &'static StructDef, fields: Vec<Value>) -> Value {
+        debug_assert_eq!(fields.len(), def.fields.len());
+        Value { tag: STRUCT, bits: leak(StructObj { def, fields: fields.leak().as_ptr() }) as u64 }
     }
 
     // The accessors below trust the tag: heap objects are never freed, so a
@@ -96,6 +113,16 @@ impl Value {
         unsafe { &*(self.bits as *const Closure) }
     }
 
+    pub fn as_struct(&self) -> &'static StructObj {
+        debug_assert_eq!(self.tag, STRUCT);
+        unsafe { &*(self.bits as *const StructObj) }
+    }
+
+    pub fn fields(&self) -> &'static [Value] {
+        let s = self.as_struct();
+        unsafe { std::slice::from_raw_parts(s.fields, s.def.fields.len()) }
+    }
+
     pub fn type_name(&self) -> &'static str {
         match self.tag {
             NONE => "none",
@@ -105,6 +132,7 @@ impl Value {
             STR => "str",
             FN => "fn",
             TUPLE => "tuple",
+            STRUCT => self.as_struct().def.name.as_str(),
             _ => "internal",
         }
     }
@@ -117,6 +145,11 @@ impl Value {
                 let items: Vec<String> = self.as_tuple().iter().map(Value::repr).collect();
                 // `(x,)` keeps a one-element tuple distinct from grouping.
                 if items.len() == 1 { format!("({},)", items[0]) } else { format!("({})", items.join(", ")) }
+            }
+            // A struct is shown as the call that makes it.
+            STRUCT => {
+                let items: Vec<String> = self.fields().iter().map(Value::repr).collect();
+                format!("{}({})", self.as_struct().def.name, items.join(", "))
             }
             _ => self.display(),
         }
@@ -135,7 +168,7 @@ impl Value {
                 let name = self.as_closure().name;
                 if name.is_null() { "<fn>".into() } else { format!("<fn {}>", unsafe { &*name }) }
             }
-            TUPLE => self.repr(),
+            TUPLE | STRUCT => self.repr(),
             _ => "<internal>".into(),
         }
     }
