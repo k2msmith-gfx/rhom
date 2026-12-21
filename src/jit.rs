@@ -15,6 +15,11 @@ pub struct Jit {
     jit: LLVMOrcLLJITRef,
 }
 
+// LLJIT may be used from several threads: adding a module and looking up a
+// symbol take its own locks.
+unsafe impl Send for Jit {}
+unsafe impl Sync for Jit {}
+
 fn message(err: LLVMErrorRef) -> String {
     unsafe {
         let msg = LLVMGetErrorMessage(err);

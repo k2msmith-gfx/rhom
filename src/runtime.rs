@@ -6,8 +6,8 @@
 //! passed from generated code as two plain integers.
 
 use crate::value::*;
-use std::cell::RefCell;
-use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
+use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering};
 
 /// Binary operators, by the code that generated code passes to `rhom_binary`.
 pub const BINARY_OPS: &[&str] = &["+", "-", "*", "/", "%", "==", "!=", "<", "<=", ">", ">=", "++"];
@@ -26,10 +26,6 @@ impl Global {
     pub fn set(&self, v: Value) {
         self.cell.store(leak(v) as *mut Value, Ordering::Release);
     }
-}
-
-thread_local! {
-    static LAST_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 /// Record an error and return the marker that makes compiled code unwind.
@@ -51,8 +47,70 @@ fn at_line(line: u64) -> String {
 /// interrupt; the collector and redefinition will use the same points.
 pub static SAFEPOINT: AtomicU32 = AtomicU32::new(0);
 
+// An interrupt stops every evaluation that is running when it is requested,
+// and no later one. Each interrupt starts a new epoch; an evaluation that
+// began in an earlier epoch stops at its next safe point.
+static EPOCH: AtomicU64 = AtomicU64::new(0);
+/// Evaluations now running.
+static RUNNING: AtomicU32 = AtomicU32::new(0);
+/// Evaluations still to notice the latest interrupt. When it reaches zero the flag is lowered.
+static UNNOTICED: AtomicU32 = AtomicU32::new(0);
+
+thread_local! {
+    static LAST_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The epoch in which this thread's evaluation began.
+    static BEGAN: Cell<u64> = const { Cell::new(0) };
+    /// When set, `print` appends here and not to standard output.
+    static CAPTURED: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Stop all running evaluations. Only touches atomics, so a signal handler may call it.
+pub fn interrupt() {
+    let running = RUNNING.load(Ordering::Acquire);
+    if running > 0 {
+        EPOCH.fetch_add(1, Ordering::AcqRel);
+        UNNOTICED.store(running, Ordering::Release);
+        SAFEPOINT.store(1, Ordering::Release);
+    }
+}
+
+/// Whether this thread's evaluation began before the latest interrupt. Asking counts as noticing.
+fn interrupted() -> bool {
+    let now = EPOCH.load(Ordering::Acquire);
+    if BEGAN.get() == now {
+        return false;
+    }
+    BEGAN.set(now);
+    let left = UNNOTICED.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| Some(n.saturating_sub(1)));
+    if left.is_ok_and(|before| before <= 1) {
+        SAFEPOINT.store(0, Ordering::Release);
+    }
+    true
+}
+
+/// Called around the run of each top-level form.
+pub fn enter_eval() {
+    BEGAN.set(EPOCH.load(Ordering::Acquire));
+    RUNNING.fetch_add(1, Ordering::AcqRel);
+}
+
+pub fn leave_eval() {
+    RUNNING.fetch_sub(1, Ordering::AcqRel);
+    interrupted();
+}
+
 pub extern "C" fn rhom_safepoint() -> Value {
-    if SAFEPOINT.swap(0, Ordering::AcqRel) != 0 { fail("interrupted".into()) } else { Value::NONE }
+    if interrupted() { fail("interrupted".into()) } else { Value::NONE }
+}
+
+/// Collect what this thread prints from now on, for a client that cannot see standard output.
+pub fn capture_output() {
+    CAPTURED.with(|c| *c.borrow_mut() = Some(String::new()));
+}
+
+/// Stop collecting, and return what was printed.
+pub fn take_output() -> String {
+    CAPTURED.with(|c| c.borrow_mut().take()).unwrap_or_default()
 }
 
 fn numbers(a: Value, b: Value) -> Option<(f64, f64)> {
@@ -208,7 +266,14 @@ unsafe fn args<'a>(argc: u64, argv: *const Value) -> &'a [Value] {
 
 unsafe extern "C" fn builtin_print(_: *const Closure, argc: u64, argv: *const Value) -> Value {
     let text: Vec<String> = args(argc, argv).iter().map(Value::display).collect();
-    println!("{}", text.join(" "));
+    let line = text.join(" ");
+    CAPTURED.with(|c| match c.borrow_mut().as_mut() {
+        Some(captured) => {
+            captured.push_str(&line);
+            captured.push('\n');
+        }
+        None => println!("{line}"),
+    });
     Value::NONE
 }
 

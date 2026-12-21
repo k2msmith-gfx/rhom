@@ -223,9 +223,10 @@ let grey = (sky + ground).luminance()
 ```
 
 - **Structures:** `struct` declares named fields, typed or untyped. `Color(v)` constructs one. A struct whose fields are all typed is stored packed, with C layout.
-- **Methods:** a function may have several definitions that differ by parameter types. A call picks the most specific definition for all its arguments.
+- **Methods:** a function may have several definitions that differ by the number or the types of their parameters. A call picks the most specific definition for all its arguments. The return type does not distinguish two definitions.
+- **Adding and replacing:** a definition with the same parameter types as an existing one replaces it; any other combination adds a case.
 - **Call sugar:** `x.f(y)` means `f(x, y)`, so any function whose first parameter is a struct reads as a method of it.
-- **Operators:** `+ - * / == <` and indexing are functions. Defining one for your types is an ordinary `fn`.
+- **Operators:** `+ - * / == <` and indexing are functions. Defining one for your types is an ordinary `fn`, and like any function it may have many definitions: `g[x, y]`, `g[row]` and `g[uv]` are three cases of `[]`.
 - **Cost:** when the compiler knows the argument types, the definition is chosen at compile time and inlined. Only calls on `any` values dispatch at run time.
 
 ## Modules and imports
@@ -280,6 +281,8 @@ fn +(a: Tile, b: Tile) -> Tile { ... }          // joins the built-in +
 - **Extending:** defining a function whose name was imported unqualified adds a definition to that function instead of shadowing it.
 - **Ownership rule:** an added definition must have at least one parameter of a type the module itself defines. Two unrelated modules therefore cannot define the same case.
 - **Call sugar:** `x.f(y)` looks `f` up among the names in scope, so a method is usable wherever its function is imported.
+- **Operators are program-wide:** each operator is one function in the prelude, so it is in scope in every module with no import. A case added in one module applies in all of them once that module is loaded: `g[3, 4]` works wherever a `Grid` can be had.
+- **Operator visibility:** `pub` is not written on an operator definition. The case is as visible as the types of its parameters, because an operator cannot be called by a qualified name. There is no operator case private to one file.
 
 ### Modules in the live image
 
@@ -446,7 +449,7 @@ main> ,quit
 - **Interrupt:** it is out of band. Ctrl-C at the prompt, or `interrupt` on a second connection, sets a flag that the evaluating thread tests at its next safe point.
 - **Introspection:** a string that opens a function body, with something after it, is the function's docstring. `doc(f)`, `signature(f)` and `apropos("text")` read it from code; `describe` reads it for an editor. Completion is over the names visible in the current module.
 - **Terminal client:** line editing, tab completion and history in `~/.rhom_history`. The prompt shows the current module. With standard input not a terminal, forms are read as plain lines without prompts.
-- **Threads:** an evaluation runs on the session's thread, so a render loop started from the prompt on its own thread keeps running while the next form is typed.
+- **Threads:** each connection evaluates on a thread of its own, and compiling a form does not wait for running code. So a form sent on one connection is compiled, and a function redefined, while a loop started from another connection or from `main` is still running. `interrupt` stops every evaluation running at that moment.
 
 - **Sealing:** `seal` on a module permits direct calls and inlining across its functions, for a shipped build or a hot inner loop. A sealed module is redefined as a unit.
 - **Saving:** the image is rebuilt from source files; the source is the record, not a memory dump.
