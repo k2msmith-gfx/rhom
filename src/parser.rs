@@ -8,11 +8,12 @@ type R<T> = Result<T, Diagnostic>;
 
 /// Binary operators, loosest binding first. All are left-associative.
 const LEVELS: &[&[&str]] = &[
-    &["|>"],
     &["||"],
     &["&&"],
     &["==", "!="],
     &["<", "<=", ">", ">="],
+    // Tighter than comparisons, as in Elixir, so `xs |> sum > 3` compares the sum.
+    &["|>"],
     &["..", "..="],
     &["++"],
     // Bit operators on ints, tighter than comparisons, as in Python and Rust.

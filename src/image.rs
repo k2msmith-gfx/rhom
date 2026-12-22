@@ -1187,6 +1187,8 @@ let t = Node(1, Node(2, Node(3)), Node(4))
         assert_eq!(run("let xs = [3, 1, 2]\nlet ys = xs\n    |> sort\n    |> reverse\nlet zs = xs\n    .sort()\nlet n = 1\n    + 2\n    * 3\n(ys, zs, n)"), "([3, 2, 1], [1, 2, 3], 7)");
         // `-` starts a value, so it does not carry on; a value lost that way is a mistake.
         assert_eq!(run("fn f(t) {\n let u = t\n -u\n}\nf(2)"), "-2");
+        // `|>` binds more tightly than a comparison.
+        assert_eq!(run("let f = fn(x) { x * 2 }\n([1, 2] |> map(f) |> fold(0, fn(a, b) { a + b }) == 6, 1 + 2 |> str, true && [1] |> reverse == [1])"), "(true, \"3\", true)");
         assert!(report("let a = 10\nlet b = a\n  - 2\nb").contains("error: this line starts with `-`, so it is a value of its own, and nothing uses it\n  at test.rhom:3:3"));
     }
 

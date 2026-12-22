@@ -56,7 +56,7 @@ let out = pixels |> map(brighten(1.2)) |> filter(visible)
 - **Line ends:** a statement ends at the end of its line, except inside `( )` and `[ ]`, after an operator, and before a line that starts with an operator that only goes between two values (`|>`, `.`, `+`, `*`, `&&`, `==` and the like), so a pipeline can have one step to a line. `-` is not one of these, since it can start a value; a line that starts with `-` and whose value nothing uses is an error, because it is nearly always a subtraction meant for the line above. At the prompt each line runs when it is whole, so there the operator goes at the end of the line before.
 - **Bindings:** `let` is immutable; `var` is the opt-in for mutation.
 - **Functions:** `fn` with a name defines a global function; `fn` without a name is a closure value. Functions are ordinary values that can be stored, passed and returned.
-- **Pipelines:** `a |> f(b)` means `f(a, b)`.
+- **Pipelines:** `a |> f(b)` means `f(a, b)`. `|>` binds more loosely than arithmetic and `++` and more tightly than comparisons, `&&` and `||`, as in Elixir, so `xs |> sum > 3` compares the sum and `a + b |> f` passes the total.
 - **Pattern matching:** `match` destructures tuples, structs, optionals and tagged unions.
 - **Data shapes:** tuples `(a, b)`, optionals `T?` with `none`, arrays `[T]`, maps, and tagged unions declared with `enum`.
 
