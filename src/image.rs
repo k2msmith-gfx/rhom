@@ -1193,6 +1193,14 @@ let t = Node(1, Node(2, Node(3)), Node(4))
     }
 
     #[test]
+    fn changing_a_variable_with_an_operator() {
+        let src = "var x = 1\nx += 2\nx *= 10\nx -= 1\nx /= 2\nx %= 5\nvar s = \"a\"\ns ++= \"b\"\nvar a = [1, 2]\na[0] += 5\nstruct P { x: int }\nvar p = P(1)\np.x += 4\nvar v = vec3(1)\nv *= 2.0\n(x, s, a, p, v)";
+        assert_eq!(run(src), "(4, \"ab\", [6, 2], P(5), vec3(2.0, 2.0, 2.0))");
+        assert!(report("let y = 1\ny += 1").contains("error: `y` was declared with `let`, so its value cannot be changed"));
+        assert!(report("3 += 1").contains("error: only a variable can be changed with `+=`"));
+    }
+
+    #[test]
     fn text_and_sorting() {
         // `{expr}` in a string, with a format after a colon; `\{` is a brace itself.
         assert_eq!(run("let n = 3\nlet ms = 2.34567\n(\"frame {n}: {ms:.2} ms\", \"{\"a\" ++ \"!\"} {[1, 2][1]}\", \"a \\{b\\}\", \"{n * 2}{n}\", str(1.0 / 3, \".3\"))"), "(\"frame 3: 2.35 ms\", \"a! 2\", \"a {b}\", \"63\", \"0.333\")");

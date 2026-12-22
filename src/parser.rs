@@ -443,6 +443,26 @@ impl Parser {
             return Ok(Expr { kind: ExprKind::Let { mutable, pattern, ty, value }, pos });
         }
         let e = self.expr()?;
+        // `x += y` is `x = x + y`.
+        let compound = match self.peek() {
+            Tok::Sym("+=") => Some("+"),
+            Tok::Sym("-=") => Some("-"),
+            Tok::Sym("*=") => Some("*"),
+            Tok::Sym("/=") => Some("/"),
+            Tok::Sym("%=") => Some("%"),
+            Tok::Sym("++=") => Some("++"),
+            _ => None,
+        };
+        if let Some(op) = compound {
+            if !matches!(e.kind, ExprKind::Name(_) | ExprKind::Field { .. } | ExprKind::Index { .. }) {
+                return Err(Diagnostic::new(format!("only a variable can be changed with `{op}=`"), e.pos)
+                    .hint(format!("the left of `{op}=` must be a name declared with `var`, as in `total {op}= x`")));
+            }
+            self.next();
+            let right = Box::new(self.expr()?);
+            let value = Box::new(Expr { kind: ExprKind::Binary { op, left: Box::new(e.clone()), right }, pos: e.pos });
+            return Ok(Expr { kind: ExprKind::Assign { target: Box::new(e), value }, pos });
+        }
         if self.at("=") {
             if !matches!(e.kind, ExprKind::Name(_) | ExprKind::Field { .. } | ExprKind::Index { .. }) {
                 return Err(Diagnostic::new("only a variable can be assigned to", e.pos)
