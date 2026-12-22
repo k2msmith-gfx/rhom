@@ -1,0 +1,326 @@
+// A path tracer: planes, spheres, cones and boxes, lit by glowing spheres
+// whose size gives soft shadows.
+//
+//     rhom examples/pathtracer.rhom
+//
+// writes pathtracer.png. `samples` (paths per pixel) and `depth` (the most
+// surfaces a path meets) in `main` trade time for a cleaner picture.
+//
+// Each pixel averages many paths of light. At a surface a path goes on in
+// a random direction, or as from a mirror, and at each dull surface it also
+// asks one lamp, chosen at random, how much light reaches that point.
+
+struct Shape {
+    kind: int,                  // 0 plane, 1 sphere, 2 cone, 3 box
+    a: vec3,                    // plane: a point on it; sphere: centre; cone: centre of the base; box: lowest corner
+    b: vec3 = vec3(0, 1, 0),    // plane: its normal; box: highest corner
+    r: float = 0.0,             // sphere and cone: radius
+    h: float = 0.0,             // cone: height
+    color: vec3 = vec3(0.8),
+    mirror: float = 0.0,        // the chance that light bounces off as from a mirror
+    emit: vec3 = vec3(0),       // the light a lamp gives off
+}
+
+fn plane(point, normal, color) { Shape(0, point, b: normalize(normal), color: color) }
+fn sphere(center, radius, color, mirror = 0.0) { Shape(1, center, r: radius, color: color, mirror: mirror) }
+fn lamp(center, radius, light) { Shape(1, center, r: radius, color: vec3(0), emit: light) }
+fn cone(base, radius, height, color) { Shape(2, base, r: radius, h: height, color: color) }
+fn box(low, high, color, mirror = 0.0) { Shape(3, low, b: high, color: color, mirror: mirror) }
+
+pub fn scene() -> [Shape] {
+    [
+        plane(vec3(0, 0, 0), vec3(0, 1, 0), vec3(0.75, 0.74, 0.72)),
+        plane(vec3(0, 0, -5), vec3(0, 0, 1), vec3(0.55, 0.6, 0.7)),
+        sphere(vec3(-2.7, 1.0, 0.2), 1.0, vec3(0.85, 0.2, 0.15)),
+        sphere(vec3(0.0, 1.25, -1.6), 1.25, vec3(0.95, 0.95, 0.95), mirror: 0.9),
+        sphere(vec3(1.1, 0.4, 2.3), 0.4, vec3(0.25, 0.75, 0.3)),
+        cone(vec3(-0.6, 0, 1.6), 0.75, 1.8, vec3(0.9, 0.68, 0.2)),
+        box(vec3(1.7, 0, -0.3), vec3(3.3, 1.5, 1.3), vec3(0.2, 0.38, 0.85)),
+        box(vec3(-4.6, 0, -2.6), vec3(-3.6, 2.6, -1.6), vec3(0.9, 0.9, 0.9), mirror: 0.3),
+        lamp(vec3(-2.5, 6.0, 3.5), 1.1, vec3(8.5, 7, 5.2)),
+        lamp(vec3(4.0, 4.2, 2.5), 0.5, vec3(12, 16.5, 25)),
+    ]
+}
+
+// Random numbers. Rhom has none built in, so each path has its own stream:
+// the Park-Miller generator, started from a hash of the pixel and sample.
+
+fn next(s: int) -> int { s * 48271 % 2147483647 }
+
+fn unit(s: int) -> float { float(s) / 2147483647.0 }
+
+fn seed(x: int, y: int, k: int) -> int {
+    let v = sin(float(x) * 12.9898 + float(y) * 78.233 + float(k) * 37.719) * 43758.5453
+    let mixed = int((v - floor(v)) * 2147483000.0) + x * 7919 + y * 104729 + k * 1299709
+    next(next(mixed % 2147483646 + 1))
+}
+
+// Where a ray meets each kind of shape: how far along it, or -1.
+
+fn hit_plane(s: Shape, o: vec3, d: vec3) -> float {
+    let facing = dot(s.b, d)
+    if abs(facing) < 0.000001 { return -1.0 }
+    let t = dot(s.a - o, s.b) / facing
+    if t > 0.0001 { t } else { -1.0 }
+}
+
+fn hit_sphere(s: Shape, o: vec3, d: vec3) -> float {
+    let oc = o - s.a
+    let b = dot(oc, d)
+    let disc = b * b - dot(oc, oc) + s.r * s.r
+    if disc < 0 { return -1.0 }
+    let root = sqrt(disc)
+    if -b - root > 0.0001 { return -b - root }
+    if -b + root > 0.0001 { -b + root } else { -1.0 }
+}
+
+fn hit_cone(s: Shape, o: vec3, d: vec3) -> float {
+    // The side: x² + z² = k²(h - y)², from the base (y = 0) to the tip (y = h).
+    let q = o - s.a
+    let k = s.r / s.h
+    let kk = k * k
+    let m = s.h - q.y
+    let qa = d.x * d.x + d.z * d.z - kk * d.y * d.y
+    let qb = 2.0 * (q.x * d.x + q.z * d.z + kk * m * d.y)
+    let qc = q.x * q.x + q.z * q.z - kk * m * m
+    var best = -1.0
+    if abs(qa) > 0.000000001 {
+        let disc = qb * qb - 4.0 * qa * qc
+        if disc >= 0 {
+            let root = sqrt(disc)
+            let t1 = (-qb - root) / (2.0 * qa)
+            let t2 = (-qb + root) / (2.0 * qa)
+            let near = min(t1, t2)
+            let far = max(t1, t2)
+            let y1 = q.y + near * d.y
+            let y2 = q.y + far * d.y
+            if near > 0.0001 && y1 >= 0 && y1 <= s.h {
+                best = near
+            } else if far > 0.0001 && y2 >= 0 && y2 <= s.h {
+                best = far
+            }
+        }
+    }
+    // The base: a disc at y = 0.
+    if abs(d.y) > 0.000000001 {
+        let t = -q.y / d.y
+        if t > 0.0001 && (best < 0 || t < best) {
+            let x = q.x + t * d.x
+            let z = q.z + t * d.z
+            if x * x + z * z <= s.r * s.r { best = t }
+        }
+    }
+    best
+}
+
+fn hit_box(s: Shape, o: vec3, d: vec3) -> float {
+    // Between the pairs of parallel faces, one pair per axis.
+    let t0 = (s.a - o) / d
+    let t1 = (s.b - o) / d
+    let low = min(t0, t1)
+    let high = max(t0, t1)
+    let enter = max(max(low.x, low.y), low.z)
+    let leave = min(min(high.x, high.y), high.z)
+    if enter > leave || leave < 0.0001 { return -1.0 }
+    if enter > 0.0001 { enter } else { leave }
+}
+
+fn hit(s: Shape, o: vec3, d: vec3) -> float {
+    "How far along the ray the shape is, or -1 if the ray misses it."
+    if s.kind == 0 {
+        hit_plane(s, o, d)
+    } else if s.kind == 1 {
+        hit_sphere(s, o, d)
+    } else if s.kind == 2 {
+        hit_cone(s, o, d)
+    } else {
+        hit_box(s, o, d)
+    }
+}
+
+fn normal_at(s: Shape, p: vec3) -> vec3 {
+    "The outward normal of a shape at a point on it."
+    if s.kind == 0 { return s.b }
+    if s.kind == 1 { return (p - s.a) / s.r }
+    if s.kind == 2 {
+        let q = p - s.a
+        if q.y < 0.001 { return vec3(0, -1, 0) }
+        let k = s.r / s.h
+        return normalize(vec3(q.x, k * k * (s.h - q.y), q.z))
+    }
+    // A box: the face whose axis the point is furthest along.
+    let center = (s.a + s.b) * 0.5
+    let local = (p - center) / ((s.b - s.a) * 0.5)
+    let size = abs(local)
+    if size.x >= size.y && size.x >= size.z { return vec3(if local.x > 0 { 1 } else { -1 }, 0, 0) }
+    if size.y >= size.z { return vec3(0, if local.y > 0 { 1 } else { -1 }, 0) }
+    vec3(0, 0, if local.z > 0 { 1 } else { -1 })
+}
+
+fn nearest(shapes: [Shape], o: vec3, d: vec3) -> int {
+    "The index of the first shape the ray meets, or -1."
+    var best = -1
+    var near = 1e30
+    for i in 0..shapes.len {
+        let t = hit(shapes[i], o, d)
+        if t > 0 && t < near {
+            near = t
+            best = i
+        }
+    }
+    best
+}
+
+fn lamps(shapes: [Shape]) -> [int] {
+    "The indices of the shapes that give light."
+    var found = [int]()
+    for i in 0..shapes.len {
+        if length(shapes[i].emit) > 0 { push(found, i) }
+    }
+    found
+}
+
+// Directions
+
+fn around(w: vec3, v: vec3) -> vec3 {
+    "A direction given in a frame whose z axis is w."
+    let other = if abs(w.x) > 0.9 { vec3(0, 1, 0) } else { vec3(1, 0, 0) }
+    let t = normalize(cross(other, w))
+    let b = cross(w, t)
+    t * v.x + b * v.y + w * v.z
+}
+
+fn bounce(n: vec3, u1: float, u2: float) -> vec3 {
+    "A random direction off a dull surface: more of them near the normal, as light scatters."
+    let r = sqrt(u1)
+    let phi = 6.283185307 * u2
+    around(n, vec3(r * cos(phi), r * sin(phi), sqrt(1 - u1)))
+}
+
+fn sky(d: vec3) -> vec3 {
+    mix(vec3(0.02, 0.02, 0.025), vec3(0.05, 0.07, 0.12), 0.5 * (d.y + 1))
+}
+
+fn from_lamp(shapes: [Shape], which: int, p: vec3, n: vec3, u1: float, u2: float) -> vec3 {
+    "The light that reaches a dull point from one lamp, along a random ray to it, as a share of the lamp's colour."
+    let lamp = shapes[which]
+    let to = lamp.a - p
+    let far = dot(to, to)
+    let rr = lamp.r * lamp.r
+    if far <= rr { return vec3(0) }
+    // The lamp fills a cone of directions; pick one of them.
+    let edge = sqrt(1 - rr / far)
+    let c = 1 - u1 * (1 - edge)
+    let sn = sqrt(max(0.0, 1 - c * c))
+    let phi = 6.283185307 * u2
+    let dir = around(to / sqrt(far), vec3(sn * cos(phi), sn * sin(phi), c))
+    let facing = dot(dir, n)
+    if facing <= 0 { return vec3(0) }
+    // In shadow when something else is in the way.
+    if nearest(shapes, p, dir) != which { return vec3(0) }
+    lamp.emit * (facing * 2 * (1 - edge))
+}
+
+fn radiance(shapes: [Shape], lights: [int], start: vec3, toward: vec3, seed0: int, depth: int) -> vec3 {
+    "The light that comes back along one path."
+    var o = start
+    var d = toward
+    var s = seed0
+    var light = vec3(0)
+    var through = vec3(1)      // the share of light the surfaces so far let through
+    var direct = true          // a lamp seen straight on, or in a mirror, counts in full
+    for step in 0..depth {
+        let i = nearest(shapes, o, d)
+        if i < 0 {
+            light = light + through * sky(d)
+            break
+        }
+        let shape = shapes[i]
+        let p = o + d * hit(shape, o, d)
+        var n = normal_at(shape, p)
+        if dot(n, d) > 0 { n = -n }
+        if length(shape.emit) > 0 {
+            // A dull surface has already counted the lamps, by asking them.
+            if direct { light = light + through * shape.emit }
+            break
+        }
+        o = p + n * 0.001
+        s = next(s)
+        if unit(s) < shape.mirror {
+            d = reflect(d, n)
+            through = through * shape.color
+            direct = true
+        } else {
+            if lights.len > 0 {
+                s = next(s)
+                let pick = min(int(unit(s) * float(lights.len)), lights.len - 1)
+                s = next(s)
+                let u1 = unit(s)
+                s = next(s)
+                let u2 = unit(s)
+                light = light + through * shape.color * from_lamp(shapes, lights[pick], o, n, u1, u2) * float(lights.len)
+            }
+            s = next(s)
+            let u1 = unit(s)
+            s = next(s)
+            let u2 = unit(s)
+            d = bounce(n, u1, u2)
+            through = through * shape.color
+            direct = false
+        }
+        // After a few bounces a path ends by chance, and those that go on carry more.
+        if step >= 3 {
+            let keep = clamp(max(max(through.x, through.y), through.z), 0.05, 0.95)
+            s = next(s)
+            if unit(s) > keep { break }
+            through = through / keep
+        }
+    }
+    light
+}
+
+fn tonemap(c: vec3) -> vec3 {
+    "From light to a screen's colours: bright parts eased, then the gamma curve."
+    let curved = clamp((c * (c * 2.51 + vec3(0.03))) / (c * (c * 2.43 + vec3(0.59)) + vec3(0.14)), 0, 1)
+    vec3(pow(curved.x, 0.4545), pow(curved.y, 0.4545), pow(curved.z, 0.4545))
+}
+
+pub fn render(shapes: [Shape], img: image, samples: int, depth: int) {
+    let lights = lamps(shapes)
+    let w = img.width
+    let h = img.height
+    let eye = vec3(0.3, 2.4, 9.0)
+    let ahead = normalize(vec3(-0.1, 1.0, 0.0) - eye)
+    let right = normalize(cross(ahead, vec3(0, 1, 0)))
+    let up = cross(right, ahead)
+    let view = tan(radians(40.0) / 2)
+    let aspect = float(w) / float(h)
+    // The rows are shared out among the processor's cores.
+    parallel_for(0, h, fn(y: int) {
+        for x in 0..w {
+            var sum = vec3(0)
+            for k in 0..samples {
+                var s = seed(x, y, k)
+                // A random point in the pixel, so that edges come out smooth.
+                s = next(s)
+                let u = ((float(x) + unit(s)) / float(w) * 2 - 1) * view * aspect
+                s = next(s)
+                let v = (1 - (float(y) + unit(s)) / float(h) * 2) * view
+                sum = sum + radiance(shapes, lights, eye, normalize(ahead + right * u + up * v), next(s), depth)
+            }
+            img[x, y] = tonemap(sum / float(samples))
+        }
+    })
+}
+
+fn main() {
+    let width = 1400
+    let height = 875
+    let samples = 256
+    let depth = 6
+    let img = image(width, height)
+    let start = clock()
+    render(scene(), img, samples, depth)
+    print(width, "x", height, "with", samples, "samples and depth", depth, "drawn in", round((clock() - start) * 10) / 10, "s")
+    img.save("pathtracer.png")
+}
