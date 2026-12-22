@@ -10,12 +10,17 @@
 //! Each part is a tuple, which the package `gltf` turns into its struct
 //! `Part`:
 //!
-//!   (name, positions, normals, uvs, indices, color, metallic, roughness, emissive, texture, glow)
+//!   (name, positions, normals, uvs, indices, color, metallic, roughness, emissive,
+//!    texture, glow, surface, bumps, bumpiness)
 //!
-//! as str, [vec3], [vec3], [vec2], [int], vec4, float, float, vec3, and two
-//! images or `none`: the base colour's texture, and the emissive one that
-//! `emissive` multiplies. A texture's pixels are as the file has them, from 0 to 1,
-//! as `save` would write them back; they are not converted to linear light.
+//! as str, [vec3], [vec3], [vec2], [int], vec4, float, float, vec3, four
+//! images or `none`, and a float. The images are the base colour's texture;
+//! the emissive one that `emissive` multiplies; the surface, whose green is
+//! the roughness and blue the metalness that `roughness` and `metallic`
+//! multiply; and the normal map, whose colours are directions along the
+//! surface's tangent, bitangent and normal, scaled sideways by `bumpiness`.
+//! A texture's pixels are as the file has them, from 0 to 1, as `save` would
+//! write them back; they are not converted to linear light.
 
 use crate::gc;
 use crate::graphics::{ArrayObj, Entry, ImageObj};
@@ -137,8 +142,34 @@ fn texture(data: &gltf::image::Data) -> Value {
         };
         out.copy_from_slice(&[rgb[0], rgb[1], rgb[2], alpha]);
     }
+    image_of(w, h, pixels)
+}
+
+/// An image of red, green, blue and alpha for each pixel, row by row.
+fn image_of(w: usize, h: usize, pixels: Vec<f32>) -> Value {
     let image = ImageObj { width: w as u64, height: h as u64, data: leak_slice(pixels) };
     gc::register(Value { tag: IMAGE, bits: leak(image) as u64 }, w * h * 16)
+}
+
+/// `load_image(path)`: a PNG, a JPEG or a Radiance .hdr file as an image.
+unsafe extern "C" fn builtin_load_image(_: *const Closure, _: u64, argv: *const Value) -> Value {
+    let path = *argv;
+    if path.tag != STR {
+        return unusable("load_image", "the name of a .png, .jpg or .hdr file", path);
+    }
+    let path = path.as_str();
+    let picture = match image::open(path) {
+        Ok(picture) => picture,
+        Err(image::ImageError::IoError(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+            return fail(format!("there is no file {path}"), 0, Some("a name that does not start with `/` is looked for in the folder `rhom` was started in"))
+        }
+        Err(image::ImageError::Unsupported(_)) => {
+            return fail(format!("{path} is not a kind of picture that `load_image` reads"), 0, Some("it reads .png, .jpg and .hdr files"))
+        }
+        Err(e) => return fail(format!("the picture {path} cannot be read: {e}"), 0, None),
+    };
+    let (w, h) = (picture.width() as usize, picture.height() as usize);
+    image_of(w, h, picture.into_rgba32f().into_raw())
 }
 
 struct Loader<'a> {
@@ -218,6 +249,10 @@ impl Loader<'_> {
             };
             let texture = base.map_or(Value::NONE, |info| self.image(info.texture()));
             let glow = material.emissive_texture().map_or(Value::NONE, |info| self.image(info.texture()));
+            let surface = pbr.metallic_roughness_texture().map_or(Value::NONE, |info| self.image(info.texture()));
+            let bumps = material.normal_texture();
+            let bumpiness = bumps.as_ref().map_or(1.0, |b| b.scale());
+            let bumps = bumps.map_or(Value::NONE, |info| self.image(info.texture()));
             let name = match (mesh.name(), mesh.primitives().len()) {
                 (Some(name), 1) => name.to_string(),
                 (Some(name), _) => format!("{name} {k}"),
@@ -237,6 +272,9 @@ impl Loader<'_> {
                 Value::floats(VEC3, &material.emissive_factor()),
                 texture,
                 glow,
+                surface,
+                bumps,
+                Value::float(bumpiness as f64),
             ]));
         }
     }
@@ -295,6 +333,12 @@ unsafe extern "C" fn builtin_load_gltf(_: *const Closure, _: u64, argv: *const V
 
 pub fn builtins() -> Vec<Entry> {
     vec![(
+        "load_image",
+        "fn load_image(path)",
+        "A picture from a .png, .jpg or .hdr file, as an image. A PNG's or a JPEG's colours are from 0 to 1 as the file has them, as `save` writes them; an .hdr file's are amounts of light, which may be far above 1.",
+        1,
+        builtin_load_image,
+    ), (
         "load_gltf",
         "fn load_gltf(path)",
         "The triangles of a glTF 2.0 model (.gltf or .glb), with every node's transform applied: one tuple for each part (name, positions, normals, uvs, indices, color, metallic, roughness, emissive, texture, glow). The package `gltf` gives them names.",

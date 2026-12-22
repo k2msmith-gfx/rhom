@@ -12,3 +12,5 @@ llvm-sys = "211"
 libc = "0.2"
 # glTF models, with their buffers and textures (PNG and JPEG).
 gltf = "1.4"
+# Pictures to read: PNG, JPEG, and Radiance .hdr for the light around a scene.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "hdr"] }

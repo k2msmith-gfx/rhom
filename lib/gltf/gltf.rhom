@@ -24,14 +24,17 @@ pub struct Part {
     emissive: vec3,         // light the part gives off
     texture: any,           // the base colour's image, or none; it multiplies `color`
     glow: any,              // the image of the light given off, or none; it multiplies `emissive`
+    surface: any,           // an image whose green is the roughness and blue the metalness, or none; they multiply `roughness` and `metallic`
+    bumps: any,             // the normal map, or none: each colour is a direction, with red along the texture's x, green along its y, blue out of the surface
+    bumpiness: float,       // how far the normal map tips the normal sideways; 1 as drawn
 }
 
 /// The parts of the glTF model in a file.
 pub fn load(path: str) -> [Part] {
     var parts = [Part]()
     for found in load_gltf(path) {
-        let (name, positions, normals, uvs, indices, color, metallic, roughness, emissive, texture, glow) = found
-        push(parts, Part(name, positions, normals, uvs, indices, color, metallic, roughness, emissive, texture, glow))
+        let (name, positions, normals, uvs, indices, color, metallic, roughness, emissive, texture, glow, surface, bumps, bumpiness) = found
+        push(parts, Part(name, positions, normals, uvs, indices, color, metallic, roughness, emissive, texture, glow, surface, bumps, bumpiness))
     }
     parts
 }

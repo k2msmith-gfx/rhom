@@ -1218,6 +1218,17 @@ let t = Node(1, Node(2, Node(3)), Node(4))
     }
 
     #[test]
+    fn pictures_read_back() {
+        let file = std::env::temp_dir().join(format!("rhom-picture-{}.png", std::process::id()));
+        let path = file.display().to_string();
+        let src = format!("let img = image(3, 2)\nimg[2, 1] = vec4(1, 0.5, 0, 1)\nimg.save(\"{path}\")\nlet back = load_image(\"{path}\")\n(back.width, back.height, back[2, 1].x, back[0, 0].x)");
+        assert_eq!(run(&src), "(3, 2, 1.0, 0.0)");
+        let _ = std::fs::remove_file(&file);
+        assert!(report("load_image(\"tests/nothere.hdr\")").contains("error: there is no file tests/nothere.hdr"));
+        assert!(report("load_image(\"Cargo.toml\")").contains("hint: it reads .png, .jpg and .hdr files"));
+    }
+
+    #[test]
     fn hints_for_mistakes_students_make() {
         for (src, hint) in [
             ("x++", "Rhom has no `++` that adds one: write `x += 1`"),
@@ -1719,7 +1730,7 @@ let t = Node(1, Node(2, Node(3)), Node(4))
     #[test]
     fn gltf_models() {
         for file in ["tests/models/box.gltf", "tests/models/box.glb"] {
-            let src = format!("let parts = load_gltf(\"{file}\")\nlet (name, ps, ns, uvs, ix, color, metal, rough, emit, tex, glow) = parts[0]\nlet (n2, ps2, ns2, uvs2, ix2, c2, m2, r2, e2, tex2, g2) = parts[1]\n(parts.len, name, ps.len, ix.len, ps[0], ns[0], uvs[0], color, metal, rough, emit, tex.width, tex[1, 0], glow, ps2[0], ns2[0], (ix2[0], ix2[1], ix2[2]), tex == tex2)");
+            let src = format!("let parts = load_gltf(\"{file}\")\nlet (name, ps, ns, uvs, ix, color, metal, rough, emit, tex, glow, surface, bumps, bumpiness) = parts[0]\nlet (n2, ps2, ns2, uvs2, ix2, c2, m2, r2, e2, tex2, g2, s2, b2, k2) = parts[1]\n(parts.len, name, ps.len, ix.len, ps[0], ns[0], uvs[0], color, metal, rough, emit, tex.width, tex[1, 0], glow, ps2[0], ns2[0], (ix2[0], ix2[1], ix2[2]), tex == tex2)");
             assert_eq!(
                 run(&src),
                 "(2, \"box\", 24, 36, vec3(3.0, -1.0, 1.0), vec3(1.0, 0.0, 0.0), vec2(0.0, 1.0), vec4(1.0, 0.5, 0.25, 1.0), 0.25, 0.75, vec3(0.0, 0.0, 0.5), 4, vec4(1.0, 0.0, 0.0, 1.0), none, vec3(-0.5, -0.5, 0.5), vec3(-1.0, 0.0, 0.0), (0, 2, 1), true)",

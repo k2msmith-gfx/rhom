@@ -310,6 +310,7 @@ name = "rhom"
 version = "0.1.0"
 dependencies = [
  "gltf",
+ "image",
  "inkwell",
  "libc",
  "llvm-sys",
