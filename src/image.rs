@@ -244,6 +244,15 @@ impl Image {
     }
 
     pub fn describe(&self, module: &str, name: &str) -> Option<Description> {
+        // `m.name`, where m is an import of the module.
+        if let Some((q, rest)) = name.rsplit_once('.') {
+            let target = {
+                let state = self.state();
+                let found = state.globals.modules.get(module)?.qualifiers.get(q).cloned()?;
+                state.globals.qualified(&found, rest)
+            };
+            return self.describe(&target, rest);
+        }
         let _evaluating = gc::active();
         let v = self.global(module, name)?;
         let state = self.state();
@@ -2456,22 +2465,22 @@ let t = Node(1, Node(2, Node(3)), Node(4))
     #[test]
     fn names_and_descriptions() {
         let (_turn, image) = image();
-        image.eval("fn area(r: float) -> float {\n \"The area of a circle.\"\n 3 * r * r\n}\nlet arc = 2\nfn greeting() { \"hello\" }", "t").unwrap();
+        image.eval("/// The area of a circle.\nfn area(r: float) -> float {\n 3 * r * r\n}\nlet arc = 2\nfn greeting() {\n \"hello\"\n 1\n}", "t").unwrap();
         assert_eq!(image.names("main", "ar"), ["arc", "area"]);
         let d = image.describe("main", "area").unwrap();
         assert_eq!((d.kind, d.value.as_str()), ("fn", "<fn area>"));
         assert_eq!(d.signature.as_deref(), Some("fn area(r: float) -> float"));
         assert_eq!(d.doc.as_deref(), Some("The area of a circle."));
-        // A body that is only a string is a value, not a docstring.
+        // A string at the start of a body is only a value.
         assert_eq!(image.describe("main", "greeting").unwrap().doc, None);
         assert_eq!(image.describe("main", "arc").unwrap().value, "2");
         assert_eq!(image.describe("main", "sin").unwrap().signature.as_deref(), Some("fn sin(angle)"));
         assert!(image.describe("main", "PI").unwrap().doc.is_some());
         assert!(image.describe("main", "missing").is_none());
         // `///` lines document the definition after them, and each field of a struct.
-        image.eval("/// A point.\n/// In pixels.\nstruct P {\n /// across\n x: int,\n y: int // not a doc\n //// nor this\n /// down\n z: int = 0\n}\n/// Twice n.\npub fn twice(n: int) -> int { 2 * n }\n/// Also wins over a docstring.\nfn both(n) {\n \"the docstring\"\n n\n}", "t").unwrap();
+        image.eval("/// A point.\n/// In pixels.\nstruct P {\n /// across\n x: int,\n y: int // not a doc\n //// nor this\n /// down\n z: int = 0\n}\n/// Twice n.\npub fn twice(n: int) -> int { 2 * n }\n/// Over a line.\nfn both(n) {\n n\n}", "t").unwrap();
         assert_eq!(image.describe("main", "P").unwrap().doc.as_deref(), Some("A point.\nIn pixels.\n\nx: across\nz: down"));
         assert_eq!(image.describe("main", "twice").unwrap().doc.as_deref(), Some("Twice n."));
-        assert_eq!(image.describe("main", "both").unwrap().doc.as_deref(), Some("Also wins over a docstring."));
+        assert_eq!(image.describe("main", "both").unwrap().doc.as_deref(), Some("Over a line."));
     }
 }

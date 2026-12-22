@@ -26,8 +26,8 @@ fn light() { vec3(0.5, 0.8, 1.0) }
 
 fn background() { vec4(0.08, 0.09, 0.12, 1) }
 
+/// The perspective and the view of the camera, as one matrix.
 fn camera() {
-    "The perspective and the view of the camera, as one matrix."
     let eye = vec3(sin(around) * cos(above), sin(above), cos(around) * cos(above)) * distance
     math.perspective_rh(radians(40), gpu.aspect(), 0.05, 50.0) * math.look_at_rh(eye, vec3(0, 0, 0), vec3(0, 1, 0))
 }
@@ -41,8 +41,8 @@ fn steer() {
     distance = clamp(distance - gpu.wheel() * 0.2, 1.2, 10.0)
 }
 
+/// Open the window and draw until it is closed, or for a number of frames.
 fn run(frames) {
-    "Open the window and draw until it is closed, or for a number of frames."
     let parts = gltf.load(file)
     print("the helmet has", gltf.triangles(parts), "triangles in", parts.len, "part")
     if !gpu.open("Rhom: the Damaged Helmet", 1024, 768) { return 0 }

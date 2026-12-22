@@ -219,17 +219,6 @@ pub fn is_operator(name: &str) -> bool {
     !name.starts_with(|c: char| c.is_alphabetic() || c == '_')
 }
 
-/// A string that opens a function body, with something after it, is the function's docstring.
-fn docstring(def: &FnDef) -> Option<String> {
-    match &def.body.kind {
-        ExprKind::Block(body) if body.len() > 1 => match &body[0].kind {
-            ExprKind::Str(text) => Some(text.clone()),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 // The compiler
 
 /// A compiled expression: its static type and its LLVM value.
@@ -1398,7 +1387,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
             variadic: false,
             ret: rty,
             heading: def.to_string(),
-            doc: def.doc.clone().or_else(|| docstring(def)),
+            doc: def.doc.clone(),
             cell: same.map_or_else(|| Global::new(&generic.name), |c| c.cell),
             signature: id,
             predicted,

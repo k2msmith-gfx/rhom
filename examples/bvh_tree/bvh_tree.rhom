@@ -41,8 +41,8 @@ let nothing = Hit(1e30, 0, 0, -1)
 
 // Building
 
+/// The smallest box around the triangles.
 fn bounds(tris: [Triangle]) -> Box {
-    "The smallest box around the triangles."
     var low = vec3(1e30)
     var high = vec3(-1e30)
     for t in tris {
@@ -58,8 +58,8 @@ fn along(v: vec3, axis: int) -> float {
     if axis == 0 { v.x } else if axis == 1 { v.y } else { v.z }
 }
 
+/// The tree over a list of triangles.
 fn build(tris: [Triangle]) -> Node {
-    "The tree over a list of triangles."
     let box = bounds(tris)
     if tris.len <= 4 { return Node(box, triangles: tris) }
     // Split at the middle of the longest side of the box around the centres.
@@ -88,8 +88,8 @@ fn build(tris: [Triangle]) -> Node {
     Node(box, left: build(left), right: build(right))
 }
 
+/// How many nodes the tree has.
 fn count(node: Node) -> int {
-    "How many nodes the tree has."
     if node.left == none { 1 } else { 1 + count(node.left) + count(node.right) }
 }
 
@@ -99,8 +99,9 @@ fn depth(node: Node) -> int {
 
 // Searching
 
+/// How far along the ray it goes into the box, or -1 if it misses the box
+/// before `far`.
 fn enters(box: Box, o: vec3, d: vec3, far: float) -> float {
-    "How far along the ray it goes into the box, or -1 if it misses the box before `far`."
     let t0 = (box.low - o) / d
     let t1 = (box.high - o) / d
     let enter = max(max(min(t0.x, t1.x), min(t0.y, t1.y)), max(min(t0.z, t1.z), 0.0))
@@ -108,8 +109,9 @@ fn enters(box: Box, o: vec3, d: vec3, far: float) -> float {
     if enter <= leave { enter } else { -1.0 }
 }
 
+/// The hit on this triangle if it is nearer than `best`, or else `best`: Möller
+/// and Trumbore's test.
 fn hit_triangle(tri: Triangle, o: vec3, d: vec3, best: Hit) -> Hit {
-    "The hit on this triangle if it is nearer than `best`, or else `best`: Möller and Trumbore's test."
     let ab = tri.b - tri.a
     let ac = tri.c - tri.a
     let p = cross(d, ac)
@@ -125,8 +127,9 @@ fn hit_triangle(tri: Triangle, o: vec3, d: vec3, best: Hit) -> Hit {
     if t > 0.0001 && t < best.t { Hit(t, u, v, tri.number) } else { best }
 }
 
+/// The nearest hit in this part of the tree, if it is nearer than `best`;
+/// otherwise `best`. The ray is known to go into the node's box.
 fn search(node: Node, o: vec3, d: vec3, best: Hit) -> Hit {
-    "The nearest hit in this part of the tree, if it is nearer than `best`; otherwise `best`. The ray is known to go into the node's box."
     if node.left == none {
         var found = best
         for tri in node.triangles { found = hit_triangle(tri, o, d, found) }
@@ -150,15 +153,15 @@ fn search(node: Node, o: vec3, d: vec3, best: Hit) -> Hit {
     found
 }
 
+/// The first triangle the ray meets, or `nothing`.
 fn hit(root: Node, o: vec3, d: vec3) -> Hit {
-    "The first triangle the ray meets, or `nothing`."
     if enters(root.box, o, d, 1e30) < 0 { nothing } else { search(root, o, d, nothing) }
 }
 
 // Checking it, and timing it against the package `bvh`
 
+/// A ray towards the middle of the helmet, from around it.
 fn ray(i: int) {
-    "A ray towards the middle of the helmet, from around it."
     let a = float(i) * 2.39996
     let b = sin(float(i) * 0.7) * 1.2
     let o = vec3(sin(a) * cos(b), sin(b), cos(a) * cos(b)) * 4.0

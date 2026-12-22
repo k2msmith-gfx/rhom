@@ -40,8 +40,8 @@ fn show(window, picture) {
     sdl.SDL_UpdateWindowSurface(window)
 }
 
+/// Open the window and draw until it is closed, or for a number of frames.
 fn run(frames) {
-    "Open the window and draw until it is closed, or for a number of frames."
     if !sdl.SDL_Init(sdl.SDL_INIT_VIDEO) { return "SDL would not start: " ++ sdl.SDL_GetError() }
     let img = image(480, 320)
     let window = sdl.SDL_CreateWindow("Rhom", img.width, img.height, 0)

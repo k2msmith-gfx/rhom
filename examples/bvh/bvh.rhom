@@ -41,8 +41,8 @@ fn part(v: vec3, axis: int) -> float {
     if axis == 0 { v.x } else if axis == 1 { v.y } else { v.z }
 }
 
+/// Half the surface area of a box, or 0 for an empty one.
 fn area(low: vec3, high: vec3) -> float {
-    "Half the surface area of a box, or 0 for an empty one."
     let d = high - low
     if d.x < 0 || d.y < 0 || d.z < 0 { 0.0 } else { d.x * d.y + d.y * d.z + d.z * d.x }
 }
@@ -51,8 +51,9 @@ fn bin(c: float, start: float, scale: float, bins: int) -> int {
     max(0, min(int((c - start) * scale), bins - 1))
 }
 
+/// The tree for a mesh: `points`, and `indices` of which each three name a
+/// triangle's corners.
 pub fn build(points: [vec3], indices: [int]) -> Bvh {
-    "The tree for a mesh: `points`, and `indices` of which each three name a triangle's corners."
     let n = indices.len / 3
     let bins = 16        // the places a split may go, along each axis
     // Each triangle's box and centre.
@@ -207,13 +208,14 @@ pub fn build(points: [vec3], indices: [int]) -> Bvh {
     Bvh(a, ab, ac, order, low, high, first, count)
 }
 
+/// Room for a search to keep the boxes it has still to look in. Each thread
+/// needs its own.
 pub fn stack() -> [int] {
-    "Room for a search to keep the boxes it has still to look in. Each thread needs its own."
     [int](128, 0)
 }
 
+/// How many boxes deep the tree goes.
 pub fn depth(tree: Bvh) -> int {
-    "How many boxes deep the tree goes."
     var deepest = 0
     var nodes = [int]()
     var levels = [int]()
@@ -233,8 +235,9 @@ pub fn depth(tree: Bvh) -> int {
     deepest
 }
 
+/// How far along the ray it enters a box, or -1 if it misses the box before
+/// `far`.
 fn enter(low: vec3, high: vec3, o: vec3, inv: vec3, far: float) -> float {
-    "How far along the ray it enters a box, or -1 if it misses the box before `far`."
     let t0 = (low - o) * inv
     let t1 = (high - o) * inv
     let near = min(t0, t1)
@@ -244,8 +247,10 @@ fn enter(low: vec3, high: vec3, o: vec3, inv: vec3, far: float) -> float {
     if a <= b { a } else { -1.0 }
 }
 
+/// The first triangle the ray meets before `far`, as its place in the tree's
+/// order, or -1. Then `found` holds how far along the ray, and the triangle's
+/// two barycentric coordinates u and v.
 pub fn nearest(tree: Bvh, o: vec3, d: vec3, far: float, var stack: [int], var found: [float]) -> int {
-    "The first triangle the ray meets before `far`, as its place in the tree's order, or -1. Then `found` holds how far along the ray, and the triangle's two barycentric coordinates u and v."
     let inv = vec3(1.0) / d
     var best = -1
     var near = far
@@ -305,8 +310,9 @@ pub fn nearest(tree: Bvh, o: vec3, d: vec3, far: float, var stack: [int], var fo
     best
 }
 
+/// Whether any triangle is in the way of the ray before `far`: for shadows,
+/// where which one does not matter.
 pub fn blocked(tree: Bvh, o: vec3, d: vec3, far: float, var stack: [int]) -> bool {
-    "Whether any triangle is in the way of the ray before `far`: for shadows, where which one does not matter."
     let inv = vec3(1.0) / d
     if enter(tree.low[0], tree.high[0], o, inv, far) < 0 { return false }
     stack[0] = 0

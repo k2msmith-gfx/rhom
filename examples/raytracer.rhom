@@ -22,8 +22,8 @@ pub fn scene() -> [Sphere] {
     ]
 }
 
+/// How far along the ray the sphere is, or -1 if the ray misses it.
 fn hit(s: Sphere, origin: vec3, dir: vec3) -> float {
-    "How far along the ray the sphere is, or -1 if the ray misses it."
     let oc = origin - s.center
     let b = dot(oc, dir)
     let d = b * b - dot(oc, oc) + s.radius * s.radius
@@ -32,8 +32,8 @@ fn hit(s: Sphere, origin: vec3, dir: vec3) -> float {
     if t > 0.001 { t } else { -1.0 }
 }
 
+/// The index of the first sphere the ray meets, or -1.
 fn nearest(spheres: [Sphere], origin: vec3, dir: vec3) -> int {
-    "The index of the first sphere the ray meets, or -1."
     var best: int = -1
     var near: float = 1e30
     for i in 0..spheres.len {
@@ -50,8 +50,9 @@ fn sky(dir: vec3) -> vec3 {
     mix(vec3(1, 1, 1), vec3(0.45, 0.65, 1.0), 0.5 * (dir.y + 1))
 }
 
+/// The colour of a surface, given where the light is and whether it reaches the
+/// surface.
 fn shade(color: vec3, normal: vec3, light: vec3, lit: bool) -> vec3 {
-    "The colour of a surface, given where the light is and whether it reaches the surface."
     let direct = if lit { max(dot(normal, light), 0.0) } else { 0.0 }
     color * (0.2 + 0.8 * direct)
 }
@@ -88,8 +89,8 @@ pub fn render(spheres: [Sphere], img: image, time: float) {
     })
 }
 
+/// Draw the picture again and again, with the light going round.
 fn animate(frames: int) {
-    "Draw the picture again and again, with the light going round."
     let img = image(480, 320)
     let spheres = scene()
     for frame in 0..frames {

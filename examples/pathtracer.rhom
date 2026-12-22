@@ -112,8 +112,8 @@ fn hit_box(s: Shape, o: vec3, d: vec3) -> float {
     if enter > 0.0001 { enter } else { leave }
 }
 
+/// How far along the ray the shape is, or -1 if the ray misses it.
 fn hit(s: Shape, o: vec3, d: vec3) -> float {
-    "How far along the ray the shape is, or -1 if the ray misses it."
     if s.kind == 0 {
         hit_plane(s, o, d)
     } else if s.kind == 1 {
@@ -125,8 +125,8 @@ fn hit(s: Shape, o: vec3, d: vec3) -> float {
     }
 }
 
+/// The outward normal of a shape at a point on it.
 fn normal_at(s: Shape, p: vec3) -> vec3 {
-    "The outward normal of a shape at a point on it."
     if s.kind == 0 { return s.b }
     if s.kind == 1 { return (p - s.a) / s.r }
     if s.kind == 2 {
@@ -144,8 +144,8 @@ fn normal_at(s: Shape, p: vec3) -> vec3 {
     vec3(0, 0, if local.z > 0 { 1 } else { -1 })
 }
 
+/// The index of the first shape the ray meets, or -1.
 fn nearest(shapes: [Shape], o: vec3, d: vec3) -> int {
-    "The index of the first shape the ray meets, or -1."
     var best = -1
     var near = 1e30
     for i in 0..shapes.len {
@@ -158,8 +158,8 @@ fn nearest(shapes: [Shape], o: vec3, d: vec3) -> int {
     best
 }
 
+/// The indices of the shapes that give light.
 fn lamps(shapes: [Shape]) -> [int] {
-    "The indices of the shapes that give light."
     var found = [int]()
     for i in 0..shapes.len {
         if length(shapes[i].emit) > 0 { push(found, i) }
@@ -169,16 +169,17 @@ fn lamps(shapes: [Shape]) -> [int] {
 
 // Directions
 
+/// A direction given in a frame whose z axis is w.
 fn around(w: vec3, v: vec3) -> vec3 {
-    "A direction given in a frame whose z axis is w."
     let other = if abs(w.x) > 0.9 { vec3(0, 1, 0) } else { vec3(1, 0, 0) }
     let t = normalize(cross(other, w))
     let b = cross(w, t)
     t * v.x + b * v.y + w * v.z
 }
 
+/// A random direction off a dull surface: more of them near the normal, as
+/// light scatters.
 fn bounce(n: vec3, u1: float, u2: float) -> vec3 {
-    "A random direction off a dull surface: more of them near the normal, as light scatters."
     let r = sqrt(u1)
     let phi = 6.283185307 * u2
     around(n, vec3(r * cos(phi), r * sin(phi), sqrt(1 - u1)))
@@ -188,8 +189,9 @@ fn sky(d: vec3) -> vec3 {
     mix(vec3(0.02, 0.02, 0.025), vec3(0.05, 0.07, 0.12), 0.5 * (d.y + 1))
 }
 
+/// The light that reaches a dull point from one lamp, along a random ray to it,
+/// as a share of the lamp's colour.
 fn from_lamp(shapes: [Shape], which: int, p: vec3, n: vec3, u1: float, u2: float) -> vec3 {
-    "The light that reaches a dull point from one lamp, along a random ray to it, as a share of the lamp's colour."
     let lamp = shapes[which]
     let to = lamp.a - p
     let far = dot(to, to)
@@ -208,8 +210,8 @@ fn from_lamp(shapes: [Shape], which: int, p: vec3, n: vec3, u1: float, u2: float
     lamp.emit * (facing * 2 * (1 - edge))
 }
 
+/// The light that comes back along one path.
 fn radiance(shapes: [Shape], lights: [int], start: vec3, toward: vec3, depth: int) -> vec3 {
-    "The light that comes back along one path."
     var o = start
     var d = toward
     var light = vec3(0)
@@ -258,8 +260,8 @@ fn radiance(shapes: [Shape], lights: [int], start: vec3, toward: vec3, depth: in
     light
 }
 
+/// From light to a screen's colours: bright parts eased, then the gamma curve.
 fn tonemap(c: vec3) -> vec3 {
-    "From light to a screen's colours: bright parts eased, then the gamma curve."
     let curved = clamp((c * (c * 2.51 + vec3(0.03))) / (c * (c * 2.43 + vec3(0.59)) + vec3(0.14)), 0, 1)
     vec3(pow(curved.x, 0.4545), pow(curved.y, 0.4545), pow(curved.z, 0.4545))
 }

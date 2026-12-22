@@ -159,8 +159,9 @@ var told = false
 
 // The window
 
+/// The window as WebGPU wants it described, which differs from system to
+/// system.
 fn window_source() {
-    "The window as WebGPU wants it described, which differs from system to system."
     let driver = sdl.SDL_GetCurrentVideoDriver()
     if driver == "cocoa" {
         metal = sdl.SDL_Metal_CreateView(window)
@@ -182,8 +183,9 @@ fn window_source() {
     none
 }
 
+/// Tell the surface the size of the window, and make a depth buffer of that
+/// size.
 fn configure() {
-    "Tell the surface the size of the window, and make a depth buffer of that size."
     var usage = wgpu.WGPUTextureUsage_RenderAttachment
     if can_copy { usage = usage + wgpu.WGPUTextureUsage_CopySrc }
     wgpu.wgpuSurfaceConfigure(surface, wgpu.WGPUSurfaceConfiguration(
@@ -211,8 +213,9 @@ fn give_up(why) {
     false
 }
 
+/// Open the window and get the graphics card ready. True if it worked; if not,
+/// the reason is printed.
 pub fn open(title, width, height, resizable = true) {
-    "Open the window and get the graphics card ready. True if it worked; if not, the reason is printed."
     if window != none {
         say("a window is already open; call `gpu.close()` before opening another")
         return false
@@ -276,8 +279,8 @@ pub fn open(title, width, height, resizable = true) {
     true
 }
 
+/// Close the window and give back everything that was made.
 pub fn close() {
-    "Close the window and give back everything that was made."
     if window == none { return none }
     if pass != none { end() }
     if card != none {
@@ -341,8 +344,9 @@ fn resized(width, height) {
     configure()
 }
 
+/// Call once for every picture: it reads the keys and the mouse, and is false
+/// once the window is to close.
 pub fn running() {
-    "Call once for every picture: it reads the keys and the mouse, and is false once the window is to close."
     if window == none || card == none { return false }
     wheel_turned = 0.0
     while sdl.SDL_PollEvent(event) {
@@ -373,92 +377,97 @@ pub fn running() {
     !closing
 }
 
+/// Make `running` false from now on, as closing the window does.
 pub fn stop() {
-    "Make `running` false from now on, as closing the window does."
     closing = true
 }
 
+/// Whether the Esc key closes the window. It does unless this is given false.
 pub fn escape_closes(yes) {
-    "Whether the Esc key closes the window. It does unless this is given false."
     escape = yes
 }
 
+/// Seconds since the window opened, as of the last `running`.
 pub fn time() {
-    "Seconds since the window opened, as of the last `running`."
     now
 }
 
+/// Seconds between the last two pictures: multiply a speed by it to move
+/// evenly.
 pub fn step() {
-    "Seconds between the last two pictures: multiply a speed by it to move evenly."
     took
 }
 
+/// How many pictures have been started: the number of times `running` was
+/// called.
 pub fn frame() {
-    "How many pictures have been started: the number of times `running` was called."
     count
 }
 
+/// The width of the window in pixels.
 pub fn width() {
-    "The width of the window in pixels."
     wide
 }
 
+/// The height of the window in pixels.
 pub fn height() {
-    "The height of the window in pixels."
     high
 }
 
+/// Width divided by height, which a perspective matrix asks for.
 pub fn aspect() {
-    "Width divided by height, which a perspective matrix asks for."
     if high == 0 { 1.0 } else { float(wide) / high }
 }
 
+/// Change the title of the window.
 pub fn title(text) {
-    "Change the title of the window."
     if window != none { sdl.SDL_SetWindowTitle(window, text) }
     none
 }
 
+/// Whether a key is held down: `gpu.key(gpu.KEY_W)`.
 pub fn key(code) {
-    "Whether a key is held down: `gpu.key(gpu.KEY_W)`."
     keys != none && code >= 0 && code < 512 && read_u8(keys, code) == 1
 }
 
+/// Where the mouse is, as a vec2 from (0, 0) at the top left of the window.
 pub fn mouse() {
-    "Where the mouse is, as a vec2 from (0, 0) at the top left of the window."
     vec2(mouse_x, mouse_y)
 }
 
+/// Whether a mouse button is held down: 1 is the left one, 2 the middle, 3 the
+/// right.
 pub fn button(which) {
-    "Whether a mouse button is held down: 1 is the left one, 2 the middle, 3 the right."
     buttons != none && which >= 0 && which < 8 && read_u8(buttons, which) == 1
 }
 
+/// How far the wheel turned since the picture before, positive away from you.
 pub fn wheel() {
-    "How far the wheel turned since the picture before, positive away from you."
     wheel_turned
 }
 
+/// The WebGPU device, for the functions of the package `wgpu`.
 pub fn device() {
-    "The WebGPU device, for the functions of the package `wgpu`."
     card
 }
 
+/// The WebGPU queue, for the functions of the package `wgpu`.
 pub fn queue() {
-    "The WebGPU queue, for the functions of the package `wgpu`."
     line
 }
 
+/// The WebGPU texture format of the window.
 pub fn surface_format() {
-    "The WebGPU texture format of the window."
     format
 }
 
 // Pipelines
 
+/// Make a shader ready to draw with. `attributes` says how the numbers of a
+/// vertex divide, as in `[3, 3]`; `uniforms` (and textures) are bound in their
+/// order, from @binding(0).
 pub fn pipeline(shader, attributes = [], uniforms = [], vertex = "vertex", fragment = "fragment",
                 depth = true, cull = false, blend = false, lines = false) {
-    "Make a shader ready to draw with. `attributes` says how the numbers of a vertex divide, as in `[3, 3]`; `uniforms` (and textures) are bound in their order, from @binding(0)."
     if card == none {
         say("open the window with `gpu.open` before making a pipeline")
         return none
@@ -526,8 +535,11 @@ pub fn pipeline(shader, attributes = [], uniforms = [], vertex = "vertex", fragm
     if group == none { none } else { Pipeline(handle, stride, group) }
 }
 
+/// Uniforms and textures for one draw, when a pipeline draws several things
+/// that each have their own: the third value of `draw`. They are bound in their
+/// order from @binding(0); a texture takes two places, the texture and its
+/// sampler.
 pub fn bindings(pipeline, uniforms) {
-    "Uniforms and textures for one draw, when a pipeline draws several things that each have their own: the third value of `draw`. They are bound in their order from @binding(0); a texture takes two places, the texture and its sampler."
     if pipeline == none || uniforms.len == 0 { return none }
     var entries: any = []
     for u in uniforms {
@@ -575,8 +587,10 @@ fn index_buffer(indices) {
     buffer
 }
 
+/// Put vertices on the card: `numbers` is every vertex's numbers, one vertex
+/// after another. With `indices`, each three of them name the vertices of a
+/// triangle.
 pub fn mesh(numbers, indices = none) {
-    "Put vertices on the card: `numbers` is every vertex's numbers, one vertex after another. With `indices`, each three of them name the vertices of a triangle."
     if card == none {
         say("open the window with `gpu.open` before making a mesh")
         return none
@@ -588,8 +602,9 @@ pub fn mesh(numbers, indices = none) {
     made
 }
 
+/// As `mesh`, from memory that already holds the vertices as C floats:
+/// `gpu.mesh_from(points.ptr, points.bytes)` for an array of vec3.
 pub fn mesh_from(p, bytes, indices = none) {
-    "As `mesh`, from memory that already holds the vertices as C floats: `gpu.mesh_from(points.ptr, points.bytes)` for an array of vec3."
     if card == none {
         say("open the window with `gpu.open` before making a mesh")
         return none
@@ -598,15 +613,17 @@ pub fn mesh_from(p, bytes, indices = none) {
     if indices == none { Mesh(buffer, bytes, none, 0) } else { Mesh(buffer, bytes, index_buffer(indices), indices.len) }
 }
 
+/// A mesh of `count` vertices with no numbers, for a shader that works its
+/// vertices out from their index.
 pub fn vertices(count) {
-    "A mesh of `count` vertices with no numbers, for a shader that works its vertices out from their index."
     Mesh(none, 0, none, count)
 }
 
 // Uniforms
 
+/// Room on the card for a value that a shader reads: 64 bytes for a mat4, 16
+/// for a vec4, `size_of(Scene)` for a struct.
 pub fn uniform(bytes) {
-    "Room on the card for a value that a shader reads: 64 bytes for a mat4, 16 for a vec4, `size_of(Scene)` for a struct."
     if card == none {
         say("open the window with `gpu.open` before making a uniform")
         return none
@@ -616,8 +633,8 @@ pub fn uniform(bytes) {
     Uniform(buffer_of(none, size, wgpu.WGPUBufferUsage_Uniform), size)
 }
 
+/// Set a uniform from memory.
 pub fn write_bytes(to, p, bytes) {
-    "Set a uniform from memory."
     if to == none || card == none { return none }
     if bytes > to.bytes {
         say("this value takes " ++ str(bytes) ++ " bytes, but the uniform was made with " ++ str(to.bytes) ++ "; make it larger with `gpu.uniform`")
@@ -627,8 +644,9 @@ pub fn write_bytes(to, p, bytes) {
     none
 }
 
+/// Set a uniform: to a mat4, a vec4, a vec3, a vec2, a number, or a struct
+/// whose fields have C types.
 pub fn write(to, value: mat4) {
-    "Set a uniform: to a mat4, a vec4, a vec3, a vec2, a number, or a struct whose fields have C types."
     write_bytes(to, value.ptr, 64)
 }
 
@@ -655,8 +673,9 @@ pub fn write(to, value) {
 
 // A picture
 
+/// Start a picture, cleared to a colour. False when the window has nothing to
+/// draw in just now; then skip the picture.
 pub fn begin(clear = vec4(0, 0, 0, 1)) {
-    "Start a picture, cleared to a colour. False when the window has nothing to draw in just now; then skip the picture."
     if card == none { return false }
     if pass != none {
         say("`gpu.begin` was called twice without `gpu.end` between")
@@ -690,8 +709,9 @@ pub fn begin(clear = vec4(0, 0, 0, 1)) {
     true
 }
 
+/// Draw a mesh with a pipeline, between `begin` and `end`. Without `bindings`
+/// the pipeline's own uniforms are used.
 pub fn draw(pipeline, mesh, bindings = none, instances = 1) {
-    "Draw a mesh with a pipeline, between `begin` and `end`. Without `bindings` the pipeline's own uniforms are used."
     if pass == none {
         say("`gpu.draw` goes between `gpu.begin` and `gpu.end`")
         return none
@@ -748,8 +768,9 @@ fn send() {
     true
 }
 
+/// The picture drawn so far, as an image whose colours are the ones on the
+/// screen. Call it after the draws and before `gpu.end`.
 pub fn capture() {
-    "The picture drawn so far, as an image whose colours are the ones on the screen. Call it after the draws and before `gpu.end`."
     if pass == none {
         say("`gpu.capture` goes after the draws and before `gpu.end`")
         return none
@@ -793,8 +814,8 @@ pub fn capture() {
     out
 }
 
+/// Finish the picture and show it.
 pub fn end() {
-    "Finish the picture and show it."
     if encoder == none { return none }
     if pass != none { finish_pass() }
     if !sent { send() }
@@ -827,8 +848,10 @@ fn image_bytes(img: image, p: any) {
     }
 }
 
+/// Put an image on the card for a shader to read. In `uniforms` or `bindings`
+/// it takes two places: the texture, then its sampler, as `texture_2d<f32>` and
+/// `sampler` in WGSL.
 pub fn texture(img, smooth = true, repeat = true) {
-    "Put an image on the card for a shader to read. In `uniforms` or `bindings` it takes two places: the texture, then its sampler, as `texture_2d<f32>` and `sampler` in WGSL."
     if card == none {
         say("open the window with `gpu.open` before making a texture")
         return none
@@ -924,8 +947,9 @@ fn vertex_numbers(positions: [vec3], normals: [vec3], uvs: [vec2], p: any) {
     }
 }
 
+/// Put the parts of a model on the card, with their textures:
+/// `gpu.model(gltf.load("helmet.glb"))`. Draw it with `draw_model`.
 pub fn model(parts) {
-    "Put the parts of a model on the card, with their textures: `gpu.model(gltf.load(\"helmet.glb\"))`. Draw it with `draw_model`."
     if card == none {
         say("open the window with `gpu.open` before making a model")
         return none
@@ -956,8 +980,11 @@ pub fn model(parts) {
     Model(pieces, scene)
 }
 
+/// Draw a model between `begin` and `end`: `camera` is the projection times the
+/// view, `place` moves the model into the scene, and `light` is the direction
+/// the light comes from. A model is drawn once in each picture; for two copies,
+/// make it twice.
 pub fn draw_model(model, camera, place = mat4(), light = vec3(0.4, 1.0, 0.6)) {
-    "Draw a model between `begin` and `end`: `camera` is the projection times the view, `place` moves the model into the scene, and `light` is the direction the light comes from. A model is drawn once in each picture; for two copies, make it twice."
     if model == none { return none }
     write(model.scene, ModelScene(camera, place, vec4(light, 0)))
     for piece in model.pieces { draw(model_pipeline, piece.mesh, bindings: piece.group) }

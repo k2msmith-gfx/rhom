@@ -278,7 +278,7 @@ mod tests {
         let ask = |request: &str| session.handle(&read_datum(request).unwrap().0);
 
         assert_eq!(ask("(:op eval :id 1 :code \"print(\\\"hi\\\", 2)\\n1 + 2\")"), "(:id 1 :status ok :value \"3\" :output \"hi 2\\n\")");
-        assert_eq!(ask("(:op \"eval\" :id 2 :code \"fn area(r) {\\n \\\"Circle area.\\\"\\n 3 * r * r\\n}\")"), "(:id 2 :status ok :value \"area\" :output \"\")");
+        assert_eq!(ask("(:op \"eval\" :id 2 :code \"/// Circle area.\\nfn area(r) {\\n 3 * r * r\\n}\")"), "(:id 2 :status ok :value \"area\" :output \"\")");
         assert_eq!(ask("(:op eval :id 3 :code \"let k = 2\")"), "(:id 3 :status ok :value \"\" :output \"\")");
         // What was printed before the failure travels with the error. The report points into the
         // text that defined `area`, which was an earlier request.

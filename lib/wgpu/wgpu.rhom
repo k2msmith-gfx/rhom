@@ -35,13 +35,13 @@
 
 lib wgpu = "wgpu_native"
 
+/// The WGPUStringView of a str. `none` gives the view of no text.
 pub fn wgpu_view(text) {
-    "The WGPUStringView of a str. `none` gives the view of no text."
     WGPUStringView(text, WGPU_STRLEN)
 }
 
+/// The str of a WGPUStringViewFromC, which a callback is given.
 pub fn wgpu_text(view) {
-    "The str of a WGPUStringViewFromC, which a callback is given."
     if view.data == none { "" } else { read_text(view.data, view.length) }
 }
 

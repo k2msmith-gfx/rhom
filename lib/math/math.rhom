@@ -27,63 +27,64 @@
 
 // Matrices that move, scale and turn
 
+/// The mat4 whose four columns are these.
 pub fn from_cols(x: vec4, y: vec4, z: vec4, w: vec4) -> mat4 {
-    "The mat4 whose four columns are these."
     mat4(x, y, z, w)
 }
 
+/// Column i of a mat4, from 0 to 3.
 pub fn col(m: mat4, i: int) -> vec4 {
-    "Column i of a mat4, from 0 to 3."
     m[i]
 }
 
+/// Row i of a mat4, from 0 to 3.
 pub fn row(m: mat4, i: int) -> vec4 {
-    "Row i of a mat4, from 0 to 3."
     vec4(m[0, i], m[1, i], m[2, i], m[3, i])
 }
 
+/// The 16 numbers of a mat4, column by column.
 pub fn to_cols_array(m: mat4) {
-    "The 16 numbers of a mat4, column by column."
     var out = []
     for c in 0..4 { for r in 0..4 { push(out, m[c, r]) } }
     out
 }
 
+/// The mat4 that moves a point by offset.
 pub fn from_translation(offset: vec3) -> mat4 {
-    "The mat4 that moves a point by offset."
     translate(offset)
 }
 
+/// The mat4 that scales by factor.x along x, factor.y along y and factor.z
+/// along z.
 pub fn from_scale(factor: vec3) -> mat4 {
-    "The mat4 that scales by factor.x along x, factor.y along y and factor.z along z."
     scale(factor)
 }
 
+/// The mat4 that turns by angle around the x axis.
 pub fn from_rotation_x(angle: float) -> mat4 {
-    "The mat4 that turns by angle around the x axis."
     let (s, c) = (sin(angle), cos(angle))
     mat4(1, 0, 0, 0, 0, c, s, 0, 0, -s, c, 0, 0, 0, 0, 1)
 }
 
+/// The mat4 that turns by angle around the y axis.
 pub fn from_rotation_y(angle: float) -> mat4 {
-    "The mat4 that turns by angle around the y axis."
     let (s, c) = (sin(angle), cos(angle))
     mat4(c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1)
 }
 
+/// The mat4 that turns by angle around the z axis.
 pub fn from_rotation_z(angle: float) -> mat4 {
-    "The mat4 that turns by angle around the z axis."
     let (s, c) = (sin(angle), cos(angle))
     mat4(c, s, 0, 0, -s, c, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)
 }
 
+/// The mat4 that turns by angle around axis, which must have length 1.
 pub fn from_axis_angle(axis: vec3, angle: float) -> mat4 {
-    "The mat4 that turns by angle around axis, which must have length 1."
     rotate(angle, axis)
 }
 
+/// The mat4 that turns as the quat does.
 pub fn from_quat(rotation: quat) -> mat4 {
-    "The mat4 that turns as the quat does."
     let (x, y, z, w) = (rotation.x, rotation.y, rotation.z, rotation.w)
     let (x2, y2, z2) = (x + x, y + y, z + z)
     mat4(1 - (y * y2 + z * z2), x * y2 + w * z2, x * z2 - w * y2, 0,
@@ -92,20 +93,22 @@ pub fn from_quat(rotation: quat) -> mat4 {
          0, 0, 0, 1)
 }
 
+/// The mat4 that turns, then moves.
 pub fn from_rotation_translation(rotation: quat, translation: vec3) -> mat4 {
-    "The mat4 that turns, then moves."
     let m = from_quat(rotation)
     mat4(m[0], m[1], m[2], vec4(translation, 1))
 }
 
+/// The mat4 that scales, then turns, then moves: the place of an object in the
+/// world.
 pub fn from_scale_rotation_translation(scale: vec3, rotation: quat, translation: vec3) -> mat4 {
-    "The mat4 that scales, then turns, then moves: the place of an object in the world."
     let m = from_quat(rotation)
     mat4(m[0] * scale.x, m[1] * scale.y, m[2] * scale.z, vec4(translation, 1))
 }
 
+/// The scale, the rotation and the translation that a mat4 was made from, as
+/// (vec3, quat, vec3).
 pub fn to_scale_rotation_translation(m: mat4) {
-    "The scale, the rotation and the translation that a mat4 was made from, as (vec3, quat, vec3)."
     let sign = if determinant(m) < 0 { -1.0 } else { 1.0 }
     let s = vec3(length(m[0].xyz) * sign, length(m[1].xyz), length(m[2].xyz))
     let turned = mat4(vec4(m[0].xyz / s.x, 0), vec4(m[1].xyz / s.y, 0), vec4(m[2].xyz / s.z, 0), vec4(0, 0, 0, 1))
@@ -114,44 +117,45 @@ pub fn to_scale_rotation_translation(m: mat4) {
 
 // Applying a matrix
 
+/// Where the matrix puts a point: turned, scaled and moved.
 pub fn transform_point3(m: mat4, point: vec3) -> vec3 {
-    "Where the matrix puts a point: turned, scaled and moved."
     (m * vec4(point, 1)).xyz
 }
 
+/// What the matrix makes of a direction: turned and scaled, not moved.
 pub fn transform_vector3(m: mat4, direction: vec3) -> vec3 {
-    "What the matrix makes of a direction: turned and scaled, not moved."
     (m * vec4(direction, 0)).xyz
 }
 
+/// Where a perspective matrix puts a point, after the division that gives
+/// perspective.
 pub fn project_point3(m: mat4, point: vec3) -> vec3 {
-    "Where a perspective matrix puts a point, after the division that gives perspective."
     let p = m * vec4(point, 1)
     p.xyz / p.w
 }
 
 // Cameras
 
+/// The view matrix of a camera at eye that looks along direction.
 pub fn look_to_rh(eye: vec3, direction: vec3, up: vec3) -> mat4 {
-    "The view matrix of a camera at eye that looks along direction."
     let f = normalize(direction)
     let s = normalize(cross(f, up))
     let u = cross(s, f)
     mat4(s.x, u.x, -f.x, 0, s.y, u.y, -f.y, 0, s.z, u.z, -f.z, 0, -dot(eye, s), -dot(eye, u), dot(eye, f), 1)
 }
 
+/// The view matrix of a camera at eye that looks at target.
 pub fn look_at_rh(eye: vec3, target: vec3, up: vec3) -> mat4 {
-    "The view matrix of a camera at eye that looks at target."
     look_to_rh(eye, target - eye, up)
 }
 
+/// As look_to_rh, for a left-handed space.
 pub fn look_to_lh(eye: vec3, direction: vec3, up: vec3) -> mat4 {
-    "As look_to_rh, for a left-handed space."
     look_to_rh(eye, -direction, up)
 }
 
+/// As look_at_rh, for a left-handed space.
 pub fn look_at_lh(eye: vec3, target: vec3, up: vec3) -> mat4 {
-    "As look_at_rh, for a left-handed space."
     look_to_rh(eye, eye - target, up)
 }
 
@@ -161,77 +165,80 @@ fn lens(fov_y: float, aspect: float, zz: float, zw: float, wz: float) -> mat4 {
     mat4(h / aspect, 0, 0, 0, 0, h, 0, 0, 0, 0, zz, zw, 0, 0, wz, 0)
 }
 
+/// A perspective matrix: fov_y is the angle from bottom to top, aspect is width
+/// / height.
 pub fn perspective_rh(fov_y: float, aspect: float, near: float, far: float) -> mat4 {
-    "A perspective matrix: fov_y is the angle from bottom to top, aspect is width / height."
     lens(fov_y, aspect, far / (near - far), -1, near * far / (near - far))
 }
 
+/// As perspective_rh, for a left-handed space.
 pub fn perspective_lh(fov_y: float, aspect: float, near: float, far: float) -> mat4 {
-    "As perspective_rh, for a left-handed space."
     lens(fov_y, aspect, far / (far - near), 1, -near * far / (far - near))
 }
 
+/// As perspective_rh, with OpenGL's depth from -1 to 1.
 pub fn perspective_rh_gl(fov_y: float, aspect: float, near: float, far: float) -> mat4 {
-    "As perspective_rh, with OpenGL's depth from -1 to 1."
     lens(fov_y, aspect, (near + far) / (near - far), -1, 2 * near * far / (near - far))
 }
 
+/// A perspective matrix with nothing too far away to be seen.
 pub fn perspective_infinite_rh(fov_y: float, aspect: float, near: float) -> mat4 {
-    "A perspective matrix with nothing too far away to be seen."
     lens(fov_y, aspect, -1, -1, -near)
 }
 
+/// As perspective_infinite_rh, with depth 1 at near and 0 far away, which keeps
+/// distant depths apart.
 pub fn perspective_infinite_reverse_rh(fov_y: float, aspect: float, near: float) -> mat4 {
-    "As perspective_infinite_rh, with depth 1 at near and 0 far away, which keeps distant depths apart."
     lens(fov_y, aspect, 0, -1, near)
 }
 
+/// A view without perspective of the box between these six planes.
 pub fn orthographic_rh(left: float, right: float, bottom: float, top: float, near: float, far: float) -> mat4 {
-    "A view without perspective of the box between these six planes."
     let (w, h, d) = (1 / (right - left), 1 / (top - bottom), 1 / (near - far))
     mat4(2 * w, 0, 0, 0, 0, 2 * h, 0, 0, 0, 0, d, 0, -(left + right) * w, -(top + bottom) * h, d * near, 1)
 }
 
+/// As orthographic_rh, with OpenGL's depth from -1 to 1.
 pub fn orthographic_rh_gl(left: float, right: float, bottom: float, top: float, near: float, far: float) -> mat4 {
-    "As orthographic_rh, with OpenGL's depth from -1 to 1."
     let (w, h, d) = (1 / (right - left), 1 / (top - bottom), 1 / (far - near))
     mat4(2 * w, 0, 0, 0, 0, 2 * h, 0, 0, 0, 0, -2 * d, 0, -(left + right) * w, -(top + bottom) * h, -(far + near) * d, 1)
 }
 
 // Quaternions
 
+/// The quat that turns nothing.
 pub fn quat_identity() -> quat {
-    "The quat that turns nothing."
     quat(0, 0, 0, 1)
 }
 
+/// The quat that turns by angle around axis, which must have length 1.
 pub fn quat_from_axis_angle(axis: vec3, angle: float) -> quat {
-    "The quat that turns by angle around axis, which must have length 1."
     axis_angle(axis, angle)
 }
 
+/// The quat that turns by angle around the x axis.
 pub fn quat_from_rotation_x(angle: float) -> quat {
-    "The quat that turns by angle around the x axis."
     quat(sin(angle / 2), 0, 0, cos(angle / 2))
 }
 
+/// The quat that turns by angle around the y axis.
 pub fn quat_from_rotation_y(angle: float) -> quat {
-    "The quat that turns by angle around the y axis."
     quat(0, sin(angle / 2), 0, cos(angle / 2))
 }
 
+/// The quat that turns by angle around the z axis.
 pub fn quat_from_rotation_z(angle: float) -> quat {
-    "The quat that turns by angle around the z axis."
     quat(0, 0, sin(angle / 2), cos(angle / 2))
 }
 
+/// The quat of a turn around z (roll), then x (pitch), then y (yaw): glam's
+/// EulerRot::YXZ.
 pub fn quat_from_euler_yxz(yaw: float, pitch: float, roll: float) -> quat {
-    "The quat of a turn around z (roll), then x (pitch), then y (yaw): glam's EulerRot::YXZ."
     quat_from_rotation_y(yaw) * quat_from_rotation_x(pitch) * quat_from_rotation_z(roll)
 }
 
+/// The quat that turns as the matrix does; the matrix must not scale.
 pub fn quat_from_mat4(m: mat4) -> quat {
-    "The quat that turns as the matrix does; the matrix must not scale."
     let (m00, m01, m02) = (m[0, 0], m[0, 1], m[0, 2])
     let (m10, m11, m12) = (m[1, 0], m[1, 1], m[1, 2])
     let (m20, m21, m22) = (m[2, 0], m[2, 1], m[2, 2])
@@ -260,8 +267,9 @@ pub fn quat_from_mat4(m: mat4) -> quat {
     }
 }
 
+/// The shortest turn that takes the direction from to the direction to; both
+/// must have length 1.
 pub fn quat_from_rotation_arc(from: vec3, to: vec3) -> quat {
-    "The shortest turn that takes the direction from to the direction to; both must have length 1."
     let d = dot(from, to)
     if d > 0.999999 { return quat(0, 0, 0, 1) }
     if d < -0.999999 {
@@ -275,31 +283,33 @@ pub fn quat_from_rotation_arc(from: vec3, to: vec3) -> quat {
     normalize(quat(c.x, c.y, c.z, 1 + d))
 }
 
+/// The axis and the angle of a quat's turn, as (vec3, float).
 pub fn quat_to_axis_angle(q: quat) {
-    "The axis and the angle of a quat's turn, as (vec3, float)."
     let v = vec3(q.x, q.y, q.z)
     let size = length(v)
     if size >= 0.00000001 { (v / size, 2 * atan2(size, q.w)) } else { (vec3(1, 0, 0), 0.0) }
 }
 
+/// How alike two quats are: 1 or -1 for the same turn.
 pub fn quat_dot(a: quat, b: quat) -> float {
-    "How alike two quats are: 1 or -1 for the same turn."
     a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
 }
 
+/// The opposite turn, for a quat of length 1.
 pub fn quat_inverse(q: quat) -> quat {
-    "The opposite turn, for a quat of length 1."
     conjugate(q)
 }
 
+/// A turn between a (t = 0) and b (t = 1), by the short way; cheap, and not at
+/// an even speed.
 pub fn lerp(a: quat, b: quat, t: float) -> quat {
-    "A turn between a (t = 0) and b (t = 1), by the short way; cheap, and not at an even speed."
     let side = if quat_dot(a, b) >= 0 { 1.0 } else { -1.0 }
     normalize(a + (b * side - a) * t)
 }
 
+/// A turn between a (t = 0) and b (t = 1), by the short way and at an even
+/// speed.
 pub fn slerp(a: quat, b: quat, t: float) -> quat {
-    "A turn between a (t = 0) and b (t = 1), by the short way and at an even speed."
     let d = quat_dot(a, b)
     let side = if d >= 0 { 1.0 } else { -1.0 }
     let (near, d) = (b * side, d * side)

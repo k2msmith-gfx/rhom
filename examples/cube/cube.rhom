@@ -60,13 +60,14 @@ let faces = [
 var around = 0.6
 var above = 0.4
 
+/// Where the cube is. In a chain of matrices the last one reaches the cube
+/// first: here it is scaled, then turned.
 fn model(time) {
-    "Where the cube is. In a chain of matrices the last one reaches the cube first: here it is scaled, then turned."
     math.from_rotation_y(time) * math.from_rotation_x(time * 0.7) * math.from_scale(vec3(0.8, 0.8, 0.8))
 }
 
+/// The view and the perspective of the camera, as one matrix.
 fn camera() {
-    "The view and the perspective of the camera, as one matrix."
     let eye = vec3(sin(around) * cos(above), sin(above), cos(around) * cos(above)) * 5
     let view = math.look_at_rh(eye, vec3(0, 0, 0), vec3(0, 1, 0))
     math.perspective_rh(radians(45), gpu.aspect(), 0.1, 100.0) * view
@@ -84,8 +85,8 @@ fn steer() {
     if gpu.key(gpu.KEY_DOWN) { above = max(above - turn, -1.5) }
 }
 
+/// Open the window and draw until it is closed, or for a number of frames.
 fn run(frames) {
-    "Open the window and draw until it is closed, or for a number of frames."
     if !gpu.open("Rhom: a cube", 640, 480) { return 0 }
     let scene = gpu.uniform(size_of(Scene))
     let pipeline = gpu.pipeline(shader, attributes: [3, 3], uniforms: [scene], cull: true)

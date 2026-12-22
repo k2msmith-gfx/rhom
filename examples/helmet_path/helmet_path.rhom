@@ -32,8 +32,8 @@ struct Scene {
     lights: [vec3],         // and the light it gives
 }
 
+/// The model, turned about the vertical axis, with its triangles in a tree.
 fn load(path: str, turn: float) -> Scene {
-    "The model, turned about the vertical axis, with its triangles in a tree."
     let part = gltf.load(path)[0]
     let spin = rotate(turn, vec3(0, 1, 0))
     var points = [vec3](part.positions.len, vec3(0))
@@ -68,8 +68,8 @@ fn load(path: str, turn: float) -> Scene {
 
 // Textures
 
+/// The light a texture gives at a place on it, which repeats beyond 0 to 1.
 fn sample(img: image, uv: vec2) -> vec3 {
-    "The light a texture gives at a place on it, which repeats beyond 0 to 1."
     let x = uv.x - floor(uv.x)
     let y = uv.y - floor(uv.y)
     let px = min(int(x * float(img.width)), img.width - 1)
@@ -80,8 +80,8 @@ fn sample(img: image, uv: vec2) -> vec3 {
 
 // Directions
 
+/// A direction given in a frame whose z axis is w.
 fn around(w: vec3, v: vec3) -> vec3 {
-    "A direction given in a frame whose z axis is w."
     let other = if abs(w.x) > 0.9 { vec3(0, 1, 0) } else { vec3(1, 0, 0) }
     let t = normalize(cross(other, w))
     let b = cross(w, t)
@@ -107,14 +107,15 @@ fn hit_sphere(center: vec3, r: float, o: vec3, d: vec3) -> float {
     if t > 0.0001 { t } else { -1.0 }
 }
 
+/// Whether the helmet or the floor is in the way along a ray, before `far`.
 fn shadowed(scene: Scene, p: vec3, dir: vec3, far: float, var stack: [int]) -> bool {
-    "Whether the helmet or the floor is in the way along a ray, before `far`."
     if dir.y < 0 && (scene.floor - p.y) / dir.y < far { return true }
     bvh.blocked(scene.tree, p, dir, far, stack)
 }
 
+/// The light that reaches a dull point from one lamp, along a random ray inside
+/// the cone the lamp fills.
 fn from_lamp(scene: Scene, which: int, p: vec3, n: vec3, u1: float, u2: float, var stack: [int]) -> vec3 {
-    "The light that reaches a dull point from one lamp, along a random ray inside the cone the lamp fills."
     let to = scene.lamps[which] - p
     let far2 = dot(to, to)
     let rr = scene.radii[which] * scene.radii[which]
@@ -130,8 +131,8 @@ fn from_lamp(scene: Scene, which: int, p: vec3, n: vec3, u1: float, u2: float, v
     scene.lights[which] * (facing * 2 * (1 - edge))
 }
 
+/// The light that comes back along one path.
 fn radiance(scene: Scene, start: vec3, toward: vec3, depth: int, var stack: [int], var found: [float]) -> vec3 {
-    "The light that comes back along one path."
     var o = start
     var d = toward
     var light = vec3(0)

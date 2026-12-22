@@ -26,8 +26,8 @@ pub struct Part {
     glow: any,              // the image of the light given off, or none; it multiplies `emissive`
 }
 
+/// The parts of the glTF model in a file.
 pub fn load(path: str) -> [Part] {
-    "The parts of the glTF model in a file."
     var parts = [Part]()
     for found in load_gltf(path) {
         let (name, positions, normals, uvs, indices, color, metallic, roughness, emissive, texture, glow) = found
@@ -36,15 +36,16 @@ pub fn load(path: str) -> [Part] {
     parts
 }
 
+/// How many triangles the parts have in all.
 pub fn triangles(parts: [Part]) -> int {
-    "How many triangles the parts have in all."
     var n = 0
     for part in parts { n = n + part.indices.len / 3 }
     n
 }
 
+/// The lowest and highest corners of a box around every part: to place a
+/// camera, or to scale a model to fit.
 pub fn bounds(parts: [Part]) {
-    "The lowest and highest corners of a box around every part: to place a camera, or to scale a model to fit."
     var low = vec3(1e30)
     var high = vec3(-1e30)
     for part in parts {
