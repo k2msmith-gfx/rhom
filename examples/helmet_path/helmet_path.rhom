@@ -1,0 +1,274 @@
+// The Damaged Helmet, path traced: a glTF model with its textures, its
+// triangles in a bounding volume hierarchy, on a floor, lit by two glowing
+// spheres and a dim sky.
+//
+//     rhom run examples/helmet_path -O
+//
+// Run it from the folder that holds rhom; `file` below is where the model is
+// looked for from there. It writes helmet-path.png. `samples` and `depth`
+// in `main` trade time for a cleaner picture.
+//
+// The textures give each point its colour, and the light the helmet gives
+// off itself. Their pixels are as a screen shows them, so they are turned
+// into amounts of light (squared, close to the sRGB curve) before use.
+
+import gltf
+import bvh
+
+let file = "../rayrs/assets/models/DamagedHelmet.gltf"
+
+// Everything a path needs to know about the scene.
+struct Scene {
+    tree: bvh.Bvh,
+    normals: [vec3],        // for each triangle in the tree's order, the normals at its three corners
+    uvs: [vec2],            // and the places on the textures
+    texture: image,
+    glow: image,
+    color: vec3,
+    emissive: vec3,
+    floor: float,           // the height of the floor
+    lamps: [vec3],          // each lamp's centre
+    radii: [float],
+    lights: [vec3],         // and the light it gives
+}
+
+fn load(path: str, turn: float) -> Scene {
+    "The model, turned about the vertical axis, with its triangles in a tree."
+    let part = gltf.load(path)[0]
+    let spin = rotate(turn, vec3(0, 1, 0))
+    var points = [vec3](part.positions.len, vec3(0))
+    var normals = [vec3](part.normals.len, vec3(0))
+    for i in 0..points.len {
+        points[i] = (spin * vec4(part.positions[i], 1)).xyz
+        normals[i] = (spin * vec4(part.normals[i], 0)).xyz
+    }
+    let t = clock()
+    let tree = bvh.build(points, part.indices)
+    print("the tree for", part.indices.len / 3, "triangles took", round((clock() - t) * 1000), "ms:", tree.low.len, "boxes,", bvh.depth(tree), "deep")
+    // The corners' normals and places on the textures, in the tree's order.
+    let n = tree.tri.len
+    var corner_normals = [vec3](n * 3, vec3(0))
+    var corner_uvs = [vec2](n * 3, vec2(0))
+    var lowest = 1e30
+    for k in 0..n {
+        let tri = tree.tri[k]
+        for c in 0..3 {
+            let v = part.indices[tri * 3 + c]
+            corner_normals[k * 3 + c] = normals[v]
+            corner_uvs[k * 3 + c] = part.uvs[v]
+            lowest = min(lowest, points[v].y)
+        }
+    }
+    let lamps = [vec3(-3.0, 4.0, 3.0), vec3(3.5, 1.5, -2.5)]
+    let radii = [0.9, 0.35]
+    let lights = [vec3(9.0, 8.0, 6.5), vec3(14.0, 22.0, 34.0)]
+    Scene(tree, corner_normals, corner_uvs, part.texture, part.glow, part.color.xyz, part.emissive,
+          lowest - 0.002, lamps, radii, lights)
+}
+
+// Random numbers: a Park-Miller stream for each path.
+
+fn next(s: int) -> int { s * 48271 % 2147483647 }
+
+fn unit(s: int) -> float { float(s) / 2147483647.0 }
+
+fn seed(x: int, y: int, k: int) -> int {
+    let v = sin(float(x) * 12.9898 + float(y) * 78.233 + float(k) * 37.719) * 43758.5453
+    let mixed = int((v - floor(v)) * 2147483000.0) + x * 7919 + y * 104729 + k * 1299709
+    next(next(mixed % 2147483646 + 1))
+}
+
+// Textures
+
+fn sample(img: image, uv: vec2) -> vec3 {
+    "The light a texture gives at a place on it, which repeats beyond 0 to 1."
+    let x = uv.x - floor(uv.x)
+    let y = uv.y - floor(uv.y)
+    let px = min(int(x * float(img.width)), img.width - 1)
+    let py = min(int(y * float(img.height)), img.height - 1)
+    let c = img[px, py].xyz
+    c * c
+}
+
+// Directions
+
+fn around(w: vec3, v: vec3) -> vec3 {
+    "A direction given in a frame whose z axis is w."
+    let other = if abs(w.x) > 0.9 { vec3(0, 1, 0) } else { vec3(1, 0, 0) }
+    let t = normalize(cross(other, w))
+    let b = cross(w, t)
+    t * v.x + b * v.y + w * v.z
+}
+
+fn bounce(n: vec3, u1: float, u2: float) -> vec3 {
+    let r = sqrt(u1)
+    let phi = 6.283185307 * u2
+    around(n, vec3(r * cos(phi), r * sin(phi), sqrt(1 - u1)))
+}
+
+fn sky(d: vec3) -> vec3 {
+    mix(vec3(0.015, 0.015, 0.02), vec3(0.06, 0.08, 0.13), clamp(d.y * 0.5 + 0.5, 0, 1))
+}
+
+fn hit_sphere(center: vec3, r: float, o: vec3, d: vec3) -> float {
+    let oc = o - center
+    let b = dot(oc, d)
+    let disc = b * b - dot(oc, oc) + r * r
+    if disc < 0 { return -1.0 }
+    let t = -b - sqrt(disc)
+    if t > 0.0001 { t } else { -1.0 }
+}
+
+fn shadowed(scene: Scene, p: vec3, dir: vec3, far: float, var stack: [int]) -> bool {
+    "Whether the helmet or the floor is in the way along a ray, before `far`."
+    if dir.y < 0 && (scene.floor - p.y) / dir.y < far { return true }
+    bvh.blocked(scene.tree, p, dir, far, stack)
+}
+
+fn from_lamp(scene: Scene, which: int, p: vec3, n: vec3, u1: float, u2: float, var stack: [int]) -> vec3 {
+    "The light that reaches a dull point from one lamp, along a random ray inside the cone the lamp fills."
+    let to = scene.lamps[which] - p
+    let far2 = dot(to, to)
+    let rr = scene.radii[which] * scene.radii[which]
+    if far2 <= rr { return vec3(0) }
+    let edge = sqrt(1 - rr / far2)
+    let c = 1 - u1 * (1 - edge)
+    let sn = sqrt(max(0.0, 1 - c * c))
+    let phi = 6.283185307 * u2
+    let dir = around(to / sqrt(far2), vec3(sn * cos(phi), sn * sin(phi), c))
+    let facing = dot(dir, n)
+    if facing <= 0 { return vec3(0) }
+    if shadowed(scene, p, dir, sqrt(far2) - scene.radii[which], stack) { return vec3(0) }
+    scene.lights[which] * (facing * 2 * (1 - edge))
+}
+
+fn radiance(scene: Scene, start: vec3, toward: vec3, seed0: int, depth: int, var stack: [int], var found: [float]) -> vec3 {
+    "The light that comes back along one path."
+    var o = start
+    var d = toward
+    var s = seed0
+    var light = vec3(0)
+    var through = vec3(1)
+    var direct = true
+    for step in 0..depth {
+        // The nearest of the helmet, the floor and the lamps.
+        var near = 1e30
+        var what = -1             // -1 nothing, 0 helmet, 1 floor, 2 and up a lamp
+        let k = bvh.nearest(scene.tree, o, d, near, stack, found)
+        if k >= 0 {
+            near = found[0]
+            what = 0
+        }
+        if d.y < 0 {
+            let t = (scene.floor - o.y) / d.y
+            if t > 0.0001 && t < near {
+                near = t
+                what = 1
+            }
+        }
+        for i in 0..scene.lamps.len {
+            let t = hit_sphere(scene.lamps[i], scene.radii[i], o, d)
+            if t > 0 && t < near {
+                near = t
+                what = 2 + i
+            }
+        }
+        if what < 0 {
+            light = light + through * sky(d)
+            break
+        }
+        if what >= 2 {
+            if direct { light = light + through * scene.lights[what - 2] }
+            break
+        }
+        let p = o + d * near
+        var n = vec3(0, 1, 0)
+        var albedo = vec3(0.55, 0.55, 0.58)
+        if what == 0 {
+            // Inside the triangle: u and v weigh its second and third corners.
+            let u = found[1]
+            let v = found[2]
+            let w = 1 - u - v
+            n = normalize(scene.normals[k * 3] * w + scene.normals[k * 3 + 1] * u + scene.normals[k * 3 + 2] * v)
+            let uv = scene.uvs[k * 3] * w + scene.uvs[k * 3 + 1] * u + scene.uvs[k * 3 + 2] * v
+            albedo = scene.color * sample(scene.texture, uv)
+            light = light + through * scene.emissive * sample(scene.glow, uv)
+            // The flat face decides which side the ray is on.
+            let face = cross(scene.tree.ab[k], scene.tree.ac[k])
+            if dot(face, d) > 0 {
+                if dot(n, face) > 0 { n = -n }
+            } else if dot(n, face) < 0 {
+                n = -n
+            }
+        }
+        if dot(n, d) > 0 { n = -n }
+        o = p + n * 0.0005
+        s = next(s)
+        let pick = min(int(unit(s) * float(scene.lamps.len)), scene.lamps.len - 1)
+        s = next(s)
+        let l1 = unit(s)
+        s = next(s)
+        let l2 = unit(s)
+        light = light + through * albedo * from_lamp(scene, pick, o, n, l1, l2, stack) * float(scene.lamps.len)
+        s = next(s)
+        let u1 = unit(s)
+        s = next(s)
+        let u2 = unit(s)
+        d = bounce(n, u1, u2)
+        through = through * albedo
+        direct = false
+        if step >= 2 {
+            let keep = clamp(max(max(through.x, through.y), through.z), 0.05, 0.95)
+            s = next(s)
+            if unit(s) > keep { break }
+            through = through / keep
+        }
+    }
+    light
+}
+
+fn tonemap(c: vec3) -> vec3 {
+    let curved = clamp((c * (c * 2.51 + vec3(0.03))) / (c * (c * 2.43 + vec3(0.59)) + vec3(0.14)), 0, 1)
+    vec3(pow(curved.x, 0.4545), pow(curved.y, 0.4545), pow(curved.z, 0.4545))
+}
+
+pub fn render(scene: Scene, img: image, samples: int, depth: int) {
+    let w = img.width
+    let h = img.height
+    let eye = vec3(0.0, 0.35, 3.6)
+    let ahead = normalize(vec3(0, 0.05, 0) - eye)
+    let right = normalize(cross(ahead, vec3(0, 1, 0)))
+    let up = cross(right, ahead)
+    let view = tan(radians(38.0) / 2)
+    let aspect = float(w) / float(h)
+    parallel_for(0, h, fn(y: int) {
+        // Each row has its own room to search the tree.
+        var stack = bvh.stack()
+        var found = [float](3, 0.0)
+        for x in 0..w {
+            var sum = vec3(0)
+            for k in 0..samples {
+                var s = seed(x, y, k)
+                s = next(s)
+                let u = ((float(x) + unit(s)) / float(w) * 2 - 1) * view * aspect
+                s = next(s)
+                let v = (1 - (float(y) + unit(s)) / float(h) * 2) * view
+                sum = sum + radiance(scene, eye, normalize(ahead + right * u + up * v), next(s), depth, stack, found)
+            }
+            img[x, y] = tonemap(sum / float(samples))
+        }
+    })
+}
+
+fn main() {
+    let width = 1400
+    let height = 1050
+    let samples = 128
+    let depth = 5
+    let scene = load(file, radians(25.0))
+    let img = image(width, height)
+    let start = clock()
+    render(scene, img, samples, depth)
+    print(width, "x", height, "with", samples, "samples and depth", depth, "drawn in", round((clock() - start) * 10) / 10, "s")
+    img.save("helmet-path.png")
+}

@@ -1,0 +1,6 @@
+// The Damaged Helmet, path traced: a glTF model in a BVH, lit by glowing spheres.
+package(
+    name: "helmet_path",
+    version: "0.1.0",
+    main: "helmet_path.rhom",
+    needs: ["gltf", "../bvh"])

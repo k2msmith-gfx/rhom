@@ -1,0 +1,256 @@
+// A bounding volume hierarchy written as a tree of structs: the way it is
+// drawn on a whiteboard. Each node has a box around some triangles. A node
+// is either a leaf, which keeps its triangles in a list, or it has two
+// children, each with a box around half of them.
+//
+//     rhom run examples/bvh_tree -O
+//
+// It builds the tree over the Damaged Helmet, checks it against the package
+// `bvh` (the same idea, kept in flat arrays), times both, and draws the
+// helmet with this one into bvh_tree.png. Run it from the folder that holds
+// rhom; `file` is where the model is looked for from there.
+//
+// To find what a ray meets, start at the root: if the ray misses the box,
+// nothing inside can be hit; if the node is a leaf, test its triangles;
+// otherwise look in both children, the nearer first. The nearest hit found so
+// far is carried along, so a box further away than it is skipped.
+//
+// A child is a `Node?`: a Node, or none in a leaf. Passing `node.left` where
+// a `Node` is wanted checks that it is not none.
+
+import gltf
+import bvh
+
+let file = "../rayrs/assets/models/DamagedHelmet.gltf"
+
+struct Triangle { a: vec3, b: vec3, c: vec3, number: int }
+
+struct Box { low: vec3, high: vec3 }
+
+struct Node {
+    box: Box,
+    left: Node? = none,                     // a Node, or none in a leaf
+    right: Node? = none,
+    triangles: [Triangle] = [Triangle](),   // only a leaf has these
+}
+
+// What a ray met: how far along it, where in the triangle, and which one.
+struct Hit { t: float, u: float, v: float, triangle: int }
+
+let nothing = Hit(1e30, 0, 0, -1)
+
+// Building
+
+fn bounds(tris: [Triangle]) -> Box {
+    "The smallest box around the triangles."
+    var low = vec3(1e30)
+    var high = vec3(-1e30)
+    for t in tris {
+        low = min(low, min(min(t.a, t.b), t.c))
+        high = max(high, max(max(t.a, t.b), t.c))
+    }
+    Box(low, high)
+}
+
+fn center(t: Triangle) -> vec3 { (t.a + t.b + t.c) / 3 }
+
+fn along(v: vec3, axis: int) -> float {
+    if axis == 0 { v.x } else if axis == 1 { v.y } else { v.z }
+}
+
+fn build(tris: [Triangle]) -> Node {
+    "The tree over a list of triangles."
+    let box = bounds(tris)
+    if tris.len <= 4 { return Node(box, triangles: tris) }
+    // Split at the middle of the longest side of the box around the centres.
+    var low = vec3(1e30)
+    var high = vec3(-1e30)
+    for t in tris {
+        low = min(low, center(t))
+        high = max(high, center(t))
+    }
+    let size = high - low
+    let axis = if size.x >= size.y && size.x >= size.z { 0 } else if size.y >= size.z { 1 } else { 2 }
+    let middle = (along(low, axis) + along(high, axis)) / 2
+    var left = [Triangle]()
+    var right = [Triangle]()
+    for t in tris {
+        if along(center(t), axis) < middle { push(left, t) } else { push(right, t) }
+    }
+    // All on one side: split the list in half instead.
+    if left.len == 0 || right.len == 0 {
+        left = [Triangle]()
+        right = [Triangle]()
+        for i in 0..tris.len {
+            if i < tris.len / 2 { push(left, tris[i]) } else { push(right, tris[i]) }
+        }
+    }
+    Node(box, left: build(left), right: build(right))
+}
+
+fn count(node: Node) -> int {
+    "How many nodes the tree has."
+    if node.left == none { 1 } else { 1 + count(node.left) + count(node.right) }
+}
+
+fn depth(node: Node) -> int {
+    if node.left == none { 1 } else { 1 + max(depth(node.left), depth(node.right)) }
+}
+
+// Searching
+
+fn enters(box: Box, o: vec3, d: vec3, far: float) -> float {
+    "How far along the ray it goes into the box, or -1 if it misses the box before `far`."
+    let t0 = (box.low - o) / d
+    let t1 = (box.high - o) / d
+    let enter = max(max(min(t0.x, t1.x), min(t0.y, t1.y)), max(min(t0.z, t1.z), 0.0))
+    let leave = min(min(max(t0.x, t1.x), max(t0.y, t1.y)), min(max(t0.z, t1.z), far))
+    if enter <= leave { enter } else { -1.0 }
+}
+
+fn hit_triangle(tri: Triangle, o: vec3, d: vec3, best: Hit) -> Hit {
+    "The hit on this triangle if it is nearer than `best`, or else `best`: Möller and Trumbore's test."
+    let ab = tri.b - tri.a
+    let ac = tri.c - tri.a
+    let p = cross(d, ac)
+    let det = dot(ab, p)
+    if abs(det) < 0.000000001 { return best }
+    let s = o - tri.a
+    let u = dot(s, p) / det
+    if u < 0 || u > 1 { return best }
+    let q = cross(s, ab)
+    let v = dot(d, q) / det
+    if v < 0 || u + v > 1 { return best }
+    let t = dot(ac, q) / det
+    if t > 0.0001 && t < best.t { Hit(t, u, v, tri.number) } else { best }
+}
+
+fn search(node: Node, o: vec3, d: vec3, best: Hit) -> Hit {
+    "The nearest hit in this part of the tree, if it is nearer than `best`; otherwise `best`. The ray is known to go into the node's box."
+    if node.left == none {
+        var found = best
+        for tri in node.triangles { found = hit_triangle(tri, o, d, found) }
+        return found
+    }
+    // Look first in the child whose box the ray reaches first. A hit found
+    // there is often nearer than where the other box starts, and then the
+    // other child need not be looked in at all.
+    let left: Node = node.left
+    let right: Node = node.right
+    let to_left = enters(left.box, o, d, best.t)
+    let to_right = enters(right.box, o, d, best.t)
+    var found = best
+    if to_left >= 0 && (to_right < 0 || to_left <= to_right) {
+        found = search(left, o, d, found)
+        if to_right >= 0 && to_right < found.t { found = search(right, o, d, found) }
+    } else if to_right >= 0 {
+        found = search(right, o, d, found)
+        if to_left >= 0 && to_left < found.t { found = search(left, o, d, found) }
+    }
+    found
+}
+
+fn hit(root: Node, o: vec3, d: vec3) -> Hit {
+    "The first triangle the ray meets, or `nothing`."
+    if enters(root.box, o, d, 1e30) < 0 { nothing } else { search(root, o, d, nothing) }
+}
+
+// Checking it, and timing it against the package `bvh`
+
+fn ray(i: int) {
+    "A ray towards the middle of the helmet, from around it."
+    let a = float(i) * 2.39996
+    let b = sin(float(i) * 0.7) * 1.2
+    let o = vec3(sin(a) * cos(b), sin(b), cos(a) * cos(b)) * 4.0
+    let aim = vec3(sin(float(i) * 1.3), cos(float(i) * 1.7), 0) * 0.5
+    (o, normalize(aim - o))
+}
+
+fn compare(tree: Node, flat: bvh.Bvh, rays: int) {
+    var stack = bvh.stack()
+    var found = [float](3, 0.0)
+    var differ = 0
+    var hits = 0
+    for i in 0..rays {
+        let (o, d) = ray(i)
+        let mine = hit(tree, o, d)
+        let k = bvh.nearest(flat, o, d, 1e30, stack, found)
+        let theirs = if k >= 0 { found[0] } else { 1e30 }
+        if abs(mine.t - theirs) > 0.00001 { differ = differ + 1 }
+        if mine.triangle >= 0 { hits = hits + 1 }
+    }
+    print(rays, "rays:", hits, "hit the helmet, and the two trees differ on", differ)
+}
+
+fn time_tree(tree: Node, rays: int) -> float {
+    let start = clock()
+    var hits = 0
+    for i in 0..rays {
+        let (o, d) = ray(i)
+        if hit(tree, o, d).triangle >= 0 { hits = hits + 1 }
+    }
+    (clock() - start) / float(rays) * 1000000000.0
+}
+
+fn time_flat(flat: bvh.Bvh, rays: int) -> float {
+    var stack = bvh.stack()
+    var found = [float](3, 0.0)
+    let start = clock()
+    var hits = 0
+    for i in 0..rays {
+        let (o, d) = ray(i)
+        if bvh.nearest(flat, o, d, 1e30, stack, found) >= 0 { hits = hits + 1 }
+    }
+    (clock() - start) / float(rays) * 1000000000.0
+}
+
+// A picture: each point shaded by which way it faces.
+
+fn render(tree: Node, normals: [vec3], indices: [int], img: image) {
+    let w = img.width
+    let h = img.height
+    let eye = vec3(0.0, 0.3, 3.4)
+    let ahead = normalize(vec3(0, 0, 0) - eye)
+    let right = normalize(cross(ahead, vec3(0, 1, 0)))
+    let up = cross(right, ahead)
+    let view = tan(radians(38.0) / 2)
+    let light = normalize(vec3(-0.5, 0.8, 0.6))
+    parallel_for(0, h, fn(y: int) {
+        for x in 0..w {
+            let u = ((float(x) + 0.5) / float(w) * 2 - 1) * view * float(w) / float(h)
+            let v = (1 - (float(y) + 0.5) / float(h) * 2) * view
+            let d = normalize(ahead + right * u + up * v)
+            let found = hit(tree, eye, d)
+            if found.triangle < 0 {
+                img[x, y] = vec3(0.08, 0.09, 0.12)
+            } else {
+                let t = found.triangle
+                let n = normalize(normals[indices[t * 3]] * (1 - found.u - found.v) + normals[indices[t * 3 + 1]] * found.u + normals[indices[t * 3 + 2]] * found.v)
+                let lit = 0.15 + 0.85 * max(dot(n, light), 0.0)
+                img[x, y] = (n * 0.5 + vec3(0.5)) * lit
+            }
+        }
+    })
+}
+
+fn main() {
+    let part = gltf.load(file)[0]
+    var tris = [Triangle]()
+    for t in 0..part.indices.len / 3 {
+        push(tris, Triangle(part.positions[part.indices[t * 3]], part.positions[part.indices[t * 3 + 1]], part.positions[part.indices[t * 3 + 2]], t))
+    }
+    var start = clock()
+    let tree = build(tris)
+    print("tree of structs:", round((clock() - start) * 1000), "ms to build,", count(tree), "nodes,", depth(tree), "deep")
+    start = clock()
+    let flat = bvh.build(part.positions, part.indices)
+    print("package bvh:   ", round((clock() - start) * 1000), "ms to build,", flat.low.len, "nodes,", bvh.depth(flat), "deep")
+    compare(tree, flat, 3000)
+    let rays = 100000
+    print("a ray takes", round(time_tree(tree, rays)), "ns in the tree of structs and", round(time_flat(flat, rays)), "ns in the package bvh")
+    let img = image(700, 525)
+    start = clock()
+    render(tree, part.normals, part.indices, img)
+    print("drawn in", round((clock() - start) * 1000), "ms")
+    img.save("bvh_tree.png")
+}
