@@ -28,7 +28,7 @@ const LEVELS: &[&[&str]] = &[
 /// Parse a whole source text into its top-level forms.
 pub fn parse(src: &str) -> R<Vec<Expr>> {
     let lexed = lex(src)?;
-    let mut p = Parser { toks: lexed.tokens, i: 0, unclosed: lexed.unclosed };
+    let mut p = Parser { toks: lexed.tokens, i: 0, unclosed: lexed.unclosed, docs: lexed.docs };
     let mut forms = Vec::new();
     p.skip_newlines();
     while *p.peek() != Tok::Eof {
@@ -67,7 +67,7 @@ fn template(pieces: &[Piece], pos: Pos) -> R<Expr> {
                     }
                     d
                 };
-                let mut p = Parser { toks: lexed.tokens, i: 0, unclosed: None };
+                let mut p = Parser { toks: lexed.tokens, i: 0, unclosed: None, docs: Default::default() };
                 let value = p.expr().map_err(at_brace)?;
                 if *p.peek() != Tok::Eof {
                     return p.unexpected::<Expr>("`}`").map_err(|d| {
@@ -104,6 +104,8 @@ struct Parser {
     i: usize,
     /// The innermost bracket left open at the end of the text.
     unclosed: Option<(char, Pos)>,
+    /// The `///` lines before a token, by the token's index.
+    docs: std::collections::HashMap<usize, String>,
 }
 
 fn describe(t: &Tok) -> String {
@@ -290,16 +292,17 @@ impl Parser {
                     break;
                 }
                 let pos = self.pos();
+                let doc = self.docs.get(&self.i).cloned();
                 let field = self.ident()?;
                 let ty = if self.eat(":") { Some(self.ty()?) } else { None };
                 let default = if self.eat("=") { Some(self.expr()?) } else { None };
-                fields.push(Param { name: field, pos, mutable: false, ty, default });
+                fields.push(Param { name: field, pos, mutable: false, ty, default, doc });
                 // Fields are separated by commas, by line ends, or by both.
                 if !self.eat(",") && !self.at("}") && *self.peek() != Tok::Newline {
                     return self.unexpected("`,` or `}`");
                 }
             }
-            ExprKind::Struct(Box::new(StructDecl { name, fields }))
+            ExprKind::Struct(Box::new(StructDecl { name, doc: None, fields }))
         } else if self.eat_kw("import") {
             let module = self.module_path()?;
             let alias = if matches!(self.peek(), Tok::Ident(s) if s == "as") {
@@ -338,7 +341,7 @@ impl Parser {
                 }
                 let ty = Some(p.ty()?);
                 p.skip_newlines();
-                Ok(Param { name, pos, mutable: false, ty, default: None })
+                Ok(Param { name, pos, mutable: false, ty, default: None, doc: None })
             })?;
             let ret = if self.eat("->") { Some(self.ty()?) } else { None };
             let lib = if matches!(self.peek(), Tok::Ident(s) if s == "from") {
@@ -351,7 +354,7 @@ impl Parser {
             if self.at("{") {
                 return self.unexpected::<Option<Expr>>("the end of the line").map_err(|d| d.hint("an `extern fn` has no body: the function is in the C library"));
             }
-            ExprKind::Extern(Box::new(ExternDecl { name, params, ret, lib }))
+            ExprKind::Extern(Box::new(ExternDecl { name, doc: None, params, ret, lib }))
         } else if matches!((self.peek(), &next), (Tok::Ident(word), Some(Tok::Ident(_))) if word == "lib") {
             self.next();
             let name = self.ident()?;
@@ -385,6 +388,25 @@ impl Parser {
     }
 
     fn statement(&mut self) -> R<Expr> {
+        let doc = self.docs.get(&self.i).cloned();
+        let mut form = self.plain_statement()?;
+        // `///` lines before a definition document it.
+        if let Some(doc) = doc {
+            let inner = match &mut form.kind {
+                ExprKind::Pub(inner) => &mut inner.kind,
+                other => other,
+            };
+            match inner {
+                ExprKind::Fn(def) if def.name.is_some() => def.doc = Some(doc),
+                ExprKind::Struct(decl) => decl.doc = Some(doc),
+                ExprKind::Extern(decl) => decl.doc = Some(doc),
+                _ => {}
+            }
+        }
+        Ok(form)
+    }
+
+    fn plain_statement(&mut self) -> R<Expr> {
         let pos = self.pos();
         if let Some(form) = self.top_level()? {
             return Ok(form);
@@ -676,11 +698,11 @@ impl Parser {
             let name = p.ident()?;
             let ty = if p.eat(":") { Some(p.ty()?) } else { None };
             let default = if p.eat("=") { Some(p.expr()?) } else { None };
-            Ok(Param { name, pos, mutable, ty, default })
+            Ok(Param { name, pos, mutable, ty, default, doc: None })
         })?;
         let ret = if self.eat("->") { Some(self.ty()?) } else { None };
         let body = self.block()?;
-        Ok(Expr { kind: ExprKind::Fn(Box::new(FnDef { name, params, ret, body })), pos })
+        Ok(Expr { kind: ExprKind::Fn(Box::new(FnDef { name, doc: None, params, ret, body })), pos })
     }
 
     // Types and patterns

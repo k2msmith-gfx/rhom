@@ -65,6 +65,8 @@ pub enum ExprKind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExternDecl {
     pub name: String,
+    /// What the `///` lines before it say.
+    pub doc: Option<String>,
     pub params: Vec<Param>,
     pub ret: Option<Type>,
     pub lib: Option<(String, Pos)>,
@@ -81,12 +83,16 @@ pub struct CCall {
 #[derive(Debug, Clone, PartialEq)]
 pub struct StructDecl {
     pub name: String,
+    /// What the `///` lines before it say.
+    pub doc: Option<String>,
     pub fields: Vec<Param>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FnDef {
     pub name: Option<String>,
+    /// What the `///` lines before it say.
+    pub doc: Option<String>,
     pub params: Vec<Param>,
     pub ret: Option<Type>,
     pub body: Expr,
@@ -100,6 +106,8 @@ pub struct Param {
     pub ty: Option<Type>,
     /// `= value` after a field of a struct or a parameter of a function: what it holds when none is given.
     pub default: Option<Expr>,
+    /// For a field, what the `///` lines before it say.
+    pub doc: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

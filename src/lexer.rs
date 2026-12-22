@@ -37,6 +37,8 @@ pub struct Token {
 pub struct Lexed {
     pub tokens: Vec<Token>,
     pub unclosed: Option<(char, Pos)>,
+    /// The `///` lines before a token, by the token's index.
+    pub docs: std::collections::HashMap<usize, String>,
 }
 
 const KEYWORDS: &[&str] = &[
@@ -113,6 +115,7 @@ pub fn lex(src: &str) -> Result<Lexed, Diagnostic> {
     let mut line_start = 0;
     let mut out: Vec<Token> = Vec::new();
     let mut delims: Vec<(char, Pos)> = Vec::new();
+    let mut doc_lines: Vec<(usize, String)> = Vec::new();
 
     while i < b.len() {
         let c = b[i];
@@ -130,8 +133,15 @@ pub fn lex(src: &str) -> Result<Lexed, Diagnostic> {
         } else if c.is_whitespace() {
             i += 1;
         } else if c == '/' && b.get(i + 1) == Some(&'/') {
+            let start = i;
             while i < b.len() && b[i] != '\n' {
                 i += 1;
+            }
+            // `/// text` documents what follows it; `////` is a plain comment.
+            let text: String = b[start..i].iter().collect();
+            if let Some(doc) = text.strip_prefix("///").filter(|d| !d.starts_with('/')) {
+                let doc = doc.strip_prefix(' ').unwrap_or(doc).trim_end();
+                doc_lines.push((out.len(), doc.to_string()));
             }
         } else if c == '"' && b.get(i + 1) == Some(&'"') && b.get(i + 2) == Some(&'"') {
             // Text of several lines, between `"""` and `"""`. Nothing in it
@@ -287,5 +297,14 @@ pub fn lex(src: &str) -> Result<Lexed, Diagnostic> {
         }
     }
     out.push(Token { tok: Tok::Eof, pos: Pos { line, col: (i - line_start) as u32 + 1 } });
-    Ok(Lexed { tokens: out, unclosed: delims.last().copied() })
+    // Each run of `///` lines belongs to the first token after it.
+    let mut docs: std::collections::HashMap<usize, String> = std::collections::HashMap::new();
+    for (at, line) in doc_lines {
+        let target = (at..out.len()).find(|k| out[*k].tok != Tok::Newline).unwrap_or(out.len());
+        docs.entry(target).and_modify(|d| {
+            d.push('\n');
+            d.push_str(&line);
+        }).or_insert(line);
+    }
+    Ok(Lexed { tokens: out, unclosed: delims.last().copied(), docs })
 }

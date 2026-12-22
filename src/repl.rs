@@ -22,6 +22,7 @@ pub fn interrupt_on_ctrl_c() {
 
 const HELP: &str = "  ,load FILE   evaluate a file
   ,time EXPR   evaluate, and print how long it took
+  ,doc NAME    how a function or struct is defined, and what its `///` lines say
   ,help        this list
   ,quit        leave (so does Ctrl-D)
 Anything else is evaluated. Ctrl-C stops running code.
@@ -166,7 +167,16 @@ fn command(session: &Session, line: &str) -> bool {
             show(session, code, "<repl>");
             println!("{:.3} ms", start.elapsed().as_secs_f64() * 1000.0);
         }
-        (",load" | ",time", _) => eprintln!("error: `{name}` needs an argument"),
+        (",doc", word) if !word.is_empty() => match session.image.describe(&session.module(), word) {
+            Some(d) => {
+                println!("{}", d.signature.unwrap_or(d.value));
+                if let Some(doc) = d.doc {
+                    println!("\n{doc}");
+                }
+            }
+            None => eprintln!("error: `{word}` is not defined"),
+        },
+        (",load" | ",time" | ",doc", _) => eprintln!("error: `{name}` needs an argument"),
         _ => eprintln!("error: unknown command `{name}`; try ,help"),
     }
     true

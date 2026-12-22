@@ -250,7 +250,7 @@ impl Image {
         let home = state.globals.home_of(module, name);
         let info = state.globals.get(&home, name)?;
         if let Some(def) = info.strukt {
-            return Some(Description { kind: "struct", value: def.heading(), signature: Some(def.heading()), doc: None });
+            return Some(Description { kind: "struct", value: def.heading(), signature: Some(def.heading()), doc: def.doc() });
         }
         let cases = info.generic.map(|g| g.state().cases.clone()).unwrap_or_default();
         let signature = if cases.is_empty() { None } else { Some(cases.iter().map(|c| c.heading.as_str()).collect::<Vec<_>>().join("\n")) };
@@ -529,7 +529,7 @@ impl Image {
             }
             // A struct keeps its type, so a wrong argument is reported like any other.
             let rhom = if matches!(ty, CType::Struct(_)) { p.ty.clone() } else { ty.rhom().map(|name| Type::Name(name.to_string(), Vec::new())) };
-            params.push(Param { name: p.name.clone(), pos: p.pos, mutable: false, ty: rhom, default: None });
+            params.push(Param { name: p.name.clone(), pos: p.pos, mutable: false, ty: rhom, default: None, doc: None });
             c_params.push((p.name.clone(), ty));
         }
         let ret = decl.ret.as_ref().map_or(Ok(CType::Void), |ty| c_type(ty, pos))?;
@@ -538,7 +538,7 @@ impl Image {
         }
         let body = Expr { kind: ExprKind::CCall(Box::new(CCall { name: decl.name.clone(), address: address as u64, params: c_params, ret: ret.clone() })), pos };
         let rhom = if matches!(ret, CType::Struct(_)) { decl.ret.clone() } else { ret.rhom().map(|name| Type::Name(name.to_string(), Vec::new())) };
-        let def = FnDef { name: Some(decl.name.clone()), params, ret: rhom, body };
+        let def = FnDef { name: Some(decl.name.clone()), doc: decl.doc.clone(), params, ret: rhom, body };
         Ok(Expr { kind: ExprKind::Fn(Box::new(def)), pos })
     }
 
@@ -2400,5 +2400,10 @@ let t = Node(1, Node(2, Node(3)), Node(4))
         assert_eq!(image.describe("main", "sin").unwrap().signature.as_deref(), Some("fn sin(angle)"));
         assert!(image.describe("main", "PI").unwrap().doc.is_some());
         assert!(image.describe("main", "missing").is_none());
+        // `///` lines document the definition after them, and each field of a struct.
+        image.eval("/// A point.\n/// In pixels.\nstruct P {\n /// across\n x: int,\n y: int // not a doc\n //// nor this\n /// down\n z: int = 0\n}\n/// Twice n.\npub fn twice(n: int) -> int { 2 * n }\n/// Also wins over a docstring.\nfn both(n) {\n \"the docstring\"\n n\n}", "t").unwrap();
+        assert_eq!(image.describe("main", "P").unwrap().doc.as_deref(), Some("A point.\nIn pixels.\n\nx: across\nz: down"));
+        assert_eq!(image.describe("main", "twice").unwrap().doc.as_deref(), Some("Twice n."));
+        assert_eq!(image.describe("main", "both").unwrap().doc.as_deref(), Some("Also wins over a docstring."));
     }
 }

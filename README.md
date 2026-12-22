@@ -40,6 +40,8 @@ still callable from untyped code.
   wanted, is an error that says so; `if n != none` checks first, and inside it
   `n` is a Node. Two structs may name each other: `struct Person { pet: Pet? }`
   and then `struct Pet { owner: Person? }`.
+- `///` lines before a `fn`, a `struct` or a field document it, and `,doc NAME`
+  at the prompt shows the definition with what they say.
 - A function with one definition takes named arguments and defaults too:
   `fn sphere(radius, colour = white)`, called as `sphere(2.0)` or
   `sphere(colour: red, radius: 1.0)`. Built-in functions take names as well:

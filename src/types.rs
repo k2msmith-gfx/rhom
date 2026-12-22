@@ -309,6 +309,9 @@ pub struct StructDef {
     /// The default of each field as written, for one that has one. A
     /// definition with the same fields and other defaults replaces these.
     pub defaults: std::sync::Mutex<Vec<Option<String>>>,
+    /// What the `///` lines say about the struct, and about each field. A
+    /// definition with the same fields and other words replaces these.
+    pub docs: std::sync::Mutex<(Option<String>, Vec<Option<String>>)>,
     /// For each default, its value if it is written out (`0`, `"mesh"`,
     /// `none`), or else a function of no arguments that gives it. Set when
     /// the definition runs.
@@ -328,6 +331,7 @@ impl StructDef {
             c: Late::new(),
             layout: std::sync::OnceLock::new(),
             defaults: Default::default(),
+            docs: Default::default(),
             thunks: Default::default(),
             current: AtomicBool::new(true),
         }))
@@ -357,6 +361,17 @@ impl StructDef {
             })
             .collect();
         format!("struct {} {{ {} }}", self.name, fields.join(", "))
+    }
+
+    /// What the `///` lines say about the struct, then a line for each field they describe.
+    pub fn doc(&self) -> Option<String> {
+        let (doc, fields) = self.docs.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let fields: Vec<String> = self.fields.iter().zip(fields).filter_map(|((name, _), d)| Some(format!("{name}: {}", d?.replace('\n', "\n    ")))).collect();
+        match (doc, fields.is_empty()) {
+            (doc, true) => doc,
+            (None, false) => Some(fields.join("\n")),
+            (Some(doc), false) => Some(format!("{doc}\n\n{}", fields.join("\n"))),
+        }
     }
 
     /// The default of a field, worked out now, if the field has one. It may be an error.

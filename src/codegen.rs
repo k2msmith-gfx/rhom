@@ -1398,7 +1398,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
             variadic: false,
             ret: rty,
             heading: def.to_string(),
-            doc: docstring(def),
+            doc: def.doc.clone().or_else(|| docstring(def)),
             cell: same.map_or_else(|| Global::new(&generic.name), |c| c.cell),
             signature: id,
             predicted,
@@ -1422,7 +1422,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
                     any(self.boxed(value)?)
                 }
                 Some(default) => {
-                    let thunk = Expr { kind: ExprKind::Fn(Box::new(FnDef { name: None, params: Vec::new(), ret: None, body: default.clone() })), pos: default.pos };
+                    let thunk = Expr { kind: ExprKind::Fn(Box::new(FnDef { name: None, doc: None, params: Vec::new(), ret: None, body: default.clone() })), pos: default.pos };
                     let value = self.expr(&thunk)?;
                     any(self.boxed(value)?)
                 }
@@ -1519,6 +1519,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
         let thunks = self.default_values(&decl.fields)?;
         let texts: Vec<Option<String>> = decl.fields.iter().map(|f| f.default.as_ref().map(Expr::shown)).collect();
         *def.defaults.lock().unwrap_or_else(|e| e.into_inner()) = texts;
+        *def.docs.lock().unwrap_or_else(|e| e.into_inner()) = (decl.doc.clone(), decl.fields.iter().map(|f| f.doc.clone()).collect());
         let (home, public) = (self.home.clone(), self.public);
         let info = self.globals.info(&home, &decl.name);
         info.declared = true;
