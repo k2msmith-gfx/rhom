@@ -27,6 +27,9 @@ still callable from untyped code.
   value: `p.x = 3` changes the variable `p` and no other copy.
 - A field may have a default, `struct Rect { x: i32 = 0, y: i32 = 0, w: i32, h: i32 }`,
   and values may be named: `Rect(w: 3, h: 4)`, `Rect(1, 2, w: 3, h: 4)`.
+- A function with one definition takes named arguments and defaults too:
+  `fn sphere(radius, colour = white)`, called as `sphere(2.0)` or
+  `sphere(colour: red, radius: 1.0)`.
 - A function may have several definitions that differ in the number or types of
   their parameters; a call takes the most specific. `x.f(y)` means `f(x, y)`.
 - Operators and indexing are functions: `fn +(a: Point, b: Point) -> Point`.

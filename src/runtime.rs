@@ -637,8 +637,14 @@ pub extern "C" fn rhom_not_bool(v: Value, at: u64) -> Value {
     fail(msg, at, Some(hint))
 }
 
-pub extern "C" fn rhom_arity(closure: *const Closure, argc: u64) -> Value {
+pub extern "C" fn rhom_arity(closure: *const Closure, argc: u64, argv: *const Value) -> Value {
     let c = unsafe { &*closure };
+    // Fewer values than parameters: the rest may have defaults.
+    let f = Value { tag: FN, bits: closure as u64 };
+    if let Some(case) = case_of(f).filter(|case| case.has_defaults() && (argc as usize) < case.params.len()) {
+        let args = unsafe { args(argc, argv) };
+        return call_named(case, f, args, &vec![None; args.len()], 0);
+    }
     let name = if c.name.is_null() { None } else { Some(unsafe { &*c.name }.clone()) };
     let shown = name.as_ref().map_or("this function".to_string(), |n| format!("`{n}`"));
     let plural = |n: u64| if n == 1 { "" } else { "s" };
@@ -869,11 +875,19 @@ pub fn fresh_stamp() -> u64 {
 
 /// A `fn` definition has run: add its case to the function, or replace the
 /// case with the same parameter types, and update the name's cell.
-pub extern "C" fn rhom_define(case: *const Case, f: Value) -> Value {
+pub extern "C" fn rhom_define(case: *const Case, f: Value, defaults: *const Value) -> Value {
     let case: &'static Case = unsafe { &*case };
+    let thunks = unsafe { std::slice::from_raw_parts(defaults, case.params.len()) }.to_vec();
+    // A default is kept for as long as the image lives.
+    thunks.iter().filter(|v| v.tag == FN).for_each(|v| crate::gc::pin(*v));
+    *case.thunks.lock().unwrap_or_else(|e| e.into_inner()) = thunks;
+    DEFINED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(f.bits, case as *const Case as usize);
     let generic = case.owner;
     let mut state = generic.state();
     case.cell.set(f);
+    if case.replaces {
+        state.cases.clear();
+    }
     match state.cases.iter().position(|c| c.variadic == case.variadic && c.params == case.params) {
         Some(i) => state.cases[i] = case,
         None => state.cases.push(case),
@@ -887,6 +901,74 @@ pub extern "C" fn rhom_define(case: *const Case, f: Value) -> Value {
         generic.global.set(dispatcher(generic, state.cases.clone(), state.stamp));
     }
     Value::NONE
+}
+
+/// The definition behind each function value that a `fn name(...)` made, by the value's address.
+static DEFINED: Mutex<Option<HashMap<u64, usize>>> = Mutex::new(None);
+
+/// The definition of a function value, if the value is a function with one
+/// definition, made with `fn name(...)`. Only such a function has
+/// parameter names and defaults that a call can use.
+fn case_of(f: Value) -> Option<&'static Case> {
+    if f.tag != FN {
+        return None;
+    }
+    let found = *DEFINED.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(&f.bits)?;
+    let case: &'static Case = unsafe { &*(found as *const Case) };
+    // The address may since have gone to another function.
+    let current = case.cell.get().is_some_and(|held| held.tag == FN && held.bits == f.bits);
+    (current && case.owner.state().cases.len() == 1).then_some(case)
+}
+
+/// Call a function with values in the order written: unnamed ones for the
+/// first parameters, then named ones. A parameter given no value takes its default.
+fn call_named(case: &'static Case, f: Value, args: &[Value], names: &[Option<String>], at: u64) -> Value {
+    let name = &case.owner.name;
+    let wrong = |msg: String, hint: Option<String>| raise(Raised { msg, at: at & POSITION, hint, callee: Some(name.clone()), ..Raised::default() });
+    let n = case.params.len();
+    let unnamed = names.iter().take_while(|n| n.is_none()).count();
+    if names[unnamed..].iter().any(|n| n.is_none()) {
+        return wrong(UNNAMED_AFTER_NAMED.0.into(), Some(UNNAMED_AFTER_NAMED.1.into()));
+    }
+    if unnamed > n {
+        return wrong(format!("`{name}` takes {n} argument{}, but this call gives it {unnamed}", if n == 1 { "" } else { "s" }), None);
+    }
+    let mut given: Vec<Option<Value>> = vec![None; n];
+    for (i, (v, wanted)) in args.iter().zip(names).enumerate() {
+        let index = match wanted {
+            None => i,
+            Some(wanted) => match case.names.iter().position(|p| p == wanted) {
+                Some(index) => index,
+                None => {
+                    let hint = match nearest(wanted, case.names.iter().map(String::as_str)) {
+                        Some(near) => format!("did you mean `{near}`?"),
+                        None if n == 0 => format!("`{name}` takes no arguments"),
+                        None => format!("the parameters of `{name}` are: {}", case.names.join(", ")),
+                    };
+                    return wrong(format!("`{name}` has no parameter `{wanted}`"), Some(hint));
+                }
+            },
+        };
+        if given[index].is_some() {
+            return wrong(format!("the parameter `{}` of `{name}` is given twice", case.names[index]), Some("give each parameter one value; a value without a name goes to the parameters in order, from the first".into()));
+        }
+        given[index] = Some(*v);
+    }
+    let missing: Vec<String> = (0..n).filter(|i| given[*i].is_none() && case.defaults[*i].is_none()).map(|i| format!("`{}`", case.names[i])).collect();
+    if let [first @ .., last] = &missing[..] {
+        let list = if first.is_empty() { last.clone() } else { format!("{} and {last}", first.join(", ")) };
+        let param = missing[0].trim_matches('`');
+        return wrong(format!("`{name}` needs a value for {list}"), Some(format!("give it, in its place or by name as in `{name}({param}: ...)`, or give the parameter a default where the function is defined: `{param} = ...`")));
+    }
+    let mut full = Vec::with_capacity(n);
+    for (i, v) in given.into_iter().enumerate() {
+        let v = v.unwrap_or_else(|| case.default_value(i).unwrap_or(Value::NONE));
+        if v.tag == ERROR {
+            return v;
+        }
+        full.push(v);
+    }
+    call(f, &full)
 }
 
 /// What the program has defined for an operator and these values, if anything.
@@ -1011,7 +1093,7 @@ fn make(def: &'static StructDef, args: &[Value], names: &[Option<String>], at: u
     Value::structure(def, fields)
 }
 
-pub const UNNAMED_AFTER_NAMED: (&str, &str) = ("a value without a name comes after a named one", "write the values without names first, in the order of the fields, then the named ones");
+pub const UNNAMED_AFTER_NAMED: (&str, &str) = ("a value without a name comes after a named one", "write the values without names first, in order, then the named ones");
 
 pub fn given_twice(def: &StructDef, index: usize) -> (String, String) {
     (format!("the field `{}` of `{}` is given twice", def.fields[index].0, def.name), "give each field one value; a value without a name goes to the fields in order, from the first".to_string())
@@ -1032,10 +1114,22 @@ pub fn needs_values(def: &StructDef, missing: &[usize]) -> (String, String) {
 /// `Rect(1, w: 3)` where what `Rect` is will only be known when the code runs.
 pub extern "C" fn rhom_make_named(f: Value, names: *const Vec<Option<String>>, argv: *const Value, at: u64) -> Value {
     let names = unsafe { &*names };
-    let Some(def) = struct_def(f) else {
-        return fail(format!("only a struct is made from named values, but this is {}", Kind::of(f).a()), at, Some("a function takes its arguments in order, without names: `f(1, 2)`"));
+    let args = unsafe { std::slice::from_raw_parts(argv, names.len()) };
+    if let Some(def) = struct_def(f) {
+        return make(def, args, names, at);
+    }
+    if let Some(case) = case_of(f) {
+        return call_named(case, f, args, names, at);
+    }
+    if names.iter().all(|n| n.is_none()) {
+        // No names after all: an ordinary call.
+        return if f.tag == FN { call(f, args) } else { rhom_not_callable(f, at) };
+    }
+    let (msg, hint) = match f.tag {
+        FN => (format!("{} does not take named values", if f.as_closure().name.is_null() { "this function".to_string() } else { format!("`{}`", unsafe { &*f.as_closure().name }) }), "names are for a struct, and for a function with one definition that was made with `fn name(...)`; give the values in order, without names"),
+        _ => (format!("named values are for a struct or a function, but this is {}", Kind::of(f).a()), "check the name before the brackets"),
     };
-    make(def, unsafe { std::slice::from_raw_parts(argv, names.len()) }, names, at)
+    fail(msg, at, Some(hint))
 }
 
 /// The value of the default of a field, for the compiler's own construction of a struct.
@@ -1277,7 +1371,7 @@ pub fn builtins() -> Vec<Builtin> {
     // code as its one capture, so the built-ins themselves can trust argc.
     unsafe extern "C" fn checked(c: *const Closure, argc: u64, argv: *const Value) -> Value {
         if (*c).arity != VARIADIC && (*c).arity != argc {
-            return rhom_arity(c, argc);
+            return rhom_arity(c, argc, argv);
         }
         let code = std::mem::transmute::<u64, Code>((*(*c).captures).bits);
         code(c, argc, argv)

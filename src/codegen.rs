@@ -1137,7 +1137,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
         let ok = self.here();
         self.at(wrong_count);
         // Either the error marker, or a value given at the break prompt to stand for the call.
-        let instead = self.rt(rt::rhom_arity as *const () as usize, &[self.to_int(closure)?, argc])?;
+        let instead = self.rt(rt::rhom_arity as *const () as usize, &[self.to_int(closure)?, argc, self.to_int(argv)?])?;
         self.b.build_return(Some(&instead))?;
         self.at(ok);
         let mut args: Vec<BasicMetadataValueEnum> = vec![closure.into()];
@@ -1265,12 +1265,12 @@ impl<'c, 'g> Codegen<'c, 'g> {
     }
 
     /// The case that a definition will add to its function, or put in place of the one with the same parameter types.
-    fn prepare(&self, generic: &'static Generic, ptys: &[Ty], rty: Ty, id: u64, def: &FnDef) -> &'static Case {
+    fn prepare(&self, generic: &'static Generic, ptys: &[Ty], rty: Ty, id: u64, def: &FnDef, replaces: bool) -> &'static Case {
         let state = generic.state();
-        let existing = state.cases.iter().copied().find(|c| !c.variadic && c.params == ptys);
+        let existing = state.cases.iter().copied().find(|c| !replaces && !c.variadic && c.params == ptys);
         // The same signature again: callers compiled against the old case can go on using its cell.
         let same = existing.filter(|c| c.signature == id && c.ret == rty);
-        let after = state.cases.len() + existing.is_none() as usize;
+        let after = if replaces { 1 } else { state.cases.len() + existing.is_none() as usize };
         let predicted = if after == 1 && !generic.operator {
             (1, id)
         } else {
@@ -1286,7 +1286,34 @@ impl<'c, 'g> Codegen<'c, 'g> {
             cell: same.map_or_else(|| Global::new(&generic.name), |c| c.cell),
             signature: id,
             predicted,
+            source: self.source,
+            replaces,
+            names: def.params.iter().map(|p| p.name.clone()).collect(),
+            defaults: def.params.iter().map(|p| p.default.as_ref().map(Expr::shown)).collect(),
+            thunks: Default::default(),
         }))
+    }
+
+    /// The defaults of some fields or parameters, as values for the runtime:
+    /// a default that is written out is its own value, any other is a
+    /// function of no arguments, and `none` stands where there is no default.
+    fn default_values(&mut self, params: &[Param]) -> R<Vec<TV<'c>>> {
+        let mut made = Vec::new();
+        for param in params {
+            made.push(match &param.default {
+                Some(default) if matches!(default.kind, ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Bool(_) | ExprKind::None) => {
+                    let value = self.expr(default)?;
+                    any(self.boxed(value)?)
+                }
+                Some(default) => {
+                    let thunk = Expr { kind: ExprKind::Fn(Box::new(FnDef { name: None, params: Vec::new(), ret: None, body: default.clone() })), pos: default.pos };
+                    let value = self.expr(&thunk)?;
+                    any(self.boxed(value)?)
+                }
+                None => self.none(),
+            });
+        }
+        Ok(made)
     }
 
     /// A top-level `fn name`.
@@ -1294,14 +1321,39 @@ impl<'c, 'g> Codegen<'c, 'g> {
         let name = def.name.clone().unwrap();
         let (ptys, rty, id) = self.signature_of(def, pos)?;
         let generic = self.generic_for(&name, &ptys, pos)?;
-        let case = self.prepare(generic, &ptys, rty, id, def);
+        // Defaults and named values are for a function with one definition:
+        // with several, which one a call means would depend on what it leaves out.
+        // So a definition sent again with other parameters takes the old one's
+        // place, and two definitions in one text are a mistake.
+        let replaces = {
+            let state = generic.state();
+            let others: Vec<&&Case> = state.cases.iter().filter(|c| c.variadic || c.params != ptys).collect();
+            let with_default = def.params.iter().find(|p| p.default.is_some());
+            if let Some(param) = with_default.filter(|_| generic.operator) {
+                return Err(Diagnostic::new(format!("`{name}` is an operator, and the parameters of an operator cannot have defaults"), param.pos).hint(format!("take `= ...` away from `{}`", param.name)));
+            }
+            let involved = with_default.is_some() || others.iter().any(|c| c.has_defaults());
+            let replaces = involved && matches!(&others[..], [one] if !one.variadic && one.source != 0 && one.source != self.source);
+            if let Some(param) = with_default.filter(|_| !others.is_empty() && !replaces) {
+                let d = Diagnostic::new(format!("`{name}` has another definition, so its parameters cannot have defaults"), param.pos);
+                return Err(d.hint(format!("take `= ...` away from `{}`, or give this function a name of its own", param.name)));
+            }
+            if let Some(other) = others.iter().find(|c| c.has_defaults() && !replaces) {
+                let d = Diagnostic::new(format!("`{name}` is already defined with defaults, as `{}`, so it cannot have a second definition", other.heading), pos);
+                return Err(d.hint("give this function a name of its own, or take the defaults away from the other definition"));
+            }
+            replaces
+        };
+        let defaults = self.default_values(&def.params)?;
+        let case = self.prepare(generic, &ptys, rty, id, def, replaces);
         // Known while the body is compiled, so that the function can call itself by its typed entry.
         self.pending = Some(case);
         let made = self.closure(def, &ptys, rty, id);
         self.pending = None;
         let f = made?;
         let [tag, bits] = self.words(f)?;
-        self.rt(rt::rhom_define as *const () as usize, &[self.addr(case), tag, bits])?;
+        let defaults = self.values(&defaults)?;
+        self.rt(rt::rhom_define as *const () as usize, &[self.addr(case), tag, bits, self.to_int(defaults)?])?;
         Ok(any(f))
     }
 
@@ -1334,23 +1386,8 @@ impl<'c, 'g> Codegen<'c, 'g> {
             fields.push((field.name.clone(), ty));
             c.push(c_type);
         }
-        // Each default becomes a function of no arguments, called when a value is made without that field.
-        let mut thunks = Vec::new();
-        for field in &decl.fields {
-            thunks.push(match &field.default {
-                // A default that is written out is its own value.
-                Some(default) if matches!(default.kind, ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Bool(_) | ExprKind::None) => {
-                    let made = self.expr(default)?;
-                    any(self.boxed(made)?)
-                }
-                Some(default) => {
-                    let thunk = Expr { kind: ExprKind::Fn(Box::new(FnDef { name: None, params: Vec::new(), ret: None, body: default.clone() })), pos: default.pos };
-                    let made = self.expr(&thunk)?;
-                    any(self.boxed(made)?)
-                }
-                None => self.none(),
-            });
-        }
+        // What a field holds when a value is made without it.
+        let thunks = self.default_values(&decl.fields)?;
         let texts: Vec<Option<String>> = decl.fields.iter().map(|f| f.default.as_ref().map(Expr::shown)).collect();
         let old = self.globals.get(&self.home, &decl.name).filter(|g| g.declared).and_then(|g| g.strukt);
         let def = match old {
@@ -1416,6 +1453,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
         let (mut cases, mut stamp) = (state.cases.clone(), state.stamp);
         if let Some(pending) = self.pending.filter(|p| std::ptr::eq(p.owner, generic)) {
             match cases.iter().position(|c| !c.variadic && c.params == pending.params) {
+                _ if pending.replaces => cases = vec![pending],
                 Some(i) => cases[i] = pending,
                 None => cases.push(pending),
             }
@@ -1571,7 +1609,30 @@ impl<'c, 'g> Codegen<'c, 'g> {
             },
             _ => None,
         };
-        if !named && !def.is_some_and(|d| args.len() < d.fields.len()) {
+        // `x.f(n: 1)` is `f(x, n: 1)`, which comes here again as that.
+        if def.is_none() && matches!(&callee.kind, ExprKind::Field { object, .. } if !matches!(&object.kind, ExprKind::Name(q) if self.qualifier(q).is_some())) {
+            return Ok(None);
+        }
+        // A function with defaults that is given fewer values than it has parameters.
+        let function = match &callee.kind {
+            ExprKind::Name(name) if self.lookup(name).is_none() => {
+                let home = self.globals.home_of(&self.home, name);
+                self.globals.get(&home, name).and_then(|g| g.generic)
+            }
+            ExprKind::Field { object, name } => match &object.kind {
+                ExprKind::Name(q) => self.qualifier(q).and_then(|module| {
+                    let module = self.globals.qualified(&module, name);
+                    self.globals.get(&module, name).and_then(|g| g.generic)
+                }),
+                _ => None,
+            },
+            _ => None,
+        };
+        let short = function.is_some_and(|generic| {
+            let (cases, _, _) = self.cases_of(generic);
+            matches!(&cases[..], [case] if case.has_defaults() && args.len() < case.params.len())
+        });
+        if !named && !short && !def.is_some_and(|d| args.len() < d.fields.len()) {
             return Ok(None);
         }
         let names: Vec<Option<String>> = args.iter().map(|a| match &a.kind { ExprKind::Named { name, .. } => Some(name.clone()), _ => None }).collect();
@@ -1591,6 +1652,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
             let argv = self.values(&values)?;
             let [tag, bits] = self.words(f)?;
             let names: &'static Vec<Option<String>> = Box::leak(Box::new(names));
+            self.mark(pos)?;
             let made = self.rt(rt::rhom_make_named as *const () as usize, &[tag, bits, self.addr(names), self.to_int(argv)?, self.loc(pos)])?;
             return Ok(Some(any(self.check(made)?)));
         };
@@ -2235,6 +2297,10 @@ impl<'c, 'g> Codegen<'c, 'g> {
             ExprKind::Fn(def) => {
                 if let Some(name) = &def.name {
                     return top_only("a function with a name", &format!("for a function inside a function, write `let {name} = fn(...) {{ ... }}`"));
+                }
+                if let Some(param) = def.params.iter().find(|p| p.default.is_some()) {
+                    let d = Diagnostic::new(format!("the parameter `{}` has a default, which only a function with a name can give", param.name), param.pos);
+                    return Err(d.hint("define the function at the top level, as `fn name(...) { ... }`, or take the default away"));
                 }
                 let (ptys, rty, id) = self.signature_of(def, pos)?;
                 any(self.closure(def, &ptys, rty, id)?)

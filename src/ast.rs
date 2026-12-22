@@ -98,7 +98,7 @@ pub struct Param {
     pub pos: Pos,
     pub mutable: bool,
     pub ty: Option<Type>,
-    /// `= value` after a field of a struct: what the field holds when none is given.
+    /// `= value` after a field of a struct or a parameter of a function: what it holds when none is given.
     pub default: Option<Expr>,
 }
 
@@ -147,9 +147,13 @@ impl std::fmt::Display for FnDef {
             .iter()
             .map(|p| {
                 let var = if p.mutable { "var " } else { "" };
-                match &p.ty {
+                let param = match &p.ty {
                     Some(ty) => format!("{var}{}: {ty}", p.name),
                     None => format!("{var}{}", p.name),
+                };
+                match &p.default {
+                    Some(default) => format!("{param} = {}", default.shown()),
+                    None => param,
                 }
             })
             .collect();

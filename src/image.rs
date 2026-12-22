@@ -160,6 +160,11 @@ impl Image {
                 cell,
                 signature: 0,
                 predicted: (1, 0),
+                source: 0,
+                replaces: false,
+                names: Vec::new(),
+                defaults: Vec::new(),
+                thunks: Default::default(),
             }));
             info.generic = Some(generic);
         }
@@ -1131,15 +1136,15 @@ pub(crate) mod tests {
             ("Rect(w: 1)", "error: `Rect` needs a value for `h`\n  at test.rhom:2:1\n  2 | Rect(w: 1)\n    | ^\n  note: `Rect` is defined as `struct Rect { x: i32 = 0, y: i32 = 0, w: i32, h: i32 }`\n  hint: give it by name, as in `Rect(h: ...)`, or give the field a default where the struct is defined: `h = ...`"),
             ("Rect(w: 1, h: 2, z: 3)", "error: `Rect` has no field `z`\n  at test.rhom:2:18\n  2 | Rect(w: 1, h: 2, z: 3)\n    |                  ^\n  hint: the fields of `Rect` are: x, y, w, h"),
             ("Rect(1, x: 2, w: 1, h: 1)", "error: the field `x` of `Rect` is given twice\n  at test.rhom:2:9\n  2 | Rect(1, x: 2, w: 1, h: 1)\n    |         ^\n  hint: give each field one value; a value without a name goes to the fields in order, from the first"),
-            ("Rect(w: 1, 2)", "error: a value without a name comes after a named one\n  at test.rhom:2:12\n  2 | Rect(w: 1, 2)\n    |            ^\n  hint: write the values without names first, in the order of the fields, then the named ones"),
+            ("Rect(w: 1, 2)", "error: a value without a name comes after a named one\n  at test.rhom:2:12\n  2 | Rect(w: 1, 2)\n    |            ^\n  hint: write the values without names first, in order, then the named ones"),
             ("Rect(1, 2, 3, 4, 5)", "error: `Rect` has 4 fields (x, y, w, h), but this gives it 5 values\n  at test.rhom:2:1\n  2 | Rect(1, 2, 3, 4, 5)\n    | ^\n  note: `Rect` is defined as `struct Rect { x: i32 = 0, y: i32 = 0, w: i32, h: i32 }`"),
             ("let m = Rect\nm(w: 1)", "error: `Rect` needs a value for `h`\n  at test.rhom:3:1\n  3 | m(w: 1)\n    | ^\n  note: `Rect` is defined as `struct Rect { x: i32 = 0, y: i32 = 0, w: i32, h: i32 }`\n  hint: give it by name, as in `Rect(h: ...)`, or give the field a default where the struct is defined: `h = ...`"),
             ("let m = Rect\nm(1, w: 2, h: 3, x: 4)", "error: the field `x` of `Rect` is given twice\n  at test.rhom:3:1\n  3 | m(1, w: 2, h: 3, x: 4)\n    | ^\n  note: `Rect` is defined as `struct Rect { x: i32 = 0, y: i32 = 0, w: i32, h: i32 }`\n  hint: give each field one value; a value without a name goes to the fields in order, from the first"),
-            ("print(w: 1)", "error: only a struct is made from named values, but this is a function\n  at test.rhom:2:1\n  2 | print(w: 1)\n    | ^\n  hint: a function takes its arguments in order, without names: `f(1, 2)`"),
+            ("print(w: 1)", "error: `print` does not take named values\n  at test.rhom:2:1\n  2 | print(w: 1)\n    | ^\n  hint: names are for a struct, and for a function with one definition that was made with `fn name(...)`; give the values in order, without names"),
             ("Rect(w: \"wide\", h: 1)", "error: field `w` of `Rect` must be an int, but this is a str\n  at test.rhom:2:9\n  2 | Rect(w: \"wide\", h: 1)\n    |         ^\n  hint: to read a number from text use `int(...)` or `float(...)`"),
             ("struct P { a = 1 / 0, b }\nP(b: 2)", "error: an int cannot be divided by zero\n  at test.rhom:2:18\n  2 | struct P { a = 1 / 0, b }\n    |                  ^\n  hint: check that the number on the right is not 0 before dividing\n  backtrace:\n    [0] this function  at test.rhom:2:18\n    [1] top level      at test.rhom:3:1"),
             ("let q = (x: 1)", "error: expected `,` or `)`, found `:`\n  at test.rhom:2:11\n  2 | let q = (x: 1)\n    |           ^"),
-            ("let f = fn(n) { n }\nf(n: 1)", "error: only a struct is made from named values, but this is a function\n  at test.rhom:3:1\n  3 | f(n: 1)\n    | ^\n  hint: a function takes its arguments in order, without names: `f(1, 2)`"),
+            ("let f = fn(n) { n }\nf(n: 1)", "error: this function does not take named values\n  at test.rhom:3:1\n  3 | f(n: 1)\n    | ^\n  hint: names are for a struct, and for a function with one definition that was made with `fn name(...)`; give the values in order, without names"),
         ];
         let mut wrong = Vec::new();
         for (src, expected) in cases {
@@ -1158,6 +1163,51 @@ pub(crate) mod tests {
         assert_eq!(result_in(&image, "shapes.Line(from: shapes.Dot(1, 2))", "app"), "Line(Dot(1, 2), Dot(9, 0))");
         assert_eq!(image.waiting(), ["Unused", "labs"]);
         assert_eq!(result_in(&image, "size_of(shapes.Unused)", "app"), "4");
+    }
+
+    #[test]
+    fn named_arguments_and_defaults() {
+        let (_turn, image) = image();
+        let is = |src: &str, expected: &str| assert_eq!(result(&image, src), expected, "for {src}");
+        // A function compiled before the one it calls finds the defaults when it runs.
+        is("fn early() { sphere(2.0, shiny: true) }\nvar count = 0\nfn next() { count = count + 1\n count }", "next");
+        is("fn sphere(radius: float, colour = \"white\", shiny = false, id = next()) { (radius, colour, shiny, id) }", "sphere");
+        is("(early(), sphere(1), sphere(1, \"red\"), sphere(colour: \"blue\", radius: 3), sphere(1, \"x\", true, 99))", "((2.0, \"white\", true, 1), (1.0, \"white\", false, 2), (1.0, \"red\", false, 3), (3.0, \"blue\", false, 4), (1.0, \"x\", true, 99))");
+        // The function as a value is called the same way.
+        is("let s = sphere\n(s(4), s(radius: 5, id: 0), map([1], fn(r) { sphere(r, shiny: true) }))", "((4.0, \"white\", false, 5), (5.0, \"white\", false, 0), [(1.0, \"white\", true, 6)])");
+        // Names without defaults, and `x.f(...)`.
+        is("fn area(w, h) { w * h }\nstruct P { x }\nfn grow(p: P, by = 1) { P(p.x + by) }\n(area(h: 2, w: 5), 3.area(h: 4), P(1).grow(), P(1).grow(by: 5), P(1).grow(2))", "(10, 12, P(2), P(6), P(3))");
+        assert_eq!(image.describe("main", "sphere").unwrap().signature.unwrap(), "fn sphere(radius: float, colour = \"white\", shiny = false, id = next())");
+        // A new definition is what a call compiled before it uses.
+        is("fn sphere(radius: float, shiny = true, colour = \"red\") { (radius, colour, shiny) }\nearly()", "(2.0, \"red\", true)");
+        // The same parameter types again replace the definition, defaults and all.
+        is("fn area(w, h = 3) { w * h }\narea(2)", "6");
+    }
+
+    #[test]
+    fn reports_for_named_arguments() {
+        let start = "struct P { x }\nfn sphere(radius: float, colour = \"white\", shiny = false) { radius }\n";
+        let cases: &[(&str, &str)] = &[
+            ("sphere()", "error: `sphere` needs a value for `radius`\n  at test.rhom:3:1\n  3 | sphere()\n    | ^\n  note: `sphere` is defined as `fn sphere(radius: float, colour = \"white\", shiny = false)`\n  hint: give it, in its place or by name as in `sphere(radius: ...)`, or give the parameter a default where the function is defined: `radius = ...`"),
+            ("sphere(1, size: 2)", "error: `sphere` has no parameter `size`\n  at test.rhom:3:1\n  3 | sphere(1, size: 2)\n    | ^\n  note: `sphere` is defined as `fn sphere(radius: float, colour = \"white\", shiny = false)`\n  hint: the parameters of `sphere` are: radius, colour, shiny"),
+            ("sphere(1, radius: 2)", "error: the parameter `radius` of `sphere` is given twice\n  at test.rhom:3:1\n  3 | sphere(1, radius: 2)\n    | ^\n  note: `sphere` is defined as `fn sphere(radius: float, colour = \"white\", shiny = false)`\n  hint: give each parameter one value; a value without a name goes to the parameters in order, from the first"),
+            ("sphere(1, 2, 3, 4, 5)", "error: `sphere` takes 3 arguments, but this call gives it 5\n  at test.rhom:3:1\n  3 | sphere(1, 2, 3, 4, 5)\n    | ^\n  note: `sphere` is defined as `fn sphere(radius: float, colour = \"white\", shiny = false)`"),
+            ("sphere(colour: 1, 2)", "error: a value without a name comes after a named one\n  at test.rhom:3:19\n  3 | sphere(colour: 1, 2)\n    |                   ^\n  hint: write the values without names first, in order, then the named ones"),
+            ("sphere(\"big\")", "error: parameter `radius` of `sphere` must be a float, but this is a str\n  at test.rhom:3:1\n  3 | sphere(\"big\")\n    | ^\n  note: `sphere` is defined as `fn sphere(radius: float, colour = \"white\", shiny = false)`\n  hint: to read a number from text use `int(...)` or `float(...)`"),
+            ("sphere(\"big\", shiny: true)", "error: parameter `radius` of `sphere` must be a float, but this is a str\n  at test.rhom:3:1\n  3 | sphere(\"big\", shiny: true)\n    | ^\n  note: `sphere` is defined as `fn sphere(radius: float, colour = \"white\", shiny = false)`\n  hint: to read a number from text use `int(...)` or `float(...)`"),
+            ("fn sphere(a, b) { a }", "error: `sphere` is already defined with defaults, as `fn sphere(radius: float, colour = \"white\", shiny = false)`, so it cannot have a second definition\n  at test.rhom:3:1\n  3 | fn sphere(a, b) { a }\n    | ^\n  hint: give this function a name of its own, or take the defaults away from the other definition"),
+            ("fn area(w, h) { w }\nfn area(w) { w }\narea(w: 1)", "error: `area` does not take named values\n  at test.rhom:5:1\n  5 | area(w: 1)\n    | ^\n  hint: names are for a struct, and for a function with one definition that was made with `fn name(...)`; give the values in order, without names"),
+            ("fn area(w, h) { w }\nfn area(w = 2) { w }", "error: `area` has another definition, so its parameters cannot have defaults\n  at test.rhom:4:9\n  4 | fn area(w = 2) { w }\n    |         ^\n  hint: take `= ...` away from `w`, or give this function a name of its own"),
+            ("let f = fn(a, b = 2) { a }", "error: the parameter `b` has a default, which only a function with a name can give\n  at test.rhom:3:15\n  3 | let f = fn(a, b = 2) { a }\n    |               ^\n  hint: define the function at the top level, as `fn name(...) { ... }`, or take the default away"),
+            ("let n = 5\nn(w: 1)", "error: named values are for a struct or a function, but this is an int\n  at test.rhom:4:1\n  4 | n(w: 1)\n    | ^\n  hint: check the name before the brackets"),
+            ("fn bad(a, b = 1 / 0) { a }\nbad(1)", "error: an int cannot be divided by zero\n  at test.rhom:3:17\n  3 | fn bad(a, b = 1 / 0) { a }\n    |                 ^\n  hint: check that the number on the right is not 0 before dividing\n  backtrace:\n    [0] this function  at test.rhom:3:17\n    [1] top level      at test.rhom:4:1"),
+            ("fn +(a: P, b: P = P(1)) { a }", "error: `+` is an operator, and the parameters of an operator cannot have defaults\n  at test.rhom:3:12\n  3 | fn +(a: P, b: P = P(1)) { a }\n    |            ^\n  hint: take `= ...` away from `b`"),
+        ];
+        let mut wrong = Vec::new();
+        for (src, expected) in cases {
+            reports(&mut wrong, &format!("{start}{src}"), expected);
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
     }
 
     /// A directory of module files for one test, removed when the test ends.

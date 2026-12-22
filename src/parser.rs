@@ -592,7 +592,8 @@ impl Parser {
             let pos = p.pos();
             let name = p.ident()?;
             let ty = if p.eat(":") { Some(p.ty()?) } else { None };
-            Ok(Param { name, pos, mutable, ty, default: None })
+            let default = if p.eat("=") { Some(p.expr()?) } else { None };
+            Ok(Param { name, pos, mutable, ty, default })
         })?;
         let ret = if self.eat("->") { Some(self.ty()?) } else { None };
         let body = self.block()?;

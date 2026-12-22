@@ -323,6 +323,31 @@ pub struct Case {
     /// What the compiler expected when it compiled the definition: how many
     /// cases the function would then have, and its stamp.
     pub predicted: (usize, u64),
+    /// The source text the definition is in; 0 for a built-in.
+    pub source: u32,
+    /// The definition takes the place of the one the function had, whatever
+    /// its parameters were: one of the two has defaults.
+    pub replaces: bool,
+    /// The names of the parameters, for a call that names its values. None for a built-in.
+    pub names: Vec<String>,
+    /// The default of each parameter as written, for one that has one.
+    pub defaults: Vec<Option<String>>,
+    /// For each default, its value if it is written out, or else a function
+    /// of no arguments that gives it. Set when the definition runs.
+    pub thunks: Mutex<Vec<crate::value::Value>>,
+}
+
+impl Case {
+    /// The default of a parameter, worked out now, if the parameter has one. It may be an error.
+    pub fn default_value(&self, index: usize) -> Option<crate::value::Value> {
+        self.defaults.get(index)?.as_ref()?;
+        let held = self.thunks.lock().unwrap_or_else(|e| e.into_inner()).get(index).copied()?;
+        Some(if held.tag == crate::value::FN { crate::runtime::call(held, &[]) } else { held })
+    }
+
+    pub fn has_defaults(&self) -> bool {
+        self.defaults.iter().any(Option::is_some)
+    }
 }
 
 /// A function name with its definitions.
