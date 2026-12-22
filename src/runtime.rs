@@ -674,6 +674,7 @@ pub extern "C" fn rhom_expected_struct(v: Value, what: *const String, def: *cons
 
 fn wrong_type(v: Value, what: &str, want: Kind, at: u64) -> Value {
     let (msg, hint) = expected(what, want, Kind::of(v));
+    let what = what.split_once('\n').map_or(what, |(name, _)| name);
     // "parameter `r` of `area`" names the function that was called.
     let callee = what.rsplit_once(" of `").map(|(_, name)| name.trim_end_matches('`').to_string());
     raise(Raised { msg, at, hint, callee, ..Raised::default() })
@@ -694,6 +695,16 @@ pub extern "C" fn rhom_bad_substitute(v: Value, what: *const String, want: *cons
 /// The message and hint for a value of one type where another was declared.
 /// The compiler uses it too, when it knows the type in advance.
 pub fn expected(what: &str, want: Kind, found: Kind) -> (String, Option<String>) {
+    // A `var` whose type was taken from its first value comes with the line
+    // it was declared on, after a line break: the hint is about that.
+    if let Some((name, line)) = what.split_once('\n') {
+        let fix = match (want.tag, found.tag) {
+            (INT, FLOAT) => format!("start it as a float, as in `var {0} = 0.0`, or declare `var {0}: any = ...` if it is to hold any value", name.trim_matches('`')),
+            _ => format!("declare `var {}: any = ...` if it is to hold any value", name.trim_matches('`')),
+        };
+        let hint = format!("{name} is {} because its first value, on line {line}, is one; {fix}", want.a());
+        return (format!("{name} must be {}, but this is {}", want.a(), found.a()), Some(hint));
+    }
     let stale = |kind: Kind| kind.def.is_some_and(|d| !d.current.load(Ordering::Acquire));
     let hint = match (want.tag, found.tag) {
         (STRUCT, STRUCT) if stale(want) => Some(format!(

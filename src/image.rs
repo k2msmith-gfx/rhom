@@ -1095,8 +1095,11 @@ pub(crate) mod tests {
         assert_eq!(run("fn half(x: float) -> float { x / 2 }\nfn loose(x) { half(x) + 1 }\nfn strict(n: int) -> any { loose(n) }\nstrict(5)"), "3.5");
         // A typed loop: `var` with a type is an unboxed machine value.
         assert_eq!(run("fn sum(n: int) -> int {\n var i: int = 0\n var t: int = 0\n while i < n {\n i = i + 1\n t = t + i\n }\n t\n}\nsum(100000)"), "5000050000");
-        // A `var` with no type holds anything; a `let` takes the type of its value.
-        assert_eq!(run("fn f() {\n var x = 1\n x = \"now text\"\n let n = 2\n (x, n * 3)\n}\nf()"), "(\"now text\", 6)");
+        // A `var` declared `any` holds anything; a `let` takes the type of its value.
+        assert_eq!(run("fn f() {\n var x: any = 1\n x = \"now text\"\n let n = 2\n (x, n * 3)\n}\nf()"), "(\"now text\", 6)");
+        // A `var` with no type takes its first value's type and keeps it; an error says where it came from.
+        let wrong = report("fn f() {\n var x = 1\n x = \"now text\"\n x\n}");
+        assert!(wrong.contains("`x` must be an int, but this is a str") && wrong.contains("hint: `x` is an int because its first value, on line 2, is one; declare `var x: any = ...`"), "{wrong}");
         // A typed function as a value, called without knowing its signature.
         assert_eq!(run("fn twice(f, x) { f(f(x)) }\nfn inc(n: int) -> int { n + 1 }\ntwice(inc, 5)"), "7");
         assert_eq!(run("let scale = fn(x: float, k: float) -> float { x * k }\nscale(3, 2)"), "6.0");
@@ -1604,7 +1607,10 @@ pub(crate) mod tests {
         // The type of an array comes from its elements; ints among floats are floats.
         assert_eq!(ok("var a = [1.0, 2, 3]\na.push(4)\na[0] = 10\n(a, a.len, a[3], a ++ [5.0], a == [10.0, 2.0, 3.0, 4.0])"), "([10.0, 2.0, 3.0, 4.0], 4, 4.0, [10.0, 2.0, 3.0, 4.0, 5.0], true)");
         assert_eq!(ok("fn sum(a: [float]) -> float {\n var t: float = 0\n for x in a { t = t + x }\n for i in 0..a.len { t = t + a[i] }\n for i in 10..=0 step -5 { t = t + i }\n t\n}\n(sum(a), sum([1, 2.5]))"), "(53.0, 22.0)");
-        assert_eq!(ok("fn total(a) {\n var t = 0\n for x in a { t = t + x }\n t\n}\n(total(a), total([1, 2, 3]))"), "(19.0, 6)");
+        assert_eq!(ok("fn total(a) {\n var t: any = 0\n for x in a { t = t + x }\n t\n}\n(total(a), total([1, 2, 3]))"), "(19.0, 6)");
+        // Without `any`, `t` is an int from its first value, and a float in the array is an error that says so.
+        let wrong = image.render(&image.eval("fn total_int(a) {\n var t = 0\n for x in a { t = t + x }\n t\n}\ntotal_int([1, 2.5])", "test.rhom").expect_err("a float does not fit `t`"));
+        assert!(wrong.contains("`t` must be an int, but this is a float") && wrong.contains("start it as a float, as in `var t = 0.0`"), "{wrong}");
         assert_eq!(ok("(a.pop(), a.remove(0), a)"), "(4.0, 10.0, [2.0, 3.0])");
         assert_eq!(ok("a.insert(1, 9)\na.insert(3, 8)\n(a, reverse(a), copy(a) == a)"), "([2.0, 9.0, 3.0, 8.0], [8.0, 3.0, 9.0, 2.0], true)");
         assert_eq!(ok("(a |> map(fn(x) { x * 2 }) |> filter(fn(x) { x > 5 }), fold(a, 0, fn(s, x) { s + x }), map(a, str), map([1, 2], fn(n) { n + 0.5 }))"), "([18.0, 6.0, 16.0], 22.0, [\"2.0\", \"9.0\", \"3.0\", \"8.0\"], [1.5, 2.5])");

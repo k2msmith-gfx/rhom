@@ -227,6 +227,9 @@ struct Local<'c> {
     boxed: bool,
     mutable: bool,
     ty: Ty,
+    /// For a `var` whose type was taken from its first value, where it was
+    /// declared, so that an error can say where the type came from.
+    first: Option<Pos>,
 }
 
 #[derive(Clone, Copy)]
@@ -950,7 +953,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
             self.b.build_store(slot, tv.v)?;
             slot
         };
-        let local = Local { ptr, boxed, mutable, ty: tv.ty };
+        let local = Local { ptr, boxed, mutable, ty: tv.ty, first: None };
         self.frame().scopes.last_mut().unwrap().insert(name.to_string(), local);
         self.register(name, local)
     }
@@ -1083,7 +1086,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
             for local in std::mem::take(&mut self.frame_locals) {
                 let ptr = self.to_ptr(self.int(local.slot))?;
                 // Any of them can be assigned from there, a `let` too: it is a tool for trying a fix.
-                self.frame().scopes[0].insert(local.name, Local { ptr, boxed: local.boxed, mutable: true, ty: local.ty });
+                self.frame().scopes[0].insert(local.name, Local { ptr, boxed: local.boxed, mutable: true, ty: local.ty, first: None });
             }
         }
         if !captures.is_empty() {
@@ -1096,11 +1099,11 @@ impl<'c, 'g> Codegen<'c, 'g> {
                     // The capture is the pointer to the shared heap cell.
                     let slot = self.alloca(self.ptr_t, name)?;
                     self.b.build_store(slot, self.to_ptr(self.bits(v)?)?)?;
-                    Local { ptr: slot, boxed: true, mutable: true, ty: outer.ty }
+                    Local { ptr: slot, boxed: true, mutable: true, ty: outer.ty, first: outer.first }
                 } else {
                     let slot = self.alloca(self.lty(outer.ty), name)?;
                     self.b.build_store(slot, self.unboxed(v, outer.ty)?)?;
-                    Local { ptr: slot, boxed: false, mutable: false, ty: outer.ty }
+                    Local { ptr: slot, boxed: false, mutable: false, ty: outer.ty, first: outer.first }
                 };
                 self.frame().scopes[0].insert(name.clone(), local);
                 self.register(name, local)?;
@@ -1830,7 +1833,12 @@ impl<'c, 'g> Codegen<'c, 'g> {
         match &target.kind {
             ExprKind::Name(name) => match self.lookup(name) {
                 Some(local) => {
-                    let v = self.coerce(v, local.ty, &format!("`{name}`"), value_pos)?;
+                    // A `var` typed by its first value says so, and where, after a line break (see `rt::expected`).
+                    let what = match local.first {
+                        Some(first) => format!("`{name}`\n{}", first.line),
+                        None => format!("`{name}`"),
+                    };
+                    let v = self.coerce(v, local.ty, &what, value_pos)?;
                     self.write_local(local, v)
                 }
                 None => {
@@ -1887,10 +1895,16 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 self.write_global(global, self.boxed(checked)?)?;
             }
             Pattern::Bind(name) => {
-                // A `let` takes the type of its value. A `var` may be given other values later, so it is `any` unless declared.
-                let ty = declared.unwrap_or(if mutable { Ty::Any } else { tv.ty });
+                // A `let` or a `var` takes the type of its value, unless one is declared.
+                // A `var` keeps that type: what is assigned to it later must fit it.
+                let ty = declared.unwrap_or(tv.ty);
                 let v = self.coerce(tv, ty, &format!("`{name}`"), pos)?;
                 self.declare(name, TV { ty, v }, mutable)?;
+                if mutable && declared.is_none() && ty != Ty::Any {
+                    if let Some(local) = self.frame().scopes.last_mut().unwrap().get_mut(name.as_str()) {
+                        local.first = Some(pos);
+                    }
+                }
             }
             Pattern::Literal(lit) => {
                 let want = self.expr(lit)?;
