@@ -191,6 +191,8 @@ unsafe extern "C" fn builtin_replace(_: *const Closure, _: u64, argv: *const Val
 
 pub fn builtins() -> Vec<Entry> {
     vec![
+        ("printf", "fn printf(format, values...)", "Print the values in the `%` places of the format, as C's printf does, without a line break at the end: `printf(\"%-8s %6.2f\\n\", name, price)`. `%d` an int, `%f` `%e` `%g` a number, `%x` `%o` `%b` an int in base 16, 8 or 2, `%s` any value, `%c` a character, `%%` a `%`; flags `-` `0` `+`, a width and a precision may come between.", VARIADIC, builtin_printf),
+        ("format", "fn format(format, values...)", "The text that `printf` would print, as a str.", VARIADIC, builtin_format),
         ("str", "fn str(value, format)", "The value as text. A format for numbers and vectors may follow: `str(x, \".2\")` shows two digits after the point, as `\"{x:.2}\"` does.", VARIADIC, builtin_str),
         ("split", "fn split(s, sep)", "The parts of s between each sep, as an array of strs: `split(\"a,b\", \",\")` is `[\"a\", \"b\"]`.", 2, builtin_split),
         ("trim", "fn trim(s)", "s without spaces, tabs and line breaks at its ends.", 1, builtin_trim),
@@ -204,4 +206,210 @@ pub fn builtins() -> Vec<Entry> {
         ("parse_int", "fn parse_int(s)", "The whole number that s says, or none if it says none: `parse_int(\"42\")` is 42.", 1, builtin_parse_int),
         ("parse_float", "fn parse_float(s)", "The number that s says, or none if it says none: `parse_float(\"2.5\")` is 2.5.", 1, builtin_parse_float),
     ]
+}
+
+// printf and format
+
+/// `format(fmt, values...)`: the values put into the `%` places of fmt, as C's
+/// `printf` does: `%d` an int, `%f` `%e` `%g` a number, `%x` `%o` `%b` an
+/// int in base 16, 8 or 2, `%s` or `%v` any value, `%c` a character, `%%`
+/// a `%`. Between `%` and the letter come flags (`-` to the left, `0` to fill
+/// with zeros, `+` always a sign, a space for one), a width, and `.` with a
+/// precision: `%8.3f`, `%-10s`, `%05d`.
+pub fn printf(name: &str, fmt: &str, values: &[Value]) -> Result<String, Value> {
+    let hint = "write `%d` for an int, `%.2f` for a float with two digits after the point, `%s` for any value, and `%%` for a `%`";
+    let mut out = String::new();
+    let mut chars = fmt.chars().peekable();
+    let mut next = 0;
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        let (mut left, mut zero, mut plus, mut space) = (false, false, false, false);
+        while let Some(&f) = chars.peek() {
+            match f {
+                '-' => left = true,
+                '0' => zero = true,
+                '+' => plus = true,
+                ' ' => space = true,
+                _ => break,
+            }
+            chars.next();
+        }
+        let mut width = 0usize;
+        while let Some(d) = chars.peek().and_then(|c| c.to_digit(10)) {
+            width = width * 10 + d as usize;
+            chars.next();
+        }
+        let mut precision = None;
+        if chars.peek() == Some(&'.') {
+            chars.next();
+            let mut p = 0usize;
+            while let Some(d) = chars.peek().and_then(|c| c.to_digit(10)) {
+                p = p * 10 + d as usize;
+                chars.next();
+            }
+            precision = Some(p.min(40));
+        }
+        let Some(conv) = chars.next() else {
+            return Err(fail(format!("the format given to `{name}` ends with a `%` and no letter after it"), 0, Some(hint)));
+        };
+        if conv == '%' {
+            out.push('%');
+            continue;
+        }
+        let Some(&v) = values.get(next) else {
+            let places = fmt.matches('%').count() - 2 * fmt.matches("%%").count();
+            return Err(fail(
+                format!("the format given to `{name}` has {}, but it was given {}", count(places, "`%` place"), count(values.len(), "value")),
+                0,
+                Some("give one value for each `%` place, in order"),
+            ));
+        };
+        next += 1;
+        let wrong = |wants: &str| {
+            fail(
+                format!("`%{conv}` in the format given to `{name}` needs {wants}, but value {next} is {}", Kind::of(v).a()),
+                0,
+                Some(hint),
+            )
+        };
+        let number = |x: f64| -> String {
+            match conv {
+                'f' | 'F' => format!("{x:.*}", precision.unwrap_or(6)),
+                'e' | 'E' => exponent(x, precision.unwrap_or(6), conv == 'E'),
+                _ => general(x, precision.unwrap_or(6), conv == 'G'),
+            }
+        };
+        let (body, numeric) = match conv {
+            'd' | 'i' => match v.tag {
+                INT => ((v.bits as i64).to_string(), true),
+                FLOAT if f64::from_bits(v.bits).fract() == 0.0 => ((f64::from_bits(v.bits) as i64).to_string(), true),
+                _ => return Err(wrong("an int (a float with a fraction needs `%f`)")),
+            },
+            'x' | 'X' | 'o' | 'b' if v.tag == INT => {
+                let n = v.bits as i64;
+                let digits = match conv {
+                    'x' => format!("{:x}", n.unsigned_abs()),
+                    'X' => format!("{:X}", n.unsigned_abs()),
+                    'o' => format!("{:o}", n.unsigned_abs()),
+                    _ => format!("{:b}", n.unsigned_abs()),
+                };
+                (if n < 0 { format!("-{digits}") } else { digits }, true)
+            }
+            'x' | 'X' | 'o' | 'b' => return Err(wrong("an int")),
+            'f' | 'F' | 'e' | 'E' | 'g' | 'G' => match v.tag {
+                INT => (number(v.bits as i64 as f64), true),
+                FLOAT => (number(f64::from_bits(v.bits)), true),
+                VEC2..=MAT4 => {
+                    let parts: Vec<String> = v.as_floats().iter().map(|x| number(*x as f64)).collect();
+                    (format!("{}({})", Kind::of(v).name(), parts.join(", ")), false)
+                }
+                _ => return Err(wrong("a number or a vector")),
+            },
+            's' | 'v' => {
+                let s = v.display();
+                (precision.map_or(s.clone(), |p| s.chars().take(p).collect()), false)
+            }
+            'c' => match v.tag {
+                INT => match char::from_u32(v.bits as u32) {
+                    Some(c) => (c.to_string(), false),
+                    None => return Err(wrong("the number of a character")),
+                },
+                STR if v.as_str().chars().count() == 1 => (v.as_str().to_string(), false),
+                _ => return Err(wrong("a character: an int, or a str of one character")),
+            },
+            other => {
+                return Err(fail(format!("`%{other}` is not a place that `{name}` knows"), 0, Some(hint)));
+            }
+        };
+        // The sign, then zeros or spaces to fill the width.
+        let (sign, digits) = match body.strip_prefix('-') {
+            Some(rest) if numeric => ("-", rest.to_string()),
+            _ if numeric && plus => ("+", body),
+            _ if numeric && space => (" ", body),
+            _ => ("", body),
+        };
+        let len = sign.chars().count() + digits.chars().count();
+        let fill = width.saturating_sub(len);
+        if left {
+            out.push_str(sign);
+            out.push_str(&digits);
+            out.extend(std::iter::repeat_n(' ', fill));
+        } else if zero && numeric {
+            out.push_str(sign);
+            out.extend(std::iter::repeat_n('0', fill));
+            out.push_str(&digits);
+        } else {
+            out.extend(std::iter::repeat_n(' ', fill));
+            out.push_str(sign);
+            out.push_str(&digits);
+        }
+    }
+    if next < values.len() {
+        return Err(fail(
+            format!("`{name}` was given {}, but its format has only {}", count(values.len(), "value"), count(next, "`%` place")),
+            0,
+            Some("put a `%` place, such as `%d` or `%s`, in the format for each value"),
+        ));
+    }
+    Ok(out)
+}
+
+/// "1 value", "2 values".
+fn count(n: usize, thing: &str) -> String {
+    if n == 1 { format!("1 {thing}") } else { format!("{n} {thing}s") }
+}
+
+/// `%e`: 1.500000e+03.
+fn exponent(x: f64, precision: usize, upper: bool) -> String {
+    let s = format!("{x:.precision$e}");
+    let (mantissa, exp) = s.split_once('e').unwrap_or((&s, "0"));
+    let exp: i32 = exp.parse().unwrap_or(0);
+    let e = if upper { 'E' } else { 'e' };
+    format!("{mantissa}{e}{}{:02}", if exp < 0 { '-' } else { '+' }, exp.abs())
+}
+
+/// `%g`: the shorter of `%f` and `%e`, without zeros at the end.
+fn general(x: f64, precision: usize, upper: bool) -> String {
+    if x == 0.0 || !x.is_finite() {
+        return if x.is_finite() { "0".into() } else { x.to_string() };
+    }
+    let p = precision.max(1);
+    let exp = x.abs().log10().floor() as i32;
+    let trim = |s: String| if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s };
+    if exp < -4 || exp >= p as i32 {
+        let s = exponent(x, p - 1, upper);
+        let (mantissa, rest) = s.split_at(s.find(['e', 'E']).unwrap_or(s.len()));
+        format!("{}{rest}", trim(mantissa.to_string()))
+    } else {
+        trim(format!("{x:.*}", (p as i32 - 1 - exp).max(0) as usize))
+    }
+}
+
+unsafe extern "C" fn builtin_format(_: *const Closure, argc: u64, argv: *const Value) -> Value {
+    formatting("format", args(argc, argv)).map_or_else(|e| e, Value::str)
+}
+
+unsafe extern "C" fn builtin_printf(_: *const Closure, argc: u64, argv: *const Value) -> Value {
+    match formatting("printf", args(argc, argv)) {
+        Ok(text) => {
+            crate::runtime::write_out(&text);
+            Value::NONE
+        }
+        Err(e) => e,
+    }
+}
+
+fn formatting(name: &str, values: &[Value]) -> Result<String, Value> {
+    match values.split_first() {
+        Some((fmt, rest)) if fmt.tag == STR => printf(name, fmt.as_str(), rest),
+        Some((fmt, _)) => Err(fail(
+            format!("`{name}` needs a format first, a str, but it was given {}", Kind::of(*fmt).a()),
+            0,
+            Some("as in `printf(\"%d items, %.2f each\\n\", n, price)`"),
+        )),
+        None => Err(fail(format!("`{name}` needs a format"), 0, Some("as in `printf(\"%d items, %.2f each\\n\", n, price)`"))),
+    }
 }

@@ -1502,6 +1502,19 @@ let t = Node(1, Node(2, Node(3)), Node(4))
     }
 
     #[test]
+    fn printf_format_and_time() {
+        let (_turn, image) = image();
+        runtime::capture_output();
+        image.eval("printf(\"%-6s|%6.2f|%05d|%+d|%x|%e|%g|%c|%%|%s\\n\", \"pear\", 3.14159, 42, 7, 255, 1500.0, 0.0001234, 65, [1, 2])\nprintf(\"%.1f \", vec2(1, 2))\nprintf(\"done\\n\")", "test").unwrap();
+        assert_eq!(runtime::take_output(), "pear  |  3.14|00042|+7|ff|1.500000e+03|0.0001234|A|%|[1, 2]\nvec2(1.0, 2.0) done\n");
+        assert_eq!(result(&image, "(format(\"%3d%%\", 7), format(\"%g %g\", 1234567.0, 0.5), format(\"%.2s\", \"abc\"))"), "(\"  7%\", \"1.23457e+06 0.5\", \"ab\")");
+        assert_eq!(result(&image, "printf(\"%d\", 2.5)"), "error: `%d` in the format given to `printf` needs an int (a float with a fraction needs `%f`), but value 1 is a float");
+        assert_eq!(result(&image, "printf(\"%d %d\", 1)"), "error: the format given to `printf` has 2 `%` places, but it was given 1 value");
+        assert_eq!(result(&image, "format(\"%d\", 1, 2)"), "error: `format` was given 2 values, but its format has only 1 `%` place");
+        assert_eq!(result(&image, "let t = ticks()\nlet c = clock()\n(ticks() >= t, clock() >= c, time() > 1.7e9, date().len, date(0.0).len)"), "(true, true, true, 19, 19)");
+    }
+
+    #[test]
     fn maps() {
         let src = "var m = [\"a\": 1, \"b\": 2]\nm[\"c\"] = 3\nm[\"a\"] += 10\nremove(m, \"b\")\n(m, m.len, m[\"b\"], m.has(\"c\"), m.get(\"z\", 0), m.keys, m.values)";
         assert_eq!(run(src), "([\"a\": 11, \"c\": 3], 2, none, true, 0, [\"a\", \"c\"], [11, 3])");

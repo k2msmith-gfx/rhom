@@ -1555,12 +1555,19 @@ unsafe extern "C" fn builtin_print(_: *const Closure, argc: u64, argv: *const Va
 
 /// Write a line where `print` writes.
 pub(crate) fn say(line: &str) {
+    write_out(&format!("{line}\n"));
+}
+
+/// Write text where `print` writes, as it is: `printf` adds no line break.
+pub(crate) fn write_out(text: &str) {
     CAPTURED.with(|c| match c.borrow_mut().as_mut() {
-        Some(captured) => {
-            captured.push_str(line);
-            captured.push('\n');
+        Some(captured) => captured.push_str(text),
+        None => {
+            use std::io::Write;
+            let mut out = std::io::stdout().lock();
+            let _ = out.write_all(text.as_bytes());
+            let _ = out.flush();
         }
-        None => println!("{line}"),
     });
 }
 
@@ -1644,9 +1651,39 @@ unsafe extern "C" fn builtin_float(_: *const Closure, _: u64, argv: *const Value
 }
 
 /// Seconds since the first call, for timing.
-unsafe extern "C" fn builtin_clock(_: *const Closure, _: u64, _: *const Value) -> Value {
+/// When the program started, for `clock` and `ticks`.
+fn started() -> std::time::Instant {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    Value::float(START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64())
+    *START.get_or_init(std::time::Instant::now)
+}
+
+unsafe extern "C" fn builtin_clock(_: *const Closure, _: u64, _: *const Value) -> Value {
+    Value::float(started().elapsed().as_secs_f64())
+}
+
+/// `ticks()`: nanoseconds since the program started, as an int, for timing short things.
+unsafe extern "C" fn builtin_ticks(_: *const Closure, _: u64, _: *const Value) -> Value {
+    Value::int(started().elapsed().as_nanos() as i64)
+}
+
+/// `time()`: seconds since the start of 1970, by the computer's clock.
+unsafe extern "C" fn builtin_time(_: *const Closure, _: u64, _: *const Value) -> Value {
+    Value::float(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()))
+}
+
+/// `date()`: the local date and time as text, "2026-12-22 14:05:09"; `date(t)` for a `time()`.
+unsafe extern "C" fn builtin_date(_: *const Closure, argc: u64, argv: *const Value) -> Value {
+    let seconds = match args(argc, argv) {
+        [] => std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64),
+        [t] if t.tag == FLOAT => f64::from_bits(t.bits) as i64,
+        [t] if t.tag == INT => t.bits as i64,
+        [t] => return unusable("date", "a number of seconds, as `time()` gives", *t),
+        _ => return fail(format!("`date` takes no value, or a time, but it was given {argc} values"), 0, Some("`date()` is now; `date(time())` is the same")),
+    };
+    let mut tm: libc::tm = std::mem::zeroed();
+    let t = seconds as libc::time_t;
+    libc::localtime_r(&t, &mut tm);
+    Value::str(format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec))
 }
 
 /// Functions of one number that give a float.
@@ -1742,7 +1779,10 @@ pub fn builtins() -> Vec<Builtin> {
         ("assert", "fn assert(condition, message)", "Stop with an error if the condition is false; `message`, if given, says what was expected.", VARIADIC, builtin_assert),
         ("int", "fn int(value)", "An int from a float (the fraction is dropped) or from text.", 1, builtin_int),
         ("float", "fn float(value)", "A float from an int or from text.", 1, builtin_float),
-        ("clock", "fn clock()", "Seconds since the program started, for timing.", 0, builtin_clock),
+        ("clock", "fn clock()", "Seconds since the program started, as a float, for timing.", 0, builtin_clock),
+        ("ticks", "fn ticks()", "Nanoseconds since the program started, as an int, for timing short things: `let t = ticks()`, then `ticks() - t`.", 0, builtin_ticks),
+        ("time", "fn time()", "Seconds since the start of 1970 by the computer's clock, as a float.", 0, builtin_time),
+        ("date", "fn date(t)", "The local date and time as text, as in \"2026-12-22 14:05:09\": now, or at `t`, seconds as `time()` gives them.", VARIADIC, builtin_date),
         ("abs", "fn abs(x)", "A number without its sign.", 1, builtin_abs),
         ("min", "fn min(a, b)", "The smaller of two numbers.", 2, builtin_min),
         ("max", "fn max(a, b)", "The larger of two numbers.", 2, builtin_max),

@@ -67,6 +67,11 @@ still callable from untyped code.
   `,frames`, `,frame N`, `,locals`, any expression or assignment in that frame,
   `,return EXPR` to go on with a value, `,restart N` to call frame N's
   function again after you have fixed it, `,abort`.
+- `printf("%-8s %6.2f\n", name, price)` prints as C's printf does (`%d`,
+  `%f`, `%e`, `%g`, `%x`, `%s`, `%c`, with flags, width and precision), and
+  `format(...)` gives the same text as a str. `clock()` is seconds since the
+  program started, `ticks()` nanoseconds as an int, `time()` seconds since
+  1970, and `date()` the local date and time as text.
 - `error("message", "hint")` raises an error of your own, and `assert(n > 0)`
   checks one. `try work() catch e { print(e.message) }` handles any error, the
   language's or the program's, and an error inside `try` never stops at the
