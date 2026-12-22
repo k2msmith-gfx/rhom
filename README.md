@@ -26,6 +26,10 @@ still callable from untyped code.
 - `random()` is a float from 0 up to 1, `random(1, 6)` a whole number from 1
   to 6, and `seed(42)` makes them come out the same on every run. Ints have
   the bit operators `&`, `|`, `^`, `<<`, `>>` and `>>>`.
+- `"frame {n}: {ms:.2} ms"` puts values into text. `split`, `join`, `trim`,
+  `find`, `replace`, `contains`, `upper`, `lower`, `parse_int` and the like
+  work on strs, and `s.len` is a str's length. `sort(a)` gives a new array in
+  order, and `sort(a, fn(x, y) { x.age < y.age })` an order of your own.
 - `struct Point { x: float, y: float }`, built with `Point(1, 2)`. A struct is a
   value: `p.x = 3` changes the variable `p` and no other copy.
 - A field may have a default, `struct Rect { x: i32 = 0, y: i32 = 0, w: i32, h: i32 }`,

@@ -145,7 +145,7 @@ let total = grid |> fold(0.0, fn(a, b) { a + b })
 
 - **Size:** `a.len` is the element count. `push`, `pop`, `insert`, `remove`, `clear` and `reserve` change it; growth doubles the capacity.
 - **Element types:** `[vec3]`, `[float]` and `[Vertex]` store elements inline with no tags. `[any]` stores tagged values and can mix types.
-- **Functional operations:** `map`, `filter`, `fold`, `zip`, `sort` and `reverse` return new arrays and leave the original alone.
+- **Functional operations:** `map`, `filter`, `fold`, `zip`, `sort` and `reverse` return new arrays and leave the original alone. `sort(a)` orders numbers or strs; `sort(a, before)` takes a function that says whether its first value comes before its second, and keeps equal ones in their order.
 - **Concatenation:** `++` joins two arrays. `+` is kept for arithmetic, so it can mean element-wise addition on numeric arrays.
 - **Sharing:** an array is a reference, so passing one to a function does not copy it. `a.copy()` makes an independent array.
 - **Mutation:** changing an array needs a `var` binding. A function that changes an array parameter marks it: `fn fill(var a: [float], v: float)`.
@@ -171,12 +171,12 @@ let nums  = parts |> map(parse_float)
 let line  = parts.join(" ")
 ```
 
-- **Literals:** double quotes, `{expr}` interpolation with an optional format after a colon, and triple quotes for several lines. Between triple quotes nothing has a special meaning, neither `\` nor `{`, so a shader or a pattern goes in as written.
+- **Literals:** double quotes, `{expr}` interpolation with an optional format after a colon, and triple quotes for several lines. `"n = {n}"` is `"n = " ++ str(n)`, and `{ms:.2}` is `str(ms, ".2")`, two digits after the point; a brace itself is `\{`. The code between the braces may hold strings and brackets of its own. Between triple quotes nothing has a special meaning, neither `\` nor `{`, so a shader or a pattern goes in as written.
 - **Immutability:** a string never changes; operations return new strings. Build long text by collecting pieces in an array and calling `join`.
-- **Length and indexing:** `s.len` is the length in bytes, `s.chars` is the count of code points, and `for c in s` walks code points. `s[i..j]` slices by byte offset and must fall on character boundaries.
+- **Length and indexing:** `s.len` is the length in bytes and `s.chars` the count of code points. Planned: `for c in s` walks code points, and `s[i..j]` slices by byte offset and must fall on character boundaries.
 - **Comparison:** `==` and `<` compare contents. Strings hash by content and are the usual map key.
-- **Operations:** `split`, `join`, `trim`, `find`, `replace`, `starts_with`, `ends_with`, `upper`, `lower`.
-- **Conversion:** `str(x)` works on any value; `parse_int` and `parse_float` return optionals.
+- **Operations:** `split`, `join`, `trim`, `find`, `replace`, `starts_with`, `ends_with`, `contains`, `upper`, `lower`, as functions that `.` also calls: `line.split(",")`. `find` gives a byte offset, or -1. `join(parts, sep)` shares its name with the `join` that waits for a thread; the number of values tells them apart.
+- **Conversion:** `str(x)` works on any value, and `str(x, ".2")` formats a number or vector; `parse_int` and `parse_float` give `none` for text that is not a number.
 - **C FFI:** strings are stored with a trailing zero byte, so passing a `str` where C expects `cstr` needs no copy.
 
 ### Maps

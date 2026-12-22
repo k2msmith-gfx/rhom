@@ -1145,6 +1145,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn text_and_sorting() {
+        // `{expr}` in a string, with a format after a colon; `\{` is a brace itself.
+        assert_eq!(run("let n = 3\nlet ms = 2.34567\n(\"frame {n}: {ms:.2} ms\", \"{\"a\" ++ \"!\"} {[1, 2][1]}\", \"a \\{b\\}\", \"{n * 2}{n}\", str(1.0 / 3, \".3\"))"), "(\"frame 3: 2.35 ms\", \"a! 2\", \"a {b}\", \"63\", \"0.333\")");
+        assert_eq!(
+            run("(split(\"a,b,,c\", \",\"), join([\"x\", \"y\"], \", \"), trim(\" hi \\n\"), upper(\"ab\"), lower(\"AB\"), starts_with(\"rhom\", \"rh\"), ends_with(\"rhom\", \"x\"), contains(\"rhom\", \"ho\"), find(\"rhom\", \"o\"), find(\"rhom\", \"z\"), replace(\"a-b\", \"-\", \"+\"), parse_int(\" 42 \"), parse_int(\"x\"), parse_float(\"2.5\"), \"héllo\".len, \"héllo\".chars)"),
+            "([\"a\", \"b\", \"\", \"c\"], \"x, y\", \"hi\", \"AB\", \"ab\", true, false, true, 2, -1, \"a+b\", 42, none, 2.5, 6, 5)"
+        );
+        // Typed code knows what they give.
+        assert_eq!(run("fn f(s: str) -> int { s.len + s.chars }\nfn g(s: str) -> [str] { split(s, \" \") }\n(f(\"ab\"), g(\"x y\"))"), "(4, [\"x\", \"y\"])");
+        // `sort` gives a new array; with a function, equal ones keep their order.
+        assert_eq!(
+            run("struct P { name: str, age: int }\nlet people = [P(\"a\", 30), P(\"b\", 20), P(\"c\", 30), P(\"d\", 10)]\nlet a = [3, 1, 2]\n(sort(a), a, sort([2.5, 1, 3]), sort([\"pear\", \"apple\"]), map(sort(people, fn(x, y) { x.age < y.age }), fn(p) { p.name }))"),
+            "([1, 2, 3], [3, 1, 2], [1.0, 2.5, 3.0], [\"apple\", \"pear\"], [\"d\", \"b\", \"a\", \"c\"])"
+        );
+        // Mistakes.
+        assert!(report("\"a {} b\"").contains("error: there is nothing between `{` and `}`"));
+        assert!(report("\"a {n b\"").contains("error: this `{` in a string has no `}`"));
+        assert!(report("let n = 1\n\"x {n +} y\"").contains("error: expected an expression, found `}`\n  at test.rhom:2:8"));
+        assert!(report("str(1.5, \"x\")").contains("error: `x` is not a format that `str` knows"));
+        assert!(report("join([1, 2], \",\")").contains("hint: make text of each first"));
+        assert!(report("sort([vec3(1), vec3(2)])").contains("hint: give `sort` a function that says which of two comes first"));
+        assert!(report("\"abc\".size").contains("hint: a str has `.len`, its length in bytes, and `.chars`"));
+    }
+
+    #[test]
     fn bits_and_random_numbers() {
         // `&`, `|`, `^` and shifts on ints, typed and not; tighter than comparisons, looser than `+`.
         assert_eq!(run("(6 & 3, 6 | 3, 6 ^ 3, 1 << 10, -16 >> 2, -16 >>> 60, 1 + 2 << 3, 5 & 3 == 1, 2 | 4 ^ 6 & 3)"), "(2, 7, 5, 1024, -4, 15, 24, true, 6)");

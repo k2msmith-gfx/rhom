@@ -421,6 +421,96 @@ unsafe extern "C" fn builtin_reverse(_: *const Closure, _: u64, argv: *const Val
         .unwrap_or_else(|e| e)
 }
 
+/// `sort(a)` and `sort(a, before)`: a new array in order. Without a
+/// function, numbers go from small to large and strs as a dictionary has
+/// them; `before(x, y)` says whether x comes before y. Elements that are
+/// equal keep their order.
+unsafe extern "C" fn builtin_sort(_: *const Closure, argc: u64, argv: *const Value) -> Value {
+    (|| {
+        if argc == 0 || argc > 2 {
+            return Err(fail(
+                format!("`sort` takes an array, and perhaps a function, but it was given {argc} values"),
+                0,
+                Some("`sort(a)` puts numbers or strs in order; `sort(a, fn(x, y) { x.age < y.age })` puts them in the order the function says"),
+            ));
+        }
+        let a = array_arg("sort", argv)?;
+        let values = a.values();
+        let held = gc::Temp::new();
+        let sorted = if argc == 2 {
+            let f = function_arg("sort", *argv.add(1))?;
+            let mut failed = None;
+            let out = merge_sort(values, &mut |x, y| {
+                if failed.is_some() {
+                    return false;
+                }
+                let r = call(f, &[held.keep(x), held.keep(y)]);
+                match r.tag {
+                    BOOL => r.bits != 0,
+                    ERROR => {
+                        failed = Some(r);
+                        false
+                    }
+                    _ => {
+                        failed = Some(fail(
+                            format!("the function given to `sort` must give a bool, but it gave {}", Kind::of(r).a()),
+                            0,
+                            Some("it says whether its first value comes before its second, as in `fn(x, y) { x < y }`"),
+                        ));
+                        false
+                    }
+                }
+            });
+            if let Some(e) = failed {
+                return Err(e);
+            }
+            out
+        } else if values.iter().all(|v| v.tag == INT) {
+            merge_sort(values, &mut |x, y| (x.bits as i64) < (y.bits as i64))
+        } else if values.iter().all(|v| matches!(v.tag, INT | FLOAT)) {
+            let number = |v: Value| if v.tag == INT { v.bits as i64 as f64 } else { f64::from_bits(v.bits) };
+            merge_sort(values, &mut |x, y| number(x).total_cmp(&number(y)).is_lt())
+        } else if values.iter().all(|v| v.tag == STR) {
+            merge_sort(values, &mut |x, y| x.as_str() < y.as_str())
+        } else {
+            let odd = values.iter().find(|v| !matches!(v.tag, INT | FLOAT | STR)).copied().unwrap_or(values[0]);
+            return Err(fail(
+                format!("`sort` alone puts numbers or strs in order, but this array has {}", Kind::of(odd).a()),
+                0,
+                Some("give `sort` a function that says which of two comes first: `sort(a, fn(x, y) { x.age < y.age })`"),
+            ));
+        };
+        array_from(*a.elem, &sorted)
+    })()
+    .unwrap_or_else(|e| e)
+}
+
+/// A stable merge sort that only asks `before`, so a function that is not a
+/// consistent order gives some order, never a failure.
+fn merge_sort(values: Vec<Value>, before: &mut dyn FnMut(Value, Value) -> bool) -> Vec<Value> {
+    if values.len() <= 1 {
+        return values;
+    }
+    let mut right = values;
+    let left = right.drain(..right.len() / 2).collect();
+    let (left, right) = (merge_sort(left, before), merge_sort(right, before));
+    let mut out = Vec::with_capacity(left.len() + right.len());
+    let (mut i, mut j) = (0, 0);
+    while i < left.len() && j < right.len() {
+        // The right one goes first only if it is strictly before, so equal ones keep their order.
+        if before(right[j], left[i]) {
+            out.push(right[j]);
+            j += 1;
+        } else {
+            out.push(left[i]);
+            i += 1;
+        }
+    }
+    out.extend_from_slice(&left[i..]);
+    out.extend_from_slice(&right[j..]);
+    out
+}
+
 unsafe fn function_arg(name: &str, v: Value) -> Result<Value, Value> {
     if v.tag == FN { Ok(v) } else { Err(unusable(name, "a function to apply", v)) }
 }
@@ -557,6 +647,10 @@ pub fn field(v: Value, name: &str) -> Result<Option<Value>, (String, String)> {
             }
         }
         ARRAY if name == "len" => Ok(Some(Value::int(v.as_array().len as i64))),
+        STR => match crate::text::member(v.as_str(), name) {
+            Some(found) => Ok(Some(found)),
+            None => Err((format!("a str has no `{name}`"), "a str has `.len`, its length in bytes, and `.chars`, how many characters it has".into())),
+        },
         IMAGE if name == "width" => Ok(Some(Value::int(v.as_image().width as i64))),
         IMAGE if name == "height" => Ok(Some(Value::int(v.as_image().height as i64))),
         ARRAY | IMAGE => Err(no_member(Kind::of(v), name)),
@@ -1254,6 +1348,7 @@ pub fn builtins() -> Vec<Entry> {
         ("clear", "fn clear(array)", "Remove every element of an array.", 1, builtin_clear),
         ("copy", "fn copy(array)", "A new array with the same elements.", 1, builtin_copy),
         ("reverse", "fn reverse(array)", "A new array with the elements in the opposite order.", 1, builtin_reverse),
+        ("sort", "fn sort(array, before)", "A new array in order: numbers from small to large, strs as a dictionary has them. `before(x, y)`, if given, says whether x comes before y, as in `sort(people, fn(a, b) { a.age < b.age })`.", VARIADIC, builtin_sort),
         ("map", "fn map(array, f)", "A new array of f(x) for each element x.", 2, builtin_map),
         ("filter", "fn filter(array, f)", "A new array of the elements x for which f(x) is true.", 2, builtin_filter),
         ("fold", "fn fold(array, start, f)", "Combine the elements into one value: f(f(start, a), b) and so on.", 3, builtin_fold),
@@ -1288,7 +1383,11 @@ pub fn result_type(name: &str, args: &[Ty]) -> Option<Ty> {
         }
         ("abs" | "min" | "max", _) if args.iter().all(|t| *t == Ty::Int) => Ty::Int,
         ("abs" | "min" | "max", _) if args.iter().all(|t| number(t) || t.floats() > 0) => shape.unwrap_or(Ty::Float),
-        ("copy" | "reverse" | "filter", [array @ Ty::Array(_), ..]) => *array,
+        ("copy" | "reverse" | "filter" | "sort", [array @ Ty::Array(_), ..]) => *array,
+        ("split", [Ty::Str, Ty::Str]) => array_of(Ty::Str),
+        ("trim" | "upper" | "lower", [Ty::Str]) | ("replace", [Ty::Str, Ty::Str, Ty::Str]) | ("join", [_, Ty::Str]) => Ty::Str,
+        ("starts_with" | "ends_with" | "contains", [Ty::Str, Ty::Str]) => Ty::Bool,
+        ("find", [Ty::Str, Ty::Str]) => Ty::Int,
         ("pop" | "remove", [Ty::Array(elem), ..]) => **elem,
         ("image", _) => Ty::Image,
         ("str", _) => Ty::Str,

@@ -10,11 +10,21 @@ pub enum Tok {
     Int(i64),
     Float(f64),
     Str(String),
+    /// A string with `{...}` in it: its text, and the code between the braces.
+    Template(Vec<Piece>),
     Ident(String),
     Kw(&'static str),
     Sym(&'static str),
     Newline,
     Eof,
+}
+
+/// A part of a string with `{...}` in it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Piece {
+    Text(String),
+    /// The code between the braces, where it starts, and the format after a `:`, as in `{ms:.2}`.
+    Code { src: String, pos: Pos, format: Option<String> },
 }
 
 #[derive(Debug, Clone)]
@@ -55,6 +65,45 @@ fn unindent(text: &str) -> String {
     }
     let shared = lines.iter().filter(|l| !l.trim().is_empty()).map(|l| l.len() - l.trim_start_matches([' ', '\t']).len()).min().unwrap_or(0);
     lines.iter().map(|l| if l.trim().is_empty() { l.trim_start_matches([' ', '\t']) } else { &l[shared..] }).collect::<Vec<_>>().join("\n")
+}
+
+/// The code of a `{...}` in a string, from `start` just after the `{`: its
+/// text, the format after a `:` outside any brackets, and where the `}` is.
+/// Strings and brackets inside it are skipped whole, so `{f("}")}` works.
+fn interpolated(b: &[char], start: usize, at: Pos) -> Result<(String, Option<String>, usize), Diagnostic> {
+    let unclosed = || {
+        Diagnostic::new("this `{` in a string has no `}`", at)
+            .hint("close it before the string ends, as in `\"{n} items\"`; for a brace itself write `\\{`")
+    };
+    let mut depth = 0;
+    let mut colon = None;
+    let mut i = start;
+    loop {
+        match b.get(i).copied() {
+            None | Some('\n') => return Err(unclosed()),
+            Some('"') => {
+                i += 1;
+                while b.get(i).is_some_and(|c| *c != '"') {
+                    if b[i] == '\n' {
+                        return Err(unclosed());
+                    }
+                    i += if b[i] == '\\' { 2 } else { 1 };
+                }
+            }
+            Some('(' | '[' | '{') => depth += 1,
+            Some(')' | ']') => depth -= 1,
+            Some('}') if depth == 0 => break,
+            Some('}') => depth -= 1,
+            Some(':') if depth == 0 && colon.is_none() => colon = Some(i),
+            _ => {}
+        }
+        i += 1;
+    }
+    let text = |from: usize, to: usize| b[from..to].iter().collect::<String>();
+    Ok(match colon {
+        Some(c) => (text(start, c), Some(text(c + 1, i).trim().to_string()), i),
+        None => (text(start, i), None, i),
+    })
 }
 
 pub fn lex(src: &str) -> Result<Lexed, Diagnostic> {
@@ -109,6 +158,7 @@ pub fn lex(src: &str) -> Result<Lexed, Diagnostic> {
         } else if c == '"' {
             i += 1;
             let mut s = String::new();
+            let mut pieces = Vec::new();
             loop {
                 match b.get(i) {
                     None | Some('\n') => {
@@ -116,6 +166,23 @@ pub fn lex(src: &str) -> Result<Lexed, Diagnostic> {
                             .hint("add `\"` where the text ends; a string cannot continue onto the next line"))
                     }
                     Some('"') => break,
+                    // `{expr}` puts the value of expr into the text.
+                    Some('{') => {
+                        let at = Pos { line, col: (i - line_start) as u32 + 1 };
+                        let (src, format, end) = interpolated(&b, i + 1, at)?;
+                        if src.trim().is_empty() {
+                            return Err(Diagnostic::new("there is nothing between `{` and `}`", at)
+                                .hint("put the value to show between the braces, as in `\"{n} items\"`; for a brace itself write `\\{`"));
+                        }
+                        pieces.push(Piece::Text(std::mem::take(&mut s)));
+                        pieces.push(Piece::Code { src, pos: Pos { line, col: at.col + 1 }, format });
+                        i = end + 1;
+                        continue;
+                    }
+                    Some('}') => {
+                        let at = Pos { line, col: (i - line_start) as u32 + 1 };
+                        return Err(Diagnostic::new("this `}` closes no `{`", at).hint("for a brace itself write `\\}`"));
+                    }
                     Some('\\') => {
                         i += 1;
                         s.push(match b.get(i) {
@@ -136,7 +203,12 @@ pub fn lex(src: &str) -> Result<Lexed, Diagnostic> {
                 i += 1;
             }
             i += 1;
-            out.push(Token { tok: Tok::Str(s), pos });
+            if pieces.is_empty() {
+                out.push(Token { tok: Tok::Str(s), pos });
+            } else {
+                pieces.push(Piece::Text(s));
+                out.push(Token { tok: Tok::Template(pieces), pos });
+            }
         } else if c.is_ascii_digit() {
             let start = i;
             let digit = |k: usize| b.get(k).is_some_and(|d| d.is_ascii_digit());

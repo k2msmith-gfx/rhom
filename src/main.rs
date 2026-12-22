@@ -10,6 +10,7 @@ mod jit;
 mod lexer;
 mod model;
 mod random;
+mod text;
 mod package;
 mod parser;
 mod repl;

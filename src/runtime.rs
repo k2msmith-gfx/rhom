@@ -1077,6 +1077,9 @@ pub fn no_field(def: &StructDef, name: &str) -> (String, String) {
 }
 
 pub fn no_fields(kind: Kind, name: &str) -> (String, String) {
+    if kind.tag == STR {
+        return (format!("a str has no `{name}`"), "a str has `.len`, its length in bytes, and `.chars`, how many characters it has".into());
+    }
     (
         format!("this is {}, which has no fields", kind.a()),
         format!("only a struct has fields; to call a function `{name}` on the value, add the brackets: `.{name}()`"),
@@ -1310,10 +1313,6 @@ unsafe extern "C" fn builtin_print(_: *const Closure, argc: u64, argv: *const Va
     Value::NONE
 }
 
-unsafe extern "C" fn builtin_str(_: *const Closure, _: u64, argv: *const Value) -> Value {
-    Value::str((*argv).display())
-}
-
 // Strings in typed code. The compiler calls these where it knows the types,
 // so they skip `rhom_binary`'s search for the operator and the boxing of a
 // generic call. Each gives what the general path gives for the same values.
@@ -1488,7 +1487,6 @@ pub fn builtins() -> Vec<Builtin> {
     }
     let table: Vec<(&str, &str, &str, u64, Code)> = vec![
         ("print", "fn print(values...)", "Print the values on one line, separated by spaces.", VARIADIC, builtin_print),
-        ("str", "fn str(value)", "The value as text.", 1, builtin_str),
         ("int", "fn int(value)", "An int from a float (the fraction is dropped) or from text.", 1, builtin_int),
         ("float", "fn float(value)", "A float from an int or from text.", 1, builtin_float),
         ("clock", "fn clock()", "Seconds since the program started, for timing.", 0, builtin_clock),
@@ -1520,6 +1518,7 @@ pub fn builtins() -> Vec<Builtin> {
         .chain(crate::cstruct::builtins())
         .chain(crate::model::builtins())
         .chain(crate::random::builtins())
+        .chain(crate::text::builtins())
         .map(|(name, heading, doc, arity, code)| {
             let inner = Value { tag: NONE, bits: code as *const () as u64 };
             Builtin { name, heading, doc, arity, value: Value::function(checked, arity, Some(name), vec![inner]) }

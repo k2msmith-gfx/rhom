@@ -2,7 +2,7 @@
 
 use crate::ast::*;
 use crate::diag::{from_another_language, Diagnostic, Pos};
-use crate::lexer::{lex, Tok, Token};
+use crate::lexer::{lex, Piece, Tok, Token};
 
 type R<T> = Result<T, Diagnostic>;
 
@@ -41,6 +41,64 @@ pub fn parse(src: &str) -> R<Vec<Expr>> {
     Ok(forms)
 }
 
+/// A string with `{...}` in it, as the text and the values joined with `++`:
+/// `"n = {n}"` is `"n = " ++ str(n)`, and `"{ms:.2}"` is `str(ms, ".2")`.
+fn template(pieces: &[Piece], pos: Pos) -> R<Expr> {
+    let at = |kind| Expr { kind, pos };
+    let mut joined: Option<Expr> = None;
+    for piece in pieces {
+        let part = match piece {
+            Piece::Text(t) if t.is_empty() => continue,
+            Piece::Text(t) => at(ExprKind::Str(t.clone())),
+            Piece::Code { src, pos: start, format } => {
+                // The code is read on its own, then its positions are moved to where it is in the file.
+                let mut lexed = lex(src).map_err(|d| moved(d, *start))?;
+                for t in &mut lexed.tokens {
+                    t.pos = shifted(t.pos, *start);
+                }
+                // The end of the code is the `}` after it.
+                let brace = Pos { line: start.line, col: start.col + src.chars().count() as u32 };
+                if let Some(end) = lexed.tokens.last_mut().filter(|t| t.tok == Tok::Eof) {
+                    end.pos = brace;
+                }
+                let at_brace = |mut d: Diagnostic| {
+                    if d.pos == brace {
+                        d.msg = d.msg.replace("end of input", "`}`");
+                    }
+                    d
+                };
+                let mut p = Parser { toks: lexed.tokens, i: 0, unclosed: None };
+                let value = p.expr().map_err(at_brace)?;
+                if *p.peek() != Tok::Eof {
+                    return p.unexpected::<Expr>("`}`").map_err(|d| {
+                        d.hint("between `{` and `}` goes one value, as in `\"{a + b}\"`; a format follows a colon, as in `{x:.2}`")
+                    });
+                }
+                let mut args = vec![value];
+                if let Some(f) = format {
+                    args.push(Expr { kind: ExprKind::Str(f.clone()), pos: *start });
+                }
+                at(ExprKind::Call { callee: Box::new(at(ExprKind::Name("str".into()))), args })
+            }
+        };
+        joined = Some(match joined {
+            None => part,
+            Some(left) => at(ExprKind::Binary { op: "++", left: Box::new(left), right: Box::new(part) }),
+        });
+    }
+    Ok(joined.unwrap_or_else(|| at(ExprKind::Str(String::new()))))
+}
+
+/// A position in code read on its own, as a position in the file, where the code starts at `start`.
+fn shifted(p: Pos, start: Pos) -> Pos {
+    if p.line == 1 { Pos { line: start.line, col: start.col + p.col - 1 } } else { Pos { line: start.line + p.line - 1, col: p.col } }
+}
+
+fn moved(mut d: Diagnostic, start: Pos) -> Diagnostic {
+    d.pos = shifted(d.pos, start);
+    d
+}
+
 struct Parser {
     toks: Vec<Token>,
     i: usize,
@@ -52,7 +110,7 @@ fn describe(t: &Tok) -> String {
     match t {
         Tok::Int(n) => format!("`{n}`"),
         Tok::Float(x) => format!("`{x}`"),
-        Tok::Str(_) => "a string".into(),
+        Tok::Str(_) | Tok::Template(_) => "a string".into(),
         Tok::Ident(s) => format!("`{s}`"),
         Tok::Kw(s) | Tok::Sym(s) => format!("`{s}`"),
         Tok::Newline => "end of line".into(),
@@ -446,6 +504,10 @@ impl Parser {
             return self.block();
         }
         let kind = match self.peek().clone() {
+            Tok::Template(pieces) => {
+                self.next();
+                return template(&pieces, pos);
+            }
             Tok::Int(n) => ExprKind::Int(n),
             Tok::Float(x) => ExprKind::Float(x),
             Tok::Str(s) => ExprKind::Str(s),

@@ -102,7 +102,13 @@ unsafe extern "C" fn builtin_spawn(_: *const Closure, _: u64, argv: *const Value
     }
 }
 
-unsafe extern "C" fn builtin_join(_: *const Closure, _: u64, argv: *const Value) -> Value {
+unsafe extern "C" fn builtin_join(_: *const Closure, argc: u64, argv: *const Value) -> Value {
+    if argc == 2 {
+        return crate::text::join_text(argv);
+    }
+    if argc != 1 {
+        return fail(format!("`join` takes a thread, or an array of strs and a separator, but it was given {argc} values"), 0, Some("`join(worker)` waits for a thread; `join(parts, \", \")` puts strs together"));
+    }
     let thread = *argv;
     if thread.tag != THREAD {
         return fail(format!("`join` needs a thread, which `spawn` gives, but it was given {}", Kind::of(thread).a()), 0, Some("keep what `spawn` gives: `let worker = spawn(f)`, then `join(worker)`"));
@@ -365,7 +371,7 @@ pub unsafe fn free(tag: u64, addr: usize) {
 pub fn builtins() -> Vec<Entry> {
     vec![
         ("spawn", "fn spawn(f)", "Start a thread that calls f with no arguments. Gives the thread, for `join`.", 1, builtin_spawn),
-        ("join", "fn join(thread)", "Wait for a thread to end, and give what its function returned.", 1, builtin_join),
+        ("join", "fn join(thread)", "Wait for a thread to end, and give what its function returned. `join(parts, sep)` instead puts an array of strs together with sep between them.", VARIADIC, builtin_join),
         ("channel", "fn channel()", "A queue between threads: `send(ch, value)` puts a value in, `recv(ch)` takes the oldest out.", 0, builtin_channel),
         ("send", "fn send(channel, value)", "Put a value into a channel. It does not wait.", 2, builtin_send),
         ("recv", "fn recv(channel)", "Take the oldest value out of a channel, waiting until there is one.", 1, builtin_recv),

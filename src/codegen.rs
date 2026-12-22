@@ -1804,6 +1804,11 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 Ok(any(self.check(v)?))
             }
             Ty::Vec(_) | Ty::Quat => self.swizzle(object, name, pos),
+            Ty::Str if matches!(name, "len" | "chars") => {
+                let helper = if name == "len" { crate::text::rhom_str_len as *const () as usize } else { crate::text::rhom_str_chars as *const () as usize };
+                let n = self.rt(helper, &[object.v.into_int_value()])?;
+                Ok(TV { ty: Ty::Int, v: self.bits(n)?.into() })
+            }
             Ty::Array(_) | Ty::Image => {
                 let word = match (object.ty, name) {
                     (Ty::Array(_), "len") | (Ty::Image, "height") => 1,
