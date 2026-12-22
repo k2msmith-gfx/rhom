@@ -33,9 +33,9 @@ struct Box { low: vec3, high: vec3 }
 
 struct Node {
     box: Box,
-    left: Node? = none,                     // a Node, or none in a leaf
-    right: Node? = none,
-    triangles: [Triangle] = [Triangle](),   // only a leaf has these
+    left: Node?,                // a Node, or none in a leaf
+    right: Node?,
+    triangles: [Triangle] = [], // only a leaf has these
 }
 
 // What a ray met: how far along it, where in the triangle, and which one.
