@@ -589,7 +589,12 @@ impl Parser {
                 }
                 // `(x)` is grouping; `(x,)`, `()` and `(x, y)` are tuples.
                 if items.len() == 1 && !trailing_comma {
-                    return Ok(items.pop().unwrap());
+                    let inner = items.pop().unwrap();
+                    // `(s.f)(x)` calls what the field holds, so the brackets must not vanish.
+                    if matches!(inner.kind, ExprKind::Field { .. }) && self.at("(") {
+                        return Ok(Expr { kind: ExprKind::Block(vec![inner]), pos });
+                    }
+                    return Ok(inner);
                 }
                 return Ok(Expr { kind: ExprKind::Tuple(items), pos });
             }

@@ -2428,7 +2428,28 @@ impl<'c, 'g> Codegen<'c, 'g> {
                             return self.call_global(&module, name, &values, &arg_pos, pos);
                         }
                     }
-                    // `x.f(y)` is `f(x, y)`.
+                    // `x.f(y)` is `f(x, y)`; with no function `f` known here, it may
+                    // instead call the function in x's field `f`.
+                    let home = self.globals.home_of(&self.home, name);
+                    let known = self.lookup(name).is_some() || self.globals.get(&home, name).is_some_and(|g| g.declared);
+                    if !known && !args.iter().any(|a| matches!(a.kind, ExprKind::Named { .. })) {
+                        let x = self.expr(object)?;
+                        let mut values = vec![x];
+                        if let Ty::Struct(def) | Ty::Maybe(def) = x.ty {
+                            if def.field(name).is_some() {
+                                let f = self.field(x, name, callee.pos)?;
+                                self.root(f)?;
+                                let values = self.exprs(args)?;
+                                return Ok(any(self.generic_call(self.boxed(f)?, &values, pos)?));
+                            }
+                        }
+                        values.extend(self.exprs(args)?);
+                        let global = self.globals.info(&home, name).global;
+                        let argv = self.values(&values)?;
+                        self.mark(pos)?;
+                        let r = self.rt(rt::rhom_method as *const () as usize, &[self.addr(global), self.int(values.len() as u64), self.to_int(argv)?, self.loc(pos)])?;
+                        return Ok(any(self.check(r)?));
+                    }
                     let mut all = vec![(**object).clone()];
                     all.extend(args.iter().cloned());
                     let callee = Box::new(Expr { kind: ExprKind::Name(name.clone()), pos: callee.pos });

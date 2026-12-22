@@ -234,7 +234,7 @@ let grey = (sky + ground).luminance()
 - **Layout:** a struct whose fields are all typed is stored packed, with C layout. Today a struct keeps 16 bytes for each field, and a `vec2`, `vec3`, `vec4`, `quat` or `mat2` field keeps its floats in those 16 bytes rather than in an object of their own, so a struct of vectors is one object on the heap.
 - **Methods:** a function may have several definitions that differ by the number or the types of their parameters. A call picks the most specific definition for all its arguments. The return type does not distinguish two definitions.
 - **Adding and replacing:** a definition with the same parameter types as an existing one replaces it; any other combination adds a case.
-- **Call sugar:** `x.f(y)` means `f(x, y)`, so any function whose first parameter is a struct reads as a method of it.
+- **Call sugar:** `x.f(y)` means `f(x, y)`, so any function whose first parameter is a struct reads as a method of it. When no function `f` is defined and x has a field `f`, it calls the function the field holds instead, so `button.on_click(e)` works for `struct Button { on_click }`. `(x.f)(y)` always calls the field.
 - **Operators:** `+ - * / == <` and indexing are functions. Defining one for your types is an ordinary `fn`, and like any function it may have many definitions: `g[x, y]`, `g[row]` and `g[uv]` are three cases of `[]`.
 - **Cost:** when the compiler knows the argument types, the definition is chosen at compile time and inlined. Only calls on `any` values dispatch at run time.
 

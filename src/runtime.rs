@@ -636,6 +636,24 @@ pub extern "C" fn rhom_unbound(global: *const Global, at: u64) -> Value {
     raise(Raised { msg: format!("`{name}` is not defined"), at, unbound: Some(name), ..Raised::default() })
 }
 
+/// `x.f(y)` where no function `f` was known when the code was compiled:
+/// `f(x, y)` if there is one now, or else the function in x's field `f`.
+pub unsafe extern "C" fn rhom_method(global: *const Global, argc: u64, argv: *const Value, at: u64) -> Value {
+    let global = &*global;
+    let args = std::slice::from_raw_parts(argv, argc as usize);
+    if let Some(f) = global.get() {
+        return if f.tag == FN { call(f, args) } else { rhom_not_callable(f, at) };
+    }
+    let x = args[0];
+    if x.tag == STRUCT {
+        if let Some(i) = x.as_struct().def.field(&global.name) {
+            let f = x.fields()[i];
+            return if f.tag == FN { call(f, &args[1..]) } else { rhom_not_callable(f, at) };
+        }
+    }
+    rhom_unbound(global, at)
+}
+
 pub extern "C" fn rhom_not_callable(v: Value, at: u64) -> Value {
     let hint = match v.tag {
         NONE => "the name holds `none`; check where it was given its value",

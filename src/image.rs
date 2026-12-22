@@ -1201,6 +1201,14 @@ let t = Node(1, Node(2, Node(3)), Node(4))
     }
 
     #[test]
+    fn calling_the_function_in_a_field() {
+        let src = "struct Button { label: str, on_click }\nstruct Typed { op: any = none }\nfn run(b) { b.on_click(2) }\nlet b = Button(\"ok\", fn(x) { x * 10 })\nlet t = Typed(fn(a, b) { a + b })\nfn label(b: Button) -> str { \"called\" }\n(b.on_click(1), (b.on_click)(3), run(b), t.op(1, 2), b.label(), (b.label))";
+        assert_eq!(run(src), "(10, 30, 20, 3, \"called\", \"ok\")");
+        assert!(report("struct S { f = 3 }\nS().f(1)").contains("error: this is an int, and only a function can be called"));
+        assert!(report("struct S { g }\nS(1).nothing(2)").contains("error: `nothing` is not defined"));
+    }
+
+    #[test]
     fn text_and_sorting() {
         // `{expr}` in a string, with a format after a colon; `\{` is a brace itself.
         assert_eq!(run("let n = 3\nlet ms = 2.34567\n(\"frame {n}: {ms:.2} ms\", \"{\"a\" ++ \"!\"} {[1, 2][1]}\", \"a \\{b\\}\", \"{n * 2}{n}\", str(1.0 / 3, \".3\"))"), "(\"frame 3: 2.35 ms\", \"a! 2\", \"a {b}\", \"63\", \"0.333\")");
