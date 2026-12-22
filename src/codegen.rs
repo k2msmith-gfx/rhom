@@ -55,7 +55,7 @@ use inkwell::{AddressSpace, AtomicOrdering, FloatPredicate, IntPredicate};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
 impl From<BuilderError> for Diagnostic {
@@ -109,9 +109,29 @@ pub const PRELUDE: &str = "";
 #[derive(Default)]
 pub struct Globals {
     pub modules: HashMap<String, ModuleInfo>,
+    /// Structs that a text declares and the image does not have yet, by
+    /// module and name, so that two structs can refer to each other.
+    pub ahead: HashMap<(String, String), &'static StructDef>,
 }
 
 impl Globals {
+    /// Make ready the structs that `forms` declare in `module`, so that a
+    /// field of one may name another that comes later.
+    pub fn expect_structs(&mut self, module: &str, forms: &[Expr]) {
+        for form in forms {
+            let form = match &form.kind {
+                ExprKind::Pub(inner) => inner,
+                _ => form,
+            };
+            if let ExprKind::Struct(decl) = &form.kind {
+                let key = (module.to_string(), decl.name.clone());
+                if self.get(module, &decl.name).and_then(|g| g.strukt).is_none() && !self.ahead.contains_key(&key) {
+                    self.ahead.insert(key, StructDef::new(&decl.name, module));
+                }
+            }
+        }
+    }
+
     pub fn module(&mut self, name: &str) -> &mut ModuleInfo {
         self.modules.entry(name.to_string()).or_default()
     }
@@ -273,6 +293,9 @@ struct Frame<'c> {
     /// their array, which is made when the count is known.
     roots: Cell<u64>,
     roots_at: Option<PointerValue<'c>>,
+    /// Paths such as `node.left` that a test has shown are not none here,
+    /// each with the slot of the local it starts from.
+    narrowed: Vec<(String, PointerValue<'c>)>,
 }
 
 pub struct Codegen<'c, 'g> {
@@ -427,7 +450,10 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 (self.globals.home_of(&self.home, name), name)
             }
         };
-        Ok(self.globals.get(&module, name).and_then(|g| g.strukt))
+        let found = self.globals.get(&module, name).and_then(|g| g.strukt);
+        // A field may name a struct that the same text declares further on.
+        let ahead = || self.defining.and_then(|_| self.globals.ahead.get(&(self.home.clone(), name.to_string())).copied());
+        Ok(found.or_else(ahead))
     }
 
     /// The type an annotation names.
@@ -936,6 +962,50 @@ impl<'c, 'g> Codegen<'c, 'g> {
     }
 
     /// The condition of an `if`, `while`, `&&` or `||`, as an i1. Anything but a bool is an error.
+    /// `x` or `x.a.b`, where x is a local that never changes, as text with
+    /// the slot of x: a path that keeps its value while x is in scope.
+    fn path(&self, e: &Expr) -> Option<(String, PointerValue<'c>)> {
+        let mut root = e;
+        while let ExprKind::Field { object, .. } = &root.kind {
+            root = object;
+        }
+        let ExprKind::Name(name) = &root.kind else { return None };
+        let local = self.lookup(name).filter(|l| !l.mutable && !l.boxed)?;
+        Some((e.shown(), local.ptr))
+    }
+
+    /// The paths that are not none when `cond` is `holds`: after
+    /// `node.left != none` is true, or `node.left == none` false.
+    fn not_none_when(&self, cond: &Expr, holds: bool) -> Vec<(String, PointerValue<'c>)> {
+        match &cond.kind {
+            ExprKind::Binary { op: op @ ("==" | "!="), left, right } if (*op == "!=") == holds => {
+                let tested = match (&left.kind, &right.kind) {
+                    (_, ExprKind::None) => left,
+                    (ExprKind::None, _) => right,
+                    _ => return Vec::new(),
+                };
+                self.path(tested).into_iter().collect()
+            }
+            // Both sides of a true `&&` hold, and neither side of a false `||`.
+            ExprKind::Binary { op: op @ ("&&" | "||"), left, right } if (*op == "&&") == holds => {
+                let mut paths = self.not_none_when(left, holds);
+                paths.extend(self.not_none_when(right, holds));
+                paths
+            }
+            ExprKind::Unary { op: "!", expr } => self.not_none_when(expr, !holds),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Compile with `paths` known not to be none.
+    fn narrowed<T>(&mut self, paths: Vec<(String, PointerValue<'c>)>, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        let before = self.frame().narrowed.len();
+        self.frame().narrowed.extend(paths);
+        let r = f(self);
+        self.frame().narrowed.truncate(before);
+        r
+    }
+
     fn condition(&mut self, e: &Expr) -> R<IntValue<'c>> {
         let tv = self.expr(e)?;
         match tv.ty {
@@ -1059,6 +1129,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
             record: None,
             roots: Cell::new(0),
             roots_at: None,
+            narrowed: Vec::new(),
         });
         self.at(start);
     }
@@ -1410,7 +1481,8 @@ impl<'c, 'g> Codegen<'c, 'g> {
         let structs = |name: &str| self.struct_named(name, pos).ok().flatten();
         Ok(match CType::from_type(ty, &structs) {
             // C cannot hold a struct inside itself.
-            Ok(CType::Struct(def)) if self.defining.is_some_and(|d| std::ptr::eq(d, def.0)) => (Ty::Struct(def.0), None),
+            // Nor can it lay out a struct whose fields are not known yet.
+            Ok(CType::Struct(def)) if self.defining.is_some_and(|d| std::ptr::eq(d, def.0)) || !def.0.fields.is_set() => (Ty::Struct(def.0), None),
             Ok(c @ (CType::CStr | CType::Ptr(_) | CType::Callback(_))) => (Ty::Any, Some(c)),
             Ok(c @ (CType::F32 | CType::F64)) => (Ty::Float, Some(c)),
             Ok(CType::Bool) => (Ty::Bool, Some(CType::Bool)),
@@ -1433,23 +1505,14 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 if let Some(old) = old {
                     old.current.store(false, Ordering::Release);
                 }
-                let made = Box::into_raw(Box::new(StructDef {
-                    name: decl.name.clone(),
-                    module: self.home.clone(),
-                    fields: Vec::new(),
-                    c: Vec::new(),
-                    layout: std::sync::OnceLock::new(),
-                    defaults: Default::default(),
-                    thunks: Default::default(),
-                    current: AtomicBool::new(true),
-                }));
-                // Nothing else has the definition yet, so its fields can still be set.
-                let (fields, c) = self.struct_fields(decl, unsafe { &*made })?;
-                unsafe {
-                    (*made).fields = fields;
-                    (*made).c = c;
-                    &*made
-                }
+                // A struct declared earlier in the same text may have named this one already.
+                let key = (self.home.clone(), decl.name.clone());
+                let made = self.globals.ahead.get(&key).copied().unwrap_or_else(|| StructDef::new(&decl.name, &self.home));
+                let (fields, c) = self.struct_fields(decl, made)?;
+                self.globals.ahead.remove(&key);
+                made.fields.set(fields);
+                made.c.set(c);
+                made
             }
         };
         // What a field holds when a value is made without it.
@@ -2237,7 +2300,15 @@ impl<'c, 'g> Codegen<'c, 'g> {
     // Expressions
 
     fn expr(&mut self, e: &Expr) -> R<TV<'c>> {
-        let tv = self.expression(e)?;
+        let mut tv = self.expression(e)?;
+        // A `Node?` that a test has shown is not none is a `Node`, with no need to check again.
+        if let Ty::Maybe(def) = tv.ty {
+            if let Some(path) = self.path(e) {
+                if self.frames.last().is_some_and(|f| f.narrowed.contains(&path)) {
+                    tv.ty = Ty::Struct(def);
+                }
+            }
+        }
         // A constant is never freed, and what a block or an `if` gives has its slot already.
         if !matches!(e.kind, ExprKind::Str(_) | ExprKind::Block(_) | ExprKind::If { .. }) {
             self.root(tv)?;
@@ -2291,7 +2362,8 @@ impl<'c, 'g> Codegen<'c, 'g> {
                     self.b.build_conditional_branch(first, end, more)?;
                 }
                 self.at(more);
-                let second = self.condition(right)?;
+                let paths = self.not_none_when(left, is_and);
+                let second = self.narrowed(paths, |cg| cg.condition(right))?;
                 let more_end = self.here();
                 self.b.build_unconditional_branch(end)?;
                 self.at(end);
@@ -2398,11 +2470,28 @@ impl<'c, 'g> Codegen<'c, 'g> {
             }
             ExprKind::Block(body) => {
                 self.frame().scopes.push(HashMap::new());
+                let before = self.frame().narrowed.len();
                 let mut last = self.none();
+                let mut done = Ok(());
                 for statement in body {
-                    last = self.expr(statement)?;
+                    match self.expr(statement) {
+                        Ok(v) => last = v,
+                        Err(d) => {
+                            done = Err(d);
+                            break;
+                        }
+                    }
+                    // After `if node == none { return }`, node is not none for the rest of the block.
+                    if let ExprKind::If { cond, then, els: None } = &statement.kind {
+                        if leaves(then) {
+                            let paths = self.not_none_when(cond, false);
+                            self.frame().narrowed.extend(paths);
+                        }
+                    }
                 }
+                self.frame().narrowed.truncate(before);
                 self.frame().scopes.pop();
+                done?;
                 last
             }
             ExprKind::If { cond, then, els } => {
@@ -2410,12 +2499,16 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 let (yes, no, end) = (self.block("then"), self.block("else"), self.block("end"));
                 self.b.build_conditional_branch(c, yes, no)?;
                 self.at(yes);
-                let a = self.expr(then)?;
+                let paths = self.not_none_when(cond, true);
+                let a = self.narrowed(paths, |cg| cg.expr(then))?;
                 let yes_end = self.here();
                 self.at(no);
                 // Without an `else`, the value when the condition is false is `none`.
                 let b = match els {
-                    Some(e) => self.expr(e)?,
+                    Some(e) => {
+                        let paths = self.not_none_when(cond, false);
+                        self.narrowed(paths, |cg| cg.expr(e))?
+                    }
                     None => self.none(),
                 };
                 let no_end = self.here();
@@ -2456,7 +2549,13 @@ impl<'c, 'g> Codegen<'c, 'g> {
             }
             ExprKind::Let { mutable, pattern, ty, value } => {
                 let declared = ty.as_ref().map(|t| self.annotation(t, pos)).transpose()?;
-                let tv = self.let_value(value, declared)?;
+                let mut tv = self.let_value(value, declared)?;
+                // `var next = node.left` where node.left was tested may still become none later.
+                if let (true, None, Ty::Struct(def)) = (*mutable, declared, tv.ty) {
+                    if self.path(value).is_some_and(|p| self.frames.last().is_some_and(|f| f.narrowed.contains(&p))) {
+                        tv.ty = Ty::Maybe(def);
+                    }
+                }
                 self.bind(pattern, tv, *mutable, false, declared, pos)?;
                 self.none()
             }
@@ -2707,4 +2806,15 @@ fn captured_names(body: &Expr) -> HashSet<String> {
     let mut out = HashSet::new();
     go(body, &mut out);
     out
+}
+
+/// Whether running `e` always leaves the block it is in: it ends with
+/// `return`, `break` or `continue`.
+fn leaves(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Return(_) | ExprKind::Break(_) | ExprKind::Continue => true,
+        ExprKind::Block(body) => body.last().is_some_and(leaves),
+        ExprKind::If { then, els: Some(els), .. } => leaves(then) && leaves(els),
+        _ => false,
+    }
 }

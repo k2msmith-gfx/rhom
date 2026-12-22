@@ -263,13 +263,47 @@ impl Kind {
     }
 }
 
+/// A value set once, after what holds it has been shared. Until then it reads as empty.
+pub struct Late<T>(std::sync::OnceLock<T>, T);
+
+impl<T: Default> Late<T> {
+    pub fn new() -> Self {
+        Late(std::sync::OnceLock::new(), T::default())
+    }
+
+    pub fn set(&self, v: T) {
+        let _ = self.0.set(v);
+    }
+
+    pub fn is_set(&self) -> bool {
+        self.0.get().is_some()
+    }
+}
+
+impl<'a, T> IntoIterator for &'a Late<Vec<T>> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<T> std::ops::Deref for Late<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        self.0.get().unwrap_or(&self.1)
+    }
+}
+
 pub struct StructDef {
     pub name: String,
     /// The module that defines it.
     pub module: String,
-    pub fields: Vec<(String, Ty)>,
+    /// Set once its declaration has been read. A struct named by another
+    /// struct's field before its own declaration has none until then.
+    pub fields: Late<Vec<(String, Ty)>>,
     /// The C type of each field, for one that has one.
-    pub c: Vec<Option<crate::ffi::CType>>,
+    pub c: Late<Vec<Option<crate::ffi::CType>>>,
     /// The struct as C lays it out, worked out when first asked for; or why it cannot be.
     pub layout: std::sync::OnceLock<Result<crate::cstruct::Layout, String>>,
     /// The default of each field as written, for one that has one. A
@@ -285,6 +319,20 @@ pub struct StructDef {
 }
 
 impl StructDef {
+    /// A struct whose fields are set later.
+    pub fn new(name: &str, module: &str) -> &'static StructDef {
+        Box::leak(Box::new(StructDef {
+            name: name.to_string(),
+            module: module.to_string(),
+            fields: Late::new(),
+            c: Late::new(),
+            layout: std::sync::OnceLock::new(),
+            defaults: Default::default(),
+            thunks: Default::default(),
+            current: AtomicBool::new(true),
+        }))
+    }
+
     pub fn field(&self, name: &str) -> Option<usize> {
         self.fields.iter().position(|(n, _)| n == name)
     }

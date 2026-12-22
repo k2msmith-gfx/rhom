@@ -623,6 +623,7 @@ impl Image {
                 return (Vec::new(), Some(d));
             }
         };
+        self.state().globals.expect_structs(module, &forms);
         if let Err(d) = self.settle(&words(src)) {
             return (Vec::new(), Some(d));
         }
@@ -828,6 +829,7 @@ impl Image {
         })?;
         let old = {
             let mut state = self.state();
+            state.globals.expect_structs(module, &forms);
             let m = state.globals.module(module);
             m.loading = true;
             m.file = Some(path.to_path_buf());
@@ -1128,6 +1130,42 @@ pub(crate) mod tests {
         // A name given a value that is not a function is no longer callable.
         image.eval("let size = 3", "t").unwrap();
         assert_eq!(result(&image, "user(10)"), "error: this is an int, and only a function can be called");
+    }
+
+    #[test]
+    fn structs_that_refer_to_each_other() {
+        let src = "struct Person { name: str, pet: Pet? }\nstruct Pet { name: str, owner: Person? }\nlet d = Pet(\"rex\", Person(\"ann\", none))\nlet q = Person(\"bo\", Pet(\"tib\", none))\n(d.owner.name, q.pet.name, q)";
+        assert_eq!(run(src), "(\"ann\", \"tib\", Person(\"bo\", Pet(\"tib\", none)))");
+        assert_eq!(run("struct A { b: B }\nstruct B { a: A?, n: int }\nfn f(x: A) -> int { x.b.n }\nf(A(B(none, 4)))"), "4");
+        // A struct still must be declared somewhere in the text.
+        assert!(report("struct A { b: Nope? }").contains("error: `Nope` is not a type that Rhom has"));
+    }
+
+    #[test]
+    fn a_none_test_narrows() {
+        let src = "struct Node { v: int, left: Node? = none, right: Node? = none }
+fn sum(n: Node?) -> int {
+    if n == none { return 0 }
+    n.v + sum(n.left) + sum(n.right)
+}
+fn deepest(n: Node) -> int {
+    if n.left != none && n.left.left != none { n.left.left.v } else if n.left == none { -1 } else { n.left.v }
+}
+fn walk(n: Node) -> int {
+    var k = 0
+    if n.left != none {
+        var d = n.left
+        d = none
+        k = n.left.v
+    }
+    k
+}
+let t = Node(1, Node(2, Node(3)), Node(4))
+(sum(t), deepest(t), deepest(Node(9)), deepest(Node(1, Node(5))), walk(t))";
+        assert_eq!(run(src), "(10, 3, -1, 5, 2)");
+        // A name that is defined again inside is not the one that was tested.
+        let shadowed = "struct Node { v: int, left: Node? = none }\nfn f(n: Node) -> int { if n.left != none { let n = Node(7)\n n.left.v } else { 0 } }\nf(Node(1, Node(2)))";
+        assert!(report(shadowed).contains("error: this is none, not a Node, so it has no field `v`"));
     }
 
     #[test]

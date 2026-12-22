@@ -37,7 +37,9 @@ still callable from untyped code.
 - A field may be of its own struct's type. `Node?` is a Node or `none`, so a
   tree is `struct Node { value: int, left: Node? = none, right: Node? = none }`.
   Reading a field of a `Node?` that is none, or giving it where a `Node` is
-  wanted, is an error that says so; `if n != none` checks first.
+  wanted, is an error that says so; `if n != none` checks first, and inside it
+  `n` is a Node. Two structs may name each other: `struct Person { pet: Pet? }`
+  and then `struct Pet { owner: Person? }`.
 - A function with one definition takes named arguments and defaults too:
   `fn sphere(radius, colour = white)`, called as `sphere(2.0)` or
   `sphere(colour: red, radius: 1.0)`. Built-in functions take names as well:
