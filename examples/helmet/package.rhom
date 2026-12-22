@@ -1,0 +1,6 @@
+// The Damaged Helmet, a glTF model with textures, drawn by the graphics card.
+package(
+    name: "helmet",
+    version: "0.1.0",
+    main: "helmet.rhom",
+    needs: ["gltf", "gpu", "math"])

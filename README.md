@@ -144,7 +144,8 @@ fn main() {
   `uniforms` it takes two bindings, the texture and its sampler.
 
 [examples/cube](examples/cube/cube.rhom) is a turning cube on these two
-packages. [examples/triangle](examples/triangle/triangle.rhom) draws a turning triangle with
+packages. [examples/helmet](examples/helmet/helmet.rhom) draws the Damaged
+Helmet, a glTF sample model with textures. [examples/triangle](examples/triangle/triangle.rhom) draws a turning triangle with
 the graphics card, through WebGPU, in an SDL3 window. It has been run on a Mac;
 the lines for Linux (Wayland and X11) are written but have never been run.
 

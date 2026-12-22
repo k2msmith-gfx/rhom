@@ -1,0 +1,66 @@
+// A glTF model, loaded with its textures and drawn by the graphics card:
+// the Damaged Helmet from the Khronos glTF samples.
+//
+//     rhom run examples/helmet
+//
+// Run it from the folder that holds rhom; `file` below is where the model
+// is looked for from there. The helmet turns by itself. The arrow keys move
+// the camera around it, the mouse wheel moves the camera nearer, and Esc
+// closes the window.
+//
+// While it runs with `--serve 127.0.0.1:4005`, send a new `light` or
+// `background` from an editor: the next picture uses it.
+
+import gltf
+import gpu
+import math
+
+let file = "../rayrs/assets/models/DamagedHelmet.gltf"
+
+// Where the camera is: two angles and a distance, which the keys change.
+var around = 0.0
+var above = 0.15
+var distance = 3.2
+
+fn light() { vec3(0.5, 0.8, 1.0) }
+
+fn background() { vec4(0.08, 0.09, 0.12, 1) }
+
+fn camera() {
+    "The perspective and the view of the camera, as one matrix."
+    let eye = vec3(sin(around) * cos(above), sin(above), cos(around) * cos(above)) * distance
+    math.perspective_rh(radians(40), gpu.aspect(), 0.05, 50.0) * math.look_at_rh(eye, vec3(0, 0, 0), vec3(0, 1, 0))
+}
+
+fn steer() {
+    let turn = 1.5 * gpu.step()
+    if gpu.key(gpu.KEY_LEFT) { around = around - turn }
+    if gpu.key(gpu.KEY_RIGHT) { around = around + turn }
+    if gpu.key(gpu.KEY_UP) { above = min(above + turn, 1.4) }
+    if gpu.key(gpu.KEY_DOWN) { above = max(above - turn, -1.4) }
+    distance = clamp(distance - gpu.wheel() * 0.2, 1.2, 10.0)
+}
+
+fn run(frames) {
+    "Open the window and draw until it is closed, or for a number of frames."
+    let parts = gltf.load(file)
+    print("the helmet has", gltf.triangles(parts), "triangles in", parts.len, "part")
+    if !gpu.open("Rhom: the Damaged Helmet", 1024, 768) { return 0 }
+    let helmet = gpu.model(parts)
+    while gpu.running() && gpu.frame() != frames {
+        steer()
+        // The model stands up as it was made, and turns slowly about y.
+        let place = math.from_rotation_y(gpu.time() * 0.4)
+        if gpu.begin(clear: background()) {
+            gpu.draw_model(helmet, camera(), place: place, light: light())
+            gpu.end()
+        }
+    }
+    let drawn = gpu.frame()
+    gpu.close()
+    drawn
+}
+
+fn main() {
+    run(-1)
+}
