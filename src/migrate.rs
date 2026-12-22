@@ -1,0 +1,313 @@
+//! Values of a struct that was defined again with other fields (see
+//! "Struct changes" in the design).
+//!
+//! A struct value never changes, so bringing one over to the new
+//! definition makes a new value: the fields of the same name keep their
+//! values, and new fields take their defaults. Code compiled for the old
+//! definition reads fields by position, so a value it can reach by type is
+//! left as it is. What is replaced at once, when the new definition runs,
+//! is what no code holds by type: the values of globals, and what arrays,
+//! maps, tuples and fields that may hold anything hold. An array or map
+//! made for the old struct, such as `[Point(1, 2)]`, is made one for the new
+//! struct if every value in it can be brought over and no code can be using
+//! it by its old type: nothing holds it in a typed field or a closure, and no
+//! function is running, at a break prompt or on another thread. Any other old
+//! value is brought over when it meets code that wants the new definition: a
+//! typed parameter, a dispatch, or a field that only the new one has.
+
+use crate::gc;
+use crate::types::{Kind, StructDef, Ty};
+use crate::value::{Value, ARRAY, ERROR, MAP, STRUCT, TUPLE};
+use std::collections::{HashMap, HashSet};
+
+/// The newest definition of a struct.
+pub fn latest(mut def: &'static StructDef) -> &'static StructDef {
+    while let Some(newer) = def.newer.get() {
+        def = newer;
+    }
+    def
+}
+
+/// Whether `v` is a value of an older definition of a struct, or of a kind of an enum, that `want` admits now.
+pub fn upgradable(v: Value, want: &StructDef) -> bool {
+    v.tag == STRUCT && v.as_struct().def.newer.get().is_some() && want.admits(latest(v.as_struct().def))
+}
+
+/// A value of an older definition as a value of the newest one; or why it cannot be.
+pub fn upgrade(v: Value) -> Result<Value, String> {
+    let old = v.as_struct().def;
+    let new = latest(old);
+    let values = v.fields();
+    // The defaults are functions that may let a collection run.
+    let temp = gc::Temp::new();
+    temp.keep(v);
+    let mut fields = Vec::with_capacity(new.fields.len());
+    for (i, (name, ty)) in new.fields.iter().enumerate() {
+        let kept = old.field(name).map(|j| {
+            let x = values[j];
+            if x.tag == STRUCT && x.as_struct().def.newer.get().is_some() { upgrade(x).unwrap_or(x) } else { x }
+        });
+        let value = match kept.map(|x| (x, ty.fit_value(x))) {
+            Some((x, Some(1))) => Value::float(x.bits as i64 as f64),
+            Some((x, Some(_))) => x,
+            // A field whose type changed takes its default, if it has one.
+            Some((x, None)) => match new.default_value(i) {
+                Some(d) => d,
+                None => return Err(format!("its field `{name}` holds {}, which is not {}, and the field has no default", Kind::of(x).a(), ty.kind().a())),
+            },
+            None => match new.default_value(i) {
+                Some(d) => d,
+                None => return Err(format!("the field `{name}` is new and has no default")),
+            },
+        };
+        if value.tag == ERROR {
+            return Err(format!("the default of `{name}` stopped with an error"));
+        }
+        fields.push(temp.keep(value));
+    }
+    Ok(Value::structure(new, fields))
+}
+
+/// What a sweep did: how many values it brought over, and why others could not be.
+#[derive(Default)]
+pub struct Sweep {
+    pub brought: usize,
+    pub failed: Vec<String>,
+    /// What each struct or tuple already looked at became, if it changed.
+    seen: HashMap<u64, Option<Value>>,
+    temp: Option<gc::Temp>,
+    /// Arrays and maps that typed code may hold, so their types stay.
+    held: HashSet<u64>,
+    /// Whether arrays and maps may change their types at all.
+    retype: bool,
+}
+
+/// After `def` has been defined again, in place of an older definition:
+/// bring over the old values that no typed code holds.
+pub fn sweep(def: &'static StructDef) -> Sweep {
+    let mut sweep = Sweep { temp: Some(gc::Temp::new()), ..Sweep::default() };
+    if def.older.get().is_none() {
+        return sweep;
+    }
+    let globals = gc::globals();
+    sweep.retype = crate::runtime::alone() && !def.enumeration && def.owner.get().is_none();
+    if sweep.retype {
+        let mut seen = HashSet::new();
+        for global in &globals {
+            if let Some(v) = global.get() {
+                held_by_type(v, false, &mut seen, &mut sweep.held);
+            }
+        }
+    }
+    for global in globals {
+        if let Some(v) = global.get() {
+            if let Some(new) = sweep.visit(v, def) {
+                global.set(new);
+            }
+        }
+    }
+    sweep.temp = None;
+    sweep
+}
+
+impl Sweep {
+    /// The value that takes the place of `v`, if one does. Arrays and maps change in place.
+    fn visit(&mut self, v: Value, def: &'static StructDef) -> Option<Value> {
+        if !matches!(v.tag, STRUCT | ARRAY | MAP | TUPLE) {
+            return None;
+        }
+        if let Some(done) = self.seen.get(&v.bits) {
+            return *done;
+        }
+        // An array or a map may hold itself.
+        self.seen.insert(v.bits, None);
+        let new = match v.tag {
+            STRUCT if !std::ptr::eq(v.as_struct().def, def) && std::ptr::eq(latest(v.as_struct().def), def) => match upgrade(v) {
+                Ok(new) => {
+                    self.brought += 1;
+                    Some(self.keep(new))
+                }
+                Err(why) => {
+                    self.failed.push(why);
+                    None
+                }
+            },
+            STRUCT => {
+                let s = v.as_struct().def;
+                let mut slots = v.slots().to_vec();
+                let mut changed = false;
+                for (i, (_, ty)) in s.fields.iter().enumerate() {
+                    if *ty == Ty::Any {
+                        if let Some(new) = self.visit(slots[i], def) {
+                            slots[i] = new;
+                            changed = true;
+                        }
+                    }
+                }
+                changed.then(|| self.keep(Value::from_slots(s, slots)))
+            }
+            TUPLE => {
+                let mut items = v.as_tuple().to_vec();
+                let mut changed = false;
+                for item in items.iter_mut() {
+                    if let Some(new) = self.visit(*item, def) {
+                        *item = new;
+                        changed = true;
+                    }
+                }
+                changed.then(|| self.keep(Value::tuple(items)))
+            }
+            ARRAY if self.retype && old_struct(*v.as_array().elem, def) && !self.held.contains(&v.bits) => {
+                let array = v.as_array();
+                let mut items = Vec::with_capacity(array.len as usize);
+                for i in 0..array.len as usize {
+                    let item = array.get(i);
+                    let brought = if item.tag == STRUCT && !std::ptr::eq(item.as_struct().def, def) { upgrade(item) } else { Ok(item) };
+                    match brought {
+                        Ok(new) => items.push(self.keep(new)),
+                        Err(why) => {
+                            self.failed.push(why);
+                            return None;
+                        }
+                    }
+                }
+                let Ty::Array(elem) = crate::types::array_of(new_type(*array.elem, def)) else { unreachable!() };
+                array.elem = elem;
+                for (i, item) in items.into_iter().enumerate() {
+                    array.put(i, item);
+                }
+                self.brought += array.len as usize;
+                None
+            }
+            MAP if self.retype && old_struct(v.as_map().types.1, def) && !self.held.contains(&v.bits) => {
+                let map = v.as_map();
+                let mut values = Vec::with_capacity(map.entries.len());
+                for (_, item) in &map.entries {
+                    let brought = if item.tag == STRUCT && !std::ptr::eq(item.as_struct().def, def) { upgrade(*item) } else { Ok(*item) };
+                    match brought {
+                        Ok(new) => values.push(self.keep(new)),
+                        Err(why) => {
+                            self.failed.push(why);
+                            return None;
+                        }
+                    }
+                }
+                let Ty::Map(types) = crate::types::map_of(map.types.0, new_type(map.types.1, def)) else { unreachable!() };
+                map.types = types;
+                for (entry, value) in map.entries.iter_mut().zip(values) {
+                    entry.1 = value;
+                }
+                self.brought += map.entries.len();
+                None
+            }
+            ARRAY => {
+                let array = v.as_array();
+                if *array.elem == Ty::Any {
+                    for i in 0..array.len as usize {
+                        if let Some(new) = self.visit(array.get(i), def) {
+                            unsafe { *(array.data as *mut Value).add(i) = new };
+                        }
+                    }
+                }
+                None
+            }
+            MAP => {
+                let map = v.as_map();
+                if map.types.1 == Ty::Any {
+                    for i in 0..map.entries.len() {
+                        if let Some(new) = self.visit(map.entries[i].1, def) {
+                            map.entries[i].1 = new;
+                        }
+                    }
+                }
+                None
+            }
+            _ => None,
+        };
+        self.seen.insert(v.bits, new);
+        new
+    }
+
+    fn keep(&self, v: Value) -> Value {
+        self.temp.as_ref().map_or(v, |t| t.keep(v))
+    }
+
+    /// A line for the prompt, if anything was brought over or could not be.
+    pub fn report(&self, name: &str) -> Option<String> {
+        let values = |n: usize| if n == 1 { "1 value".to_string() } else { format!("{n} values") };
+        match (self.brought, self.failed.first()) {
+            (0, None) => None,
+            (n, None) => Some(format!("note: {} of `{name}` brought over to its new definition", values(n))),
+            (0, Some(why)) => Some(format!(
+                "note: {} of `{name}` kept the old definition, because {why}; give the field a default, as in `field: int = 0`, to bring them over",
+                values(self.failed.len())
+            )),
+            (n, Some(why)) => Some(format!(
+                "note: {} of `{name}` brought over to its new definition; {} kept the old one, because {why}; give the field a default, as in `field: int = 0`, to bring them over",
+                values(n),
+                values(self.failed.len())
+            )),
+        }
+    }
+}
+
+/// Whether `ty` is an older definition of the plain struct `def`, or that or none.
+fn old_struct(ty: Ty, def: &'static StructDef) -> bool {
+    matches!(ty, Ty::Struct(d) | Ty::Maybe(d) if !std::ptr::eq(d, def) && std::ptr::eq(latest(d), def))
+}
+
+/// `ty` with the new definition in place of the old.
+fn new_type(ty: Ty, def: &'static StructDef) -> Ty {
+    match ty {
+        Ty::Maybe(_) => Ty::Maybe(def),
+        _ => Ty::Struct(def),
+    }
+}
+
+/// Mark the arrays and maps that typed code may hold: those reached through
+/// a typed field, a typed array or map, or a closure's captures. `typed`
+/// says whether `v` itself was reached so.
+fn held_by_type(v: Value, typed: bool, seen: &mut HashSet<(u64, bool)>, held: &mut HashSet<u64>) {
+    if !matches!(v.tag, STRUCT | ARRAY | MAP | TUPLE | crate::value::FN) || !seen.insert((v.bits, typed)) {
+        return;
+    }
+    match v.tag {
+        STRUCT => {
+            for (slot, (_, ty)) in v.slots().iter().zip(&v.as_struct().def.fields) {
+                if !ty.inline() {
+                    held_by_type(*slot, typed || *ty != Ty::Any, seen, held);
+                }
+            }
+        }
+        TUPLE => v.as_tuple().iter().for_each(|item| held_by_type(*item, typed, seen, held)),
+        ARRAY => {
+            if typed {
+                held.insert(v.bits);
+            }
+            let array = v.as_array();
+            if !array.elem.inline() && array.elem.floats() == 0 && *array.elem != Ty::Bool {
+                for i in 0..array.len as usize {
+                    held_by_type(array.get(i), typed || *array.elem != Ty::Any, seen, held);
+                }
+            }
+        }
+        MAP => {
+            if typed {
+                held.insert(v.bits);
+            }
+            let map = v.as_map();
+            for (key, value) in &map.entries {
+                held_by_type(*key, true, seen, held);
+                held_by_type(*value, typed || map.types.1 != Ty::Any, seen, held);
+            }
+        }
+        _ => {
+            let c = v.as_closure();
+            if c.ncaptures > 0 {
+                for capture in unsafe { std::slice::from_raw_parts(c.captures, c.ncaptures as usize) } {
+                    held_by_type(*capture, true, seen, held);
+                }
+            }
+        }
+    }
+}

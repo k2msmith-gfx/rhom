@@ -1630,6 +1630,11 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 self.globals.ahead.remove(&key);
                 made.fields.set(fields);
                 made.c.set(c);
+                // Values of the old definition are brought over to this one.
+                if let Some(old) = old.filter(|d| !d.enumeration && d.owner.get().is_none()) {
+                    let _ = old.newer.set(made);
+                    let _ = made.older.set(old);
+                }
                 made
             }
         };
@@ -1717,6 +1722,15 @@ impl<'c, 'g> Codegen<'c, 'g> {
                     kind.fields.set(f);
                     kind.c.set(c);
                     let _ = kind.owner.set(def);
+                    // Values of a kind the enum still has are brought over.
+                    if let Some(was) = old.and_then(|o| o.variants.iter().find(|k| k.name == kind.name)) {
+                        let _ = was.newer.set(kind);
+                        let _ = kind.older.set(was);
+                    }
+                }
+                if let Some(old) = old {
+                    let _ = old.newer.set(def);
+                    let _ = def.older.set(old);
                 }
                 def.variants.set(kinds);
                 def

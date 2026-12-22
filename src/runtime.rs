@@ -333,6 +333,12 @@ static RUNNING: AtomicU32 = AtomicU32::new(0);
 /// Evaluations still to notice the latest interrupt. When it reaches zero the flag is lowered.
 static UNNOTICED: AtomicU32 = AtomicU32::new(0);
 
+/// Whether this is the only evaluation: no other thread runs code, and no
+/// function is stopped at a break prompt, so no code is in the middle of using a value.
+pub fn alone() -> bool {
+    DEPTH.get() == 1 && RUNNING.load(Ordering::Acquire) == 1
+}
+
 /// Stop all running evaluations. Only touches atomics, so a signal handler may call it.
 pub fn interrupt() {
     let running = RUNNING.load(Ordering::Acquire);
@@ -757,7 +763,27 @@ pub extern "C" fn rhom_expected_array(v: Value, what: *const String, ty: *const 
 
 /// The same, where a struct was declared.
 pub extern "C" fn rhom_expected_struct(v: Value, what: *const String, def: *const StructDef, at: u64) -> Value {
+    if let Some(done) = bring_over(v, unsafe { &*def }, unsafe { &*what }, at) {
+        return done;
+    }
     wrong_type(v, unsafe { &*what }, Kind { tag: STRUCT, def: Some(unsafe { &*def }), elem: None, maybe: false }, at)
+}
+
+/// A value made before its struct was defined again, where the new
+/// definition is wanted: the value brought over, or the error saying why it cannot be.
+fn bring_over(v: Value, want: &'static StructDef, what: &str, at: u64) -> Option<Value> {
+    if !crate::migrate::upgradable(v, want) {
+        return None;
+    }
+    Some(match crate::migrate::upgrade(v) {
+        Ok(new) => new,
+        Err(why) => {
+            let what = what.split_once('\n').map_or(what, |(name, _)| name);
+            let old = v.as_struct().def;
+            let msg = format!("{what} must be {}, but this is a `{}` made before `{}` was defined again, and it cannot be brought over: {why}", Kind { tag: STRUCT, def: Some(want), elem: None, maybe: false }.a(), old.name, old.name);
+            raise(Raised { msg, at: at & POSITION, hint: Some("give the field a default, as in `field: int = 0`, or make the value again".into()), ..Raised::default() })
+        }
+    })
 }
 
 fn wrong_type(v: Value, what: &str, want: Kind, at: u64) -> Value {
@@ -770,6 +796,9 @@ fn wrong_type(v: Value, what: &str, want: Kind, at: u64) -> Value {
 
 /// The same, where `Node?` was declared: a Node or none.
 pub extern "C" fn rhom_expected_maybe(v: Value, what: *const String, def: *const StructDef, at: u64) -> Value {
+    if let Some(done) = bring_over(v, unsafe { &*def }, unsafe { &*what }, at) {
+        return done;
+    }
     wrong_type(v, unsafe { &*what }, Kind { tag: STRUCT, def: Some(unsafe { &*def }), elem: None, maybe: true }, at)
 }
 
@@ -926,7 +955,14 @@ fn defined(cases: &[&'static Case]) -> Vec<&'static Case> {
 
 /// The case for these arguments.
 fn pick_case(cases: &[&'static Case], args: &[Value]) -> Choice {
-    choose(&defined(cases), args.len(), |ty, i| ty.fit_value(args[i]).map_or(Fit::No, Fit::Yes))
+    choose(&defined(cases), args.len(), |ty, i| match ty.fit_value(args[i]) {
+        Some(fit) => Fit::Yes(fit),
+        // A value made before its struct was defined again fits as well as a conversion; the case's entry brings it over.
+        None => match ty {
+            Ty::Struct(def) | Ty::Maybe(def) if crate::migrate::upgradable(args[i], def) => Fit::Yes(1),
+            _ => Fit::No,
+        },
+    })
 }
 
 /// Call a function value.
@@ -1299,6 +1335,12 @@ pub extern "C" fn rhom_define_struct(def: *const StructDef, global: *const Globa
     *def.thunks.lock().unwrap_or_else(|e| e.into_inner()) = thunks;
     let inner = Value { tag: NONE, bits: def as *const StructDef as u64 };
     unsafe { &*global }.set(Value::function(construct, def.fields.len() as u64, Some(&def.name), vec![inner]));
+    // Defined again with other fields: bring over the old values that no typed code holds.
+    if def.older.get().is_some() {
+        if let Some(line) = crate::migrate::sweep(def).report(&def.name) {
+            say(&line);
+        }
+    }
     Value::NONE
 }
 
@@ -1447,6 +1489,14 @@ pub extern "C" fn rhom_field(v: Value, name: *const String, at: u64) -> Value {
     }
     match v.as_struct().def.field(name) {
         Some(i) => v.fields()[i],
+        // A field that only a newer definition has: the value brought over has it.
+        None if v.as_struct().def.newer.get().is_some() && crate::migrate::latest(v.as_struct().def).field(name).is_some() => match crate::migrate::upgrade(v) {
+            Ok(new) => rhom_field(new, name, at),
+            Err(why) => {
+                let def = v.as_struct().def;
+                fail(format!("this `{}` was made before `{}` was defined again with the field `{name}`, and it cannot be brought over: {why}", def.name, def.name), at, Some("give the field a default, as in `field: int = 0`, or make the value again"))
+            }
+        },
         None => {
             let (msg, hint) = no_field(v.as_struct().def, name);
             fail(msg, at, Some(&hint))
@@ -1499,15 +1549,19 @@ pub(crate) fn unusable(name: &str, needs: &str, v: Value) -> Value {
 
 unsafe extern "C" fn builtin_print(_: *const Closure, argc: u64, argv: *const Value) -> Value {
     let text: Vec<String> = args(argc, argv).iter().map(Value::display).collect();
-    let line = text.join(" ");
+    say(&text.join(" "));
+    Value::NONE
+}
+
+/// Write a line where `print` writes.
+pub(crate) fn say(line: &str) {
     CAPTURED.with(|c| match c.borrow_mut().as_mut() {
         Some(captured) => {
-            captured.push_str(&line);
+            captured.push_str(line);
             captured.push('\n');
         }
         None => println!("{line}"),
     });
-    Value::NONE
 }
 
 // Strings in typed code. The compiler calls these where it knows the types,

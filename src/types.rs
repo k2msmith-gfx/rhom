@@ -392,6 +392,10 @@ pub struct StructDef {
     pub variants: Late<Vec<&'static StructDef>>,
     /// For a kind of an enum, the enum.
     pub owner: std::sync::OnceLock<&'static StructDef>,
+    /// The definition that took this one's place, with other fields, and the
+    /// one this took the place of: values are brought over along these.
+    pub newer: std::sync::OnceLock<&'static StructDef>,
+    pub older: std::sync::OnceLock<&'static StructDef>,
 }
 
 impl StructDef {
@@ -422,6 +426,8 @@ impl StructDef {
             enumeration: false,
             variants: Late::new(),
             owner: std::sync::OnceLock::new(),
+            newer: std::sync::OnceLock::new(),
+            older: std::sync::OnceLock::new(),
         }
     }
 

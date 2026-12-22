@@ -1314,6 +1314,35 @@ let t = Node(1, Node(2, Node(3)), Node(4))
     }
 
     #[test]
+    fn struct_values_brought_over() {
+        let (_turn, image) = image();
+        image.eval("struct Point { x: float, y: float }\nlet p = Point(1, 2)\nvar pts = [Point(3, 4), Point(5, 6)]\nlet named = [\"a\": Point(7, 8)]\nlet mixed: [any] = [1, (Point(0, 1), \"t\")]\nstruct Scene { pts: [Point] }\nlet scene = Scene([Point(9, 9)])\nlet kept = scene.pts\nfn old_x(q: Point) -> float { q.x }", "test").unwrap();
+        runtime::capture_output();
+        image.eval("struct Point { x: float, y: float, z: float = 0.5 }", "test").unwrap();
+        assert_eq!(runtime::take_output(), "note: 5 values of `Point` brought over to its new definition\n");
+        // Globals, typed arrays and maps, and what untyped arrays and tuples hold.
+        assert_eq!(result(&image, "(p, pts, named, mixed)"), "(Point(1.0, 2.0, 0.5), [Point(3.0, 4.0, 0.5), Point(5.0, 6.0, 0.5)], [\"a\": Point(7.0, 8.0, 0.5)], [1, (Point(0.0, 1.0, 0.5), \"t\")])");
+        assert_eq!(result(&image, "pts.push(Point(0, 0, 1))\nfn total(ps: [Point]) -> float {\n    var t = 0.0\n    for q in ps { t += q.z }\n    t\n}\ntotal(pts)"), "2.0");
+        // An array that a typed field of a struct holds is left to the code compiled for the old `Point`.
+        assert_eq!(result(&image, "(kept, scene.pts[0].x)"), "([Point(9.0, 9.0)], 9.0)");
+        // An old value is brought over where new code wants it, or a field only the new definition has is read.
+        image.eval("let old = scene.pts[0]\nfn depth(q: Point) -> float { q.z }", "test").unwrap();
+        assert_eq!(result(&image, "(depth(old), old.z, old)"), "(0.5, 0.5, Point(9.0, 9.0))");
+        // Code compiled for the old `Point` cannot take a new value.
+        assert_eq!(result(&image, "old_x(p)"), "error: argument 1 of `old_x` must be a Point as it was defined earlier, but this is a Point");
+        // A value that cannot be brought over keeps its old definition, and the note says why.
+        runtime::capture_output();
+        image.eval("struct Point { x: float, y: float, w: str }", "test").unwrap();
+        assert!(runtime::take_output().starts_with("note: 5 values of `Point` kept the old definition, because the field `w` is new and has no default; give the field a default"));
+        assert_eq!(result(&image, "fn label(q: Point) -> str { q.w }\nlabel(p)"), "error: argument 1 of `label` must be a Point, but this is a `Point` made before `Point` was defined again, and it cannot be brought over: the field `w` is new and has no default");
+        assert_eq!(result(&image, "struct Point { x: float, y: float, w: str = \"-\" }\n(p, label(p), old.w)"), "(Point(1.0, 2.0, \"-\"), \"-\", \"-\")");
+        // A field whose type changed takes its default.
+        assert_eq!(result(&image, "struct Point { x: int = 0, y: float }\np"), "Point(0, 2.0)");
+        // Kinds of an enum are brought over as structs are.
+        assert_eq!(result(&image, "enum Shape { Circle(r: float), Empty }\nlet shapes = [Circle(1), Empty]\nenum Shape { Circle(r: float, filled: bool = false), Empty, Square(s: float) }\nshapes"), "[Circle(1.0, false), Empty]");
+    }
+
+    #[test]
     fn maps() {
         let src = "var m = [\"a\": 1, \"b\": 2]\nm[\"c\"] = 3\nm[\"a\"] += 10\nremove(m, \"b\")\n(m, m.len, m[\"b\"], m.has(\"c\"), m.get(\"z\", 0), m.keys, m.values)";
         assert_eq!(run(src), "([\"a\": 11, \"c\": 3], 2, none, true, 0, [\"a\", \"c\"], [11, 3])");

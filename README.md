@@ -12,7 +12,9 @@ calls to and from C. The list at the end is the design, not what runs today.
 
 What runs: ints, floats, bools, strings, tuples, `let`/`var`, functions,
 closures, `if`, `match`, `while`, `loop`, `for`, and redefinition of a function
-while a loop that calls it is running. A parameter, result or variable may be
+while a loop that calls it is running. A struct defined again with new fields
+brings the values made before over to it: kept fields keep their values, and
+new ones take their defaults. A parameter, result or variable may be
 given a type; typed code is unboxed machine code, and a typed function is
 still callable from untyped code.
 

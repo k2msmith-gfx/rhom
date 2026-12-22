@@ -9,6 +9,7 @@ mod image;
 mod jit;
 mod lexer;
 mod map;
+mod migrate;
 mod model;
 mod random;
 mod text;

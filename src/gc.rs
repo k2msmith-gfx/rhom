@@ -311,6 +311,11 @@ impl Drop for Temp {
 
 // Roots outside any thread
 
+/// Every global's cell.
+pub fn globals() -> Vec<&'static Global> {
+    state().globals.clone()
+}
+
 pub fn add_global(global: &'static Global) {
     state().globals.push(global);
 }

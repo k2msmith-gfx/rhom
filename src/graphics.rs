@@ -71,7 +71,7 @@ impl ArrayObj {
     }
 
     /// Store a value that `fit` has accepted for this array.
-    fn put(&mut self, i: usize, v: Value) {
+    pub(crate) fn put(&mut self, i: usize, v: Value) {
         unsafe {
             let at = self.data.add(i * self.stride());
             match *self.elem {

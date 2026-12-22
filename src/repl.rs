@@ -355,6 +355,20 @@ mod tests {
     }
 
     #[test]
+    fn a_struct_defined_again_at_the_break_prompt() {
+        let (_turn, image) = crate::image::tests::image();
+        let image = Arc::new(image);
+        image.eval("struct Point { x: float, y: float }\nvar pts = [Point(1, 2), Point(3, 4)]\nfn sum(ps: [Point], k) -> float {\n    let m = 1.0 * k\n    var t = 0.0\n    for q in ps { t += q.y * m }\n    t\n}", "t.rhom").unwrap();
+        // `sum` is running, with `pts` as a `[Point]` of the old definition: the array keeps its type,
+        // so the code goes on reading it safely; a value it does not hold by type is brought over.
+        let (result, text) = with_break_prompt(&image, "sum(pts, \"k\")", &["struct Point { z: float = 1.0, y: float, x: float }", "pts", "Point(y: 0, x: 5).z", ",return 2.0"]);
+        assert_eq!(result, Ok(Some("12.0".to_string())));
+        assert!(text.ends_with("Point\n[Point(1.0, 2.0), Point(3.0, 4.0)]\n1.0\n"), "{text}");
+        // Once nothing runs, defining it again brings the array over.
+        assert_eq!(image.eval("struct Point { z: float = 1.0, y: float, x: float }\npts", "t.rhom").unwrap(), Some("[Point(1.0, 2.0, 1.0), Point(1.0, 4.0, 3.0)]".to_string()));
+    }
+
+    #[test]
     fn definitions_at_the_break_prompt() {
         let (_turn, image) = crate::image::tests::image();
         let image = Arc::new(image);
