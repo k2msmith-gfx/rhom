@@ -54,18 +54,42 @@ still callable from untyped code.
   wants a pointer, alone or as an array of them. `size_of`, `pack`,
   `read_struct` and `write_struct` work on C's memory.
 - Bindings as modules: `pub extern fn` in a file such as
-  [examples/sdl.rhom](examples/sdl.rhom), then `import sdl` elsewhere. A module
-  is looked for next to the program, then in the directories of `RHOM_PATH`.
+  [lib/sdl/sdl.rhom](lib/sdl/sdl.rhom), then `import sdl` elsewhere.
   A constant, a struct or a C function that a file declares is compiled when
   code first mentions it, so a module of hundreds of them loads at once.
-- WebGPU: [examples/wgpu.rhom](examples/wgpu.rhom) declares all of wgpu-native's
+- WebGPU: [lib/wgpu/wgpu.rhom](lib/wgpu/wgpu.rhom) declares all of wgpu-native's
   C interface, with C's names. Every field of its structs has a default.
 - Text of several lines goes between `"""` and `"""`, as a shader does in the
   triangle example. Nothing in it has a special meaning.
 
-[examples/triangle.rhom](examples/triangle.rhom) draws a turning triangle with
-the graphics card, through WebGPU, in an SDL3 window. It is written for a Mac:
-the window is made for Metal.
+## Packages
+
+A package is a directory with a file `package.rhom`, which names the package
+and says which other packages it needs:
+
+```
+package(
+    name: "orbit",
+    version: "0.1.0",
+    main: "orbit.rhom",
+    needs: ["sdl", "wgpu", "../shapes"])
+```
+
+- `rhom new orbit` makes such a directory, and `rhom run orbit` runs it
+  (`rhom run` alone, inside it).
+- A need without a `/` is a package that comes with Rhom; `rhom packages` lists
+  them. Today they are `sdl` (SDL3) and `wgpu` (WebGPU), in [lib/](lib). A need
+  with a `/` is the directory of a package of your own, from the directory of
+  the package file.
+- `import shapes` loads a package's main file, and `import shapes.mesh` the file
+  `mesh.rhom` beside it. Any other import is a file of your own program.
+- A program with a package file can import only the packages the file names.
+  A single file without one can import any package that comes with Rhom.
+- Nothing is fetched from a network, and versions are not compared yet.
+
+[examples/triangle](examples/triangle/triangle.rhom) draws a turning triangle with
+the graphics card, through WebGPU, in an SDL3 window. It has been run on a Mac;
+the lines for Linux (Wayland and X11) are written but have never been run.
 
 [examples/window.rhom](examples/window.rhom) opens an SDL3 window and draws the
 ray tracer in it at 60 frames a second, the rate of the screen; functions redefined from an
@@ -89,7 +113,7 @@ cargo run -- file.rhom   # load a file and call main()
 cargo run -- -e '1 + 2'
 cargo run --release -- examples/raytracer.rhom   # writes raytracer.png
 cargo run --release -- examples/window.rhom      # opens a window; Esc closes it
-cargo run --release -- examples/triangle.rhom    # the same, drawn by the graphics card
+cargo run --release -- run examples/triangle     # a package: a triangle drawn by the graphics card
 cargo run -- --break file.rhom   # break prompt on an error, also without a terminal
 cargo run -- -O file.rhom        # no record of locals for the break prompt
 cargo run -- run file.rhom --serve 127.0.0.1:4005   # and take requests while it runs

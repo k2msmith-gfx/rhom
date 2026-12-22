@@ -1,14 +1,15 @@
 // A triangle that turns, drawn by the graphics card through WebGPU, in an
-// SDL3 window. The modules `wgpu` (examples/wgpu.rhom) and `sdl`
-// (examples/sdl.rhom) declare the C functions.
+// SDL3 window. The packages `wgpu` and `sdl`, which come with Rhom (lib/),
+// declare the C functions; package.rhom beside this file says that this
+// program needs them.
 //
-//     rhom run examples/triangle.rhom --serve 127.0.0.1:4005
+//     rhom run examples/triangle --serve 127.0.0.1:4005
 //
 // While it runs, send a new definition of `background` or `speed` from an
 // editor: the picture changes at the next frame. Esc closes the window.
 //
-// The window is made for Metal, so this runs on a Mac. On another system
-// the surface would be made from that system's kind of window.
+// It has been run on a Mac. `window_source` also has the lines for Linux,
+// under Wayland and under X11, but those have never been run.
 
 import sdl
 import wgpu
@@ -67,12 +68,46 @@ fn on_error(device, kind, message, a, b) {
     print("WebGPU: " ++ wgpu.wgpu_text(message))
 }
 
-fn start(layer, width, height) {
+// The Metal view that SDL puts in the window, on a Mac.
+var metal = none
+
+fn window_flags() {
+    "What SDL must be told when it makes the window: on a Mac, that Metal will draw in it."
+    if sdl.SDL_GetCurrentVideoDriver() == "cocoa" {
+        sdl.SDL_WINDOW_METAL + sdl.SDL_WINDOW_HIGH_PIXEL_DENSITY
+    } else {
+        sdl.SDL_WINDOW_HIGH_PIXEL_DENSITY
+    }
+}
+
+fn window_source(window) {
+    "The window as WebGPU wants it described, which differs from system to system; none if the system is not one of these."
+    let driver = sdl.SDL_GetCurrentVideoDriver()
+    if driver == "cocoa" {
+        metal = sdl.SDL_Metal_CreateView(window)
+        return wgpu.WGPUSurfaceSourceMetalLayer(layer: sdl.SDL_Metal_GetLayer(metal))
+    }
+    // UNTESTED: the two Linux cases are written from SDL's and WebGPU's
+    // headers and have never been run.
+    let properties = sdl.SDL_GetWindowProperties(window)
+    if driver == "wayland" {
+        return wgpu.WGPUSurfaceSourceWaylandSurface(
+            display: sdl.SDL_GetPointerProperty(properties, "SDL.window.wayland.display", none),
+            surface: sdl.SDL_GetPointerProperty(properties, "SDL.window.wayland.surface", none))
+    }
+    if driver == "x11" {
+        return wgpu.WGPUSurfaceSourceXlibWindow(
+            display: sdl.SDL_GetPointerProperty(properties, "SDL.window.x11.display", none),
+            window: sdl.SDL_GetNumberProperty(properties, "SDL.window.x11.window", 0))
+    }
+    none
+}
+
+fn start(source, width, height) {
     "Everything that is made once: the device, the surface of the window, and the pipeline."
     // Every field of a WebGPU struct has a default, so only the ones that matter are named.
     let instance = wgpu.wgpuCreateInstance(none)
-    let surface = wgpu.wgpuInstanceCreateSurface(instance, wgpu.WGPUSurfaceDescriptor(
-        nextInChain: wgpu.WGPUSurfaceSourceMetalLayer(layer: layer)))
+    let surface = wgpu.wgpuInstanceCreateSurface(instance, wgpu.WGPUSurfaceDescriptor(nextInChain: source))
 
     // The adapter is the graphics card, and the device is this program's
     // use of it. WebGPU hands each one to a function.
@@ -169,16 +204,21 @@ fn frame(gpu, time, scratch) {
 fn run(frames) {
     "Open the window and draw until it is closed, or for a number of frames."
     if !sdl.SDL_Init(sdl.SDL_INIT_VIDEO) { return "SDL would not start: " ++ sdl.SDL_GetError() }
-    let window = sdl.SDL_CreateWindow("Rhom", 640, 480, sdl.SDL_WINDOW_METAL + sdl.SDL_WINDOW_HIGH_PIXEL_DENSITY)
+    let window = sdl.SDL_CreateWindow("Rhom", 640, 480, window_flags())
     if window == none {
         let why = sdl.SDL_GetError()
         sdl.SDL_Quit()
         return "the window could not be opened: " ++ why
     }
-    let metal = sdl.SDL_Metal_CreateView(window)
+    let source = window_source(window)
+    if source == none {
+        let driver = sdl.SDL_GetCurrentVideoDriver()
+        sdl.SDL_Quit()
+        return "this example does not know how to give a window of the kind \"" ++ driver ++ "\" to WebGPU"
+    }
     let scratch = alloc(128)
     sdl.SDL_GetWindowSizeInPixels(window, scratch, offset(scratch, 4))
-    let gpu = start(sdl.SDL_Metal_GetLayer(metal), read_i32(scratch, 0), read_i32(scratch, 1))
+    let gpu = start(source, read_i32(scratch, 0), read_i32(scratch, 1))
     if gpu == none {
         sdl.SDL_Quit()
         return "WebGPU found no graphics card to draw with"
@@ -211,7 +251,8 @@ fn run(frames) {
     wgpu.wgpuAdapterRelease(adapter)
     wgpu.wgpuSurfaceRelease(gpu.surface)
     wgpu.wgpuInstanceRelease(gpu.instance)
-    sdl.SDL_Metal_DestroyView(metal)
+    if metal != none { sdl.SDL_Metal_DestroyView(metal) }
+    metal = none
     sdl.SDL_DestroyWindow(window)
     sdl.SDL_Quit()
     drawn

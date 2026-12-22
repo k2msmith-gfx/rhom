@@ -1,0 +1,4 @@
+// SDL3, the C library for windows and input.
+package(
+    name: "sdl",
+    version: "3.4.0")

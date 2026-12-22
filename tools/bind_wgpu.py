@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Write examples/wgpu.rhom from wgpu-native's headers.
+"""Write lib/wgpu/wgpu.rhom from wgpu-native's headers.
 
-    python3 tools/bind_wgpu.py <include dir> examples/wgpu.rhom [<check dir>]
+    python3 tools/bind_wgpu.py <include dir> lib/wgpu/wgpu.rhom [<check dir>]
 
 <include dir> holds webgpu/webgpu.h and webgpu/wgpu.h: the `include`
 directory of nixpkgs' wgpu-native.dev. With <check dir>, also write

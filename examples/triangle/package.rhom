@@ -1,0 +1,7 @@
+// The triangle example as a package: it says which packages it needs, and
+// `rhom run examples/triangle` starts it.
+package(
+    name: "triangle",
+    version: "0.1.0",
+    main: "triangle.rhom",
+    needs: ["sdl", "wgpu"])

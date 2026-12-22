@@ -11,6 +11,7 @@ use crate::gc;
 use crate::diag::{from_another_language, nearest, Diagnostic, Pos};
 use crate::jit::Jit;
 use crate::lexer::{lex, Tok};
+use crate::package::{self, Package};
 use crate::parser::parse;
 use crate::runtime::{self, take_error, LiveFrame, LiveLocal, Operators, Raised};
 use crate::types::{Case, Generic, GenericState, Ty};
@@ -46,6 +47,12 @@ struct State {
     /// Constants and C functions that a file declares and no code has
     /// mentioned yet, by name. One is compiled when it is first mentioned:
     /// a module of bindings declares hundreds, and a program uses a few.
+    /// The packages that have been opened, by name.
+    packages: HashMap<String, Package>,
+    /// The package of the program, if the program has a package file.
+    project: Option<String>,
+    /// The package each module belongs to; a module of the program itself is not here.
+    owners: HashMap<String, String>,
     waiting: HashMap<String, Vec<Waiting>>,
     /// Every name that code given to the image has mentioned. A declaration
     /// of one of these cannot wait: code that reads it may exist already.
@@ -195,7 +202,7 @@ impl Image {
             info.global.set(Value::float(*value));
         }
         let root = std::env::current_dir().unwrap_or_default();
-        let state = State { globals, next_form: 0, sources: Vec::new(), root, libs: HashMap::new(), waiting: HashMap::new(), mentioned: HashSet::new() };
+        let state = State { globals, next_form: 0, sources: Vec::new(), root, libs: HashMap::new(), packages: HashMap::new(), project: None, owners: HashMap::new(), waiting: HashMap::new(), mentioned: HashSet::new() };
         Ok(Image { jit: Jit::new()?, settling: Mutex::new(()), state: Mutex::new(state), operators: leak(operators), locals })
     }
 
@@ -664,13 +671,150 @@ impl Image {
 
     /// Load a program: the file's directory becomes the place where modules
     /// are looked for, and the file is the module named after it. Returns that name.
+    ///
+    /// `path` may also be a directory that has a package file, or the package
+    /// file itself: the program is then the package's main file. A file
+    /// whose directory, or one above it, has a package file belongs to that package.
     pub fn load_program(&self, path: &Path) -> Result<String, Diagnostic> {
+        let dir = if path.is_dir() {
+            Some(path.to_path_buf())
+        } else if path.file_name().is_some_and(|f| f == package::FILE) {
+            Some(path.parent().unwrap_or(Path::new("")).to_path_buf())
+        } else {
+            None
+        };
+        let (project, path) = match dir {
+            Some(dir) => {
+                let dir = if dir.as_os_str().is_empty() { PathBuf::from(".") } else { dir };
+                if !dir.join(package::FILE).is_file() {
+                    let d = Diagnostic::new(format!("the directory {} has no file {}", dir.display(), package::FILE), Pos::default());
+                    return Err(d.hint("give the file of a program, as in `rhom run scene.rhom`, or make a package here with `rhom new`"));
+                }
+                let name = self.open_package(&dir)?;
+                let main = self.state().packages[&name].main.clone();
+                (Some(name), main)
+            }
+            None => {
+                let start = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+                let found = start.ancestors().skip(1).find(|dir| dir.join(package::FILE).is_file()).map(Path::to_path_buf);
+                (found.map(|dir| self.open_package(&dir)).transpose()?, path.to_path_buf())
+            }
+        };
         let module = path.file_stem().map_or("main".to_string(), |s| s.to_string_lossy().into_owned());
-        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            self.state().root = dir.to_path_buf();
+        {
+            let mut state = self.state();
+            state.project = project;
+            if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+                state.root = dir.to_path_buf();
+            }
         }
-        self.load(&module, path)?;
+        self.load(&module, &path)?;
         Ok(module)
+    }
+
+    /// Read the package file of a directory, and those of the packages it
+    /// needs. Returns the package's name.
+    fn open_package(&self, dir: &Path) -> Result<String, Diagnostic> {
+        let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        if let Some(known) = self.state().packages.values().find(|p| p.dir == dir) {
+            return Ok(known.name.clone());
+        }
+        let file = dir.join(package::FILE);
+        let text = std::fs::read_to_string(&file).map_err(|e| Diagnostic::new(format!("the file {} cannot be read: {e}", file.display()), Pos::default()))?;
+        let source = self.add_source(&file.display().to_string(), &text);
+        let at = |mut d: Diagnostic| {
+            d.source = source;
+            d
+        };
+        let manifest = package::read(&text).map_err(at)?;
+        let (main, main_pos) = match &manifest.main {
+            Some((main, pos)) => (dir.join(main), *pos),
+            None => (dir.join(format!("{}.rhom", manifest.name)), Pos { line: 1, col: 1 }),
+        };
+        if !main.is_file() {
+            let d = Diagnostic::new(format!("the package `{}` has no file {}", manifest.name, main.display()), main_pos);
+            return Err(at(d.hint("`main` names the file that `import` loads, from the directory of the package file; without it the file is the package's name with `.rhom`")));
+        }
+        {
+            let mut state = self.state();
+            if let Some(other) = state.packages.get(&manifest.name) {
+                let d = Diagnostic::new(format!("two packages are called `{}`: {} and {}", manifest.name, other.dir.display(), dir.display()), Pos { line: 1, col: 1 });
+                return Err(at(d.hint("a package is imported by its name, so each needs its own")));
+            }
+            // Known before its needs are opened, so that two packages may need each other.
+            state.packages.insert(manifest.name.clone(), Package { name: manifest.name.clone(), dir: dir.clone(), main, needs: Vec::new() });
+        }
+        let mut needs = Vec::new();
+        for (need, pos) in &manifest.needs {
+            let found = if package::is_path(need) {
+                let there = dir.join(need);
+                if !there.join(package::FILE).is_file() {
+                    let d = Diagnostic::new(format!("there is no package in {}", there.display()), *pos);
+                    return Err(at(d.hint(format!("a package is a directory with a file {}; the path is taken from the directory of this file", package::FILE))));
+                }
+                there
+            } else {
+                package::bundled(need).ok_or_else(|| {
+                    let names = package::bundled_names();
+                    let hint = match nearest(need, names.iter().map(String::as_str)) {
+                        Some(near) => format!("did you mean \"{near}\"?"),
+                        None => format!("the packages that come with Rhom are: {}; for one of your own give its directory, as in \"../{need}\"", names.join(", ")),
+                    };
+                    at(Diagnostic::new(format!("no package called `{need}` comes with Rhom"), *pos).hint(hint))
+                })?
+            };
+            // An error in a needed package is reported where it is, in its own file.
+            needs.push(self.open_package(&found)?);
+        }
+        self.state().packages.get_mut(&manifest.name).unwrap().needs = needs;
+        Ok(manifest.name)
+    }
+
+    /// The module that `import wanted` means in the module `importer`: its
+    /// name in the image, its file, and the package it belongs to. A package
+    /// that the importer's package needs comes first, then a file beside the
+    /// importer, then the directories of RHOM_PATH.
+    fn find_module(&self, importer: &str, wanted: &str) -> Result<Option<(String, PathBuf, Option<String>)>, Diagnostic> {
+        let (first, rest) = wanted.split_once('.').map_or((wanted, None), |(first, rest)| (first, Some(rest)));
+        let file_of = |rest: &str| format!("{}.rhom", rest.replace('.', "/"));
+        let (owner, project, root) = {
+            let state = self.state();
+            (state.owners.get(importer).cloned(), state.project.clone(), state.root.clone())
+        };
+        // The package the importer is in: its own, or the program's.
+        let home = owner.clone().or(project.clone());
+        let needed = {
+            let state = self.state();
+            match home.as_ref().and_then(|name| state.packages.get(name)) {
+                Some(package) => (package.needs.iter().any(|n| n == first) || (owner.is_some() && package.name == first)).then(|| first.to_string()),
+                // A program without a package file may use any package that comes with Rhom.
+                None => None,
+            }
+        };
+        let needed = match needed {
+            Some(name) => Some(name),
+            None if home.is_none() => package::bundled(first).map(|dir| self.open_package(&dir)).transpose()?,
+            None => None,
+        };
+        if let Some(name) = needed {
+            let package = self.state().packages[&name].clone();
+            let file = match rest {
+                None => package.main.clone(),
+                Some(rest) => package.src().join(file_of(rest)),
+            };
+            return Ok(file.is_file().then(|| (wanted.to_string(), file, Some(name))));
+        }
+        // A file of the importer's own package.
+        if let Some(package) = owner.as_ref().map(|name| self.state().packages[name].clone()) {
+            let file = package.src().join(file_of(wanted));
+            if file.is_file() {
+                return Ok(Some((format!("{}.{wanted}", package.name), file, owner)));
+            }
+        }
+        let path = file_of(wanted);
+        let shared = std::env::var("RHOM_PATH").unwrap_or_default();
+        let found = shared.split(':').filter(|d| !d.is_empty()).map(|d| Path::new(d).join(&path)).find(|f| f.is_file());
+        Ok(Some(root.join(&path)).filter(|f| owner.is_none() && f.is_file()).or(found).map(|file| (wanted.to_string(), file, None)))
     }
 
     /// Evaluate a module's file. If the module was loaded before, this is a
@@ -794,33 +938,35 @@ impl Image {
     /// An `import` form in the module `importer`.
     fn import(&self, importer: &str, module: &str, alias: Option<&str>, names: &[(String, Pos)], source: u32, pos: Pos) -> Result<(), Diagnostic> {
         let at = |d: Diagnostic, pos: Pos| Diagnostic { source, pos, ..d };
+        let wanted = module;
+        if wanted == "std" || wanted.starts_with("std.") {
+            return Err(at(Diagnostic::new(format!("the standard library module `{wanted}` is not part of Rhom yet"), pos), pos));
+        }
+        let found = self.find_module(importer, wanted).map_err(|d| if d.source == 0 { at(d, pos) } else { d })?;
+        let module = found.as_ref().map_or(wanted, |(name, _, _)| name.as_str());
         let known = {
             let state = self.state();
             state.globals.modules.get(module).is_some_and(|m| m.loading || m.file.is_some() || m.names.values().any(|g| g.declared))
         };
         if !known {
-            if module == "std" || module.starts_with("std.") {
-                return Err(at(Diagnostic::new(format!("the standard library module `{module}` is not part of Rhom yet"), pos), pos));
-            }
-            let (file, modules) = {
+            let Some((_, file, owner)) = &found else {
                 let state = self.state();
-                let path = format!("{}.rhom", module.replace('.', "/"));
-                // Next to the program first, then in the directories of RHOM_PATH, where shared modules are kept.
-                let shared = std::env::var("RHOM_PATH").unwrap_or_default();
-                let found = shared.split(':').filter(|d| !d.is_empty()).map(|d| std::path::Path::new(d).join(&path)).find(|f| f.is_file());
-                let file = Some(state.root.join(&path)).filter(|f| f.is_file()).or(found).unwrap_or_else(|| state.root.join(&path));
-                (file, state.globals.modules.keys().filter(|m| !m.is_empty()).cloned().collect::<Vec<_>>())
-            };
-            if !file.is_file() {
-                let d = Diagnostic::new(format!("there is no module `{module}`"), pos);
-                let hint = match nearest(module, modules.iter().map(String::as_str)) {
+                let modules: Vec<String> = state.globals.modules.keys().filter(|m| !m.is_empty()).cloned().collect();
+                let first = wanted.split('.').next().unwrap();
+                let d = Diagnostic::new(format!("there is no module `{wanted}`"), pos);
+                let hint = match nearest(wanted, modules.iter().map(String::as_str)) {
                     Some(near) => format!("did you mean `{near}`?"),
-                    None => format!("a module is a file: `{module}` would be the file {}.rhom, next to the program or in a directory of RHOM_PATH", module.replace('.', "/")),
+                    // With a package file, what a program uses is what the file says it needs.
+                    None if state.project.is_some() && package::bundled(first).is_some() => format!("`{first}` is a package that comes with Rhom: add \"{first}\" to `needs` in {}", package::FILE),
+                    None => format!("a module is a file: `{wanted}` would be the file {}.rhom, next to the program or in a package that it needs", wanted.replace('.', "/")),
                 };
                 return Err(at(d.hint(hint), pos));
+            };
+            if let Some(owner) = owner {
+                self.state().owners.insert(module.to_string(), owner.clone());
             }
             // An error in the imported file is reported where it is, in that file.
-            self.load(module, &file).map_err(|d| if d.source == 0 { at(d, pos) } else { d })?;
+            self.load(module, file).map_err(|d| if d.source == 0 { at(d, pos) } else { d })?;
         }
         self.settle(&names.iter().map(|(name, _)| name.clone()).collect())?;
         let mut state = self.state();
@@ -1233,6 +1379,57 @@ pub(crate) mod tests {
         assert_eq!(whole("image(wide: 4, height: 2)"), "error: `image` has no parameter `wide`\n  at test.rhom:1:1\n  1 | image(wide: 4, height: 2)\n    | ^\n  note: `image` is defined as `fn image(width, height)`\n  hint: the parameters of `image` are: width, height");
     }
 
+    #[test]
+    fn packages_and_what_they_need() {
+        let shapes: &[(&str, &str)] = &[
+            ("shapes/package.rhom", "package(name: \"shapes\", version: \"0.2.0\", main: \"src/shapes.rhom\")\n"),
+            ("shapes/src/shapes.rhom", "import mesh\nimport solids.cube\npub fn describe() { (mesh.corners(), cube.side()) }\n"),
+            ("shapes/src/mesh.rhom", "pub fn corners() { 8 }\n"),
+            ("shapes/src/solids/cube.rhom", "import mesh\npub fn side() { mesh.corners() / 4 }\n"),
+            ("orbit/package.rhom", "package(\n    name: \"orbit\",\n    version: \"0.1.0\",\n    main: \"orbit.rhom\",\n    needs: [\"../shapes\"])\n"),
+            ("orbit/orbit.rhom", "import shapes\nimport shapes.mesh\nimport shapes.solids.cube as c\nimport helper\nfn main() { (shapes.describe(), mesh.corners(), c.side(), helper.help()) }\n"),
+            ("orbit/helper.rhom", "pub fn help() { \"helped\" }\n"),
+            // Not a module of `orbit`: a package's own files are not seen from outside it.
+            ("orbit/mesh.rhom", "pub fn corners() { 3 }\n"),
+        ];
+        let files = Files::new("packages", shapes);
+        // The directory of a package runs its main file; so does a file inside it.
+        for start in ["orbit", "orbit/orbit.rhom", "orbit/package.rhom"] {
+            let (_turn, image) = image();
+            let module = image.load_program(&files.0.join(start)).unwrap_or_else(|d| panic!("{}", image.render(&d)));
+            assert_eq!(module, "orbit");
+            assert_eq!(result_in(&image, "main()", "orbit"), "((8, 2), 8, 2, \"helped\")");
+            // A module of a package is known by the package's name, whoever imports it.
+            assert_eq!(result_in(&image, "import shapes.mesh\nmesh.corners()", "main"), "8");
+            // The program's own file of the same name is another module.
+            assert_eq!(result_in(&image, "import mesh\nmesh.corners()", "orbit"), "3");
+        }
+        // What a package file can get wrong: the message and the hint.
+        let wrong = |manifest: &str| {
+            let (_turn, image) = image();
+            files.write("orbit/package.rhom", manifest);
+            let d = image.load_program(&files.0.join("orbit")).expect_err("the package file should fail");
+            let text = format!("{} / {}", d.msg, d.hint.unwrap_or_default());
+            text.replace(&files.0.canonicalize().unwrap().display().to_string(), "DIR")
+        };
+        assert_eq!(wrong("package(name: \"orbit\", needs: [\"sdl3\"])"), "no package called `sdl3` comes with Rhom / did you mean \"sdl\"?");
+        assert_eq!(wrong("package(name: \"orbit\", needs: [\"../nowhere\"])"), "there is no package in DIR/orbit/../nowhere / a package is a directory with a file package.rhom; the path is taken from the directory of this file");
+        assert_eq!(wrong("package(name: \"orbit\", needz: [])"), "a package has no part called `needz` / did you mean `needs`?");
+        assert_eq!(wrong("package(version: \"1\")"), "the package has no name / add `name: \"...\"`; other packages import it by that name");
+        assert_eq!(wrong("package(name: \"my orbit\")"), "\"my orbit\" cannot be the name of a package / a package is imported by its name, so the name is letters, digits and `_`, and does not start with a digit");
+        assert_eq!(wrong("let x = 1"), "a package file holds one `package(...)` and nothing else / a package file looks like this: `package(name: \"orbit\", version: \"0.1.0\", main: \"orbit.rhom\", needs: [\"sdl\"])`");
+        assert_eq!(wrong("package(name: \"orbit\", main: \"other.rhom\")"), "the package `orbit` has no file DIR/orbit/other.rhom / `main` names the file that `import` loads, from the directory of the package file; without it the file is the package's name with `.rhom`");
+        assert_eq!(wrong("package(name: \"orbit\", needs: \"sdl\")"), "`needs` of a package must be a list in square brackets / as in `needs: [\"sdl\", \"../shapes\"]`");
+        assert_eq!(wrong("package(name: \"shapes\", main: \"orbit.rhom\", needs: [\"../shapes\"])"), "two packages are called `shapes`: DIR/orbit and DIR/shapes / a package is imported by its name, so each needs its own");
+        // A program with a package file uses what the file says it needs.
+        let (_turn, image) = image();
+        files.write("orbit/package.rhom", "package(name: \"orbit\")");
+        files.write("orbit/orbit.rhom", "import sdl\n");
+        let d = image.load_program(&files.0.join("orbit")).expect_err("sdl is not among the needs");
+        assert_eq!((d.msg.as_str(), d.hint.as_deref()), ("there is no module `sdl`", Some("`sdl` is a package that comes with Rhom: add \"sdl\" to `needs` in package.rhom")));
+        assert_eq!(package::bundled_names(), ["sdl", "wgpu"]);
+    }
+
     /// A directory of module files for one test, removed when the test ends.
     struct Files(std::path::PathBuf);
 
@@ -1332,7 +1529,7 @@ pub(crate) mod tests {
         image.load_program(&files.0.join("app.rhom")).unwrap();
         let mut wrong = Vec::new();
         for (src, expected) in [
-            ("import scene.geometri", "error: there is no module `scene.geometri`\n  at test.rhom:1:1\n  1 | import scene.geometri\n    | ^\n  hint: a module is a file: `scene.geometri` would be the file scene/geometri.rhom, next to the program or in a directory of RHOM_PATH"),
+            ("import scene.geometri", "error: there is no module `scene.geometri`\n  at test.rhom:1:1\n  1 | import scene.geometri\n    | ^\n  hint: a module is a file: `scene.geometri` would be the file scene/geometri.rhom, next to the program or in a package that it needs"),
             ("import scene.geometry { Vec3 }", "error: the module `scene.geometry` has no name `Vec3`\n  at test.rhom:1:25\n  1 | import scene.geometry { Vec3 }\n    |                         ^\n  hint: did you mean `Vec2`?"),
             ("import scene.geometry { secret }", "error: `secret` is private to the module `scene.geometry`\n  at test.rhom:1:25\n  1 | import scene.geometry { secret }\n    |                         ^\n  hint: to use it from other modules, write `pub` before its definition in `scene.geometry`"),
             ("import std.image", "error: the standard library module `std.image` is not part of Rhom yet\n  at test.rhom:1:1\n  1 | import std.image\n    | ^"),

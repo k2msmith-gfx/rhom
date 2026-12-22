@@ -8,6 +8,7 @@ mod graphics;
 mod image;
 mod jit;
 mod lexer;
+mod package;
 mod parser;
 mod repl;
 mod runtime;
@@ -26,6 +27,9 @@ use std::sync::Arc;
 const USAGE: &str = "\
 usage: rhom                         a prompt on an empty image
        rhom FILE                    load a file and call main()
+       rhom run [DIR]               run the package in a directory (this one if none is given)
+       rhom new NAME                make a directory NAME with a package in it
+       rhom packages                list the packages that come with Rhom
        rhom -e CODE                 evaluate and print
        rhom [run FILE] --serve ADDR also serve the REPL protocol, e.g. on 127.0.0.1:4005
 options:
@@ -42,12 +46,42 @@ fn usage() -> ! {
     exit(2)
 }
 
+/// `rhom new NAME`: a directory with a package file and a program that runs.
+fn new_package(name: &str) -> Result<(), String> {
+    let plain = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !name.starts_with(|c: char| c.is_ascii_digit());
+    if !plain {
+        return Err(format!("\"{name}\" cannot be the name of a package: use letters, digits and `_`, and do not start with a digit"));
+    }
+    let dir = std::path::Path::new(name);
+    if dir.exists() {
+        return Err(format!("{name} is already here; choose another name, or remove it first"));
+    }
+    let write = |file: &str, text: String| std::fs::write(dir.join(file), text).map_err(|e| format!("{name}/{file} cannot be written: {e}"));
+    std::fs::create_dir(dir).map_err(|e| format!("the directory {name} cannot be made: {e}"))?;
+    write(
+        package::FILE,
+        format!("// What this package is called, the file it starts with, and the packages it\n// needs. `rhom packages` lists the ones that come with Rhom; one of your\n// own is named by its directory, as in \"../shapes\".\npackage(\n    name: \"{name}\",\n    version: \"0.1.0\",\n    main: \"{name}.rhom\",\n    needs: [])\n"),
+    )?;
+    write(&format!("{name}.rhom"), format!("fn main() {{\n    print(\"hello from {name}\")\n}}\n"))
+}
+
 fn main() {
     let (mut file, mut code, mut addr) = (None, None, None);
     let (mut break_always, mut locals) = (false, true);
     let mut args = std::env::args().skip(1).peekable();
-    // `rhom run app.rhom` is the same as `rhom app.rhom`.
-    args.next_if(|a| a == "run");
+    match args.peek().map(String::as_str) {
+        Some("new") => {
+            let name = args.nth(1).unwrap_or_else(|| usage());
+            match new_package(&name) {
+                Ok(()) => return println!("made the package `{name}`: run it with `rhom run {name}`"),
+                Err(e) => die(e),
+            }
+        }
+        Some("packages") => return package::bundled_names().iter().for_each(|name| println!("{name}")),
+        _ => {}
+    }
+    // `rhom run app.rhom` is the same as `rhom app.rhom`; `rhom run` alone runs the package here.
+    let run = args.next_if(|a| a == "run").is_some();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-e" => code = Some(args.next().unwrap_or_else(|| usage())),
@@ -57,6 +91,13 @@ fn main() {
             path if !path.starts_with('-') && file.is_none() => file = Some(arg),
             _ => usage(),
         }
+    }
+
+    if run && file.is_none() {
+        if !std::path::Path::new(package::FILE).is_file() {
+            die(format!("there is no {} in this directory; give a file to run, as in `rhom run scene.rhom`, or make a package with `rhom new NAME`", package::FILE));
+        }
+        file = Some(".".to_string());
     }
 
     let image = Arc::new(Image::with(locals).unwrap_or_else(|e| die(e)));

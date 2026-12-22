@@ -24,7 +24,7 @@
         # Libraries that llvm-config tells the linker to pull in.
         llvmLinkLibs = with pkgs; [ libffi zlib libxml2 ];
       in {
-        devShells.default = mkDevShell {
+        devShells.default = mkDevShell ({
           packages = with pkgs; [
             # Rust toolchain: managed by rustup, not nix.
             rustup
@@ -34,7 +34,7 @@
           ];
 
           # Where `lib sdl = "SDL3"` in a Rhom program finds C libraries
-          # (examples/sdl.rhom and examples/wgpu.rhom).
+          # (lib/sdl/sdl.rhom and lib/wgpu/wgpu.rhom).
           RHOM_LIBRARY_PATH = pkgs.lib.makeLibraryPath [ pkgs.sdl3 pkgs.wgpu-native ];
 
           LLVM_SYS_211_PREFIX = "${llvm.llvm.dev}";
@@ -42,6 +42,10 @@
 
           # So rust-analyzer can find the stdlib source.
           RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
-        };
+        } // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
+          # UNTESTED: on Linux wgpu-native opens the Vulkan loader by name
+          # when it starts, so the loader must be where the system looks.
+          LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [ pkgs.vulkan-loader ];
+        });
       });
 }

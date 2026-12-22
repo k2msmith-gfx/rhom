@@ -1,0 +1,4 @@
+// WebGPU, the C interface to the graphics card, from wgpu-native 27.
+package(
+    name: "wgpu",
+    version: "27.0.4")

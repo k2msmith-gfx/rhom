@@ -1,5 +1,5 @@
 // SDL3, the C library for windows and input, as a Rhom module: the part of
-// it that examples/window.rhom and examples/triangle.rhom use. Another file says `import sdl` and
+// it that examples/window.rhom and examples/triangle use. Another file says `import sdl` and
 // then calls `sdl.SDL_Init(...)`.
 //
 // The names and the numbers are C's own, from SDL's headers, so SDL's
@@ -47,6 +47,14 @@ pub extern fn SDL_DestroySurface(surface: ptr<void>) from sdl
 // SDL writes an event into 128 bytes: what kind it is comes first, and the
 // key of a key event is the seventh 32-bit number.
 pub extern fn SDL_PollEvent(event: ptr<void>) -> bool from sdl
+
+// Which system's windows SDL is using: "cocoa" on a Mac, "wayland" or "x11" on Linux.
+pub extern fn SDL_GetCurrentVideoDriver() -> cstr from sdl
+
+// What the system itself calls a window, by name: "SDL.window.wayland.surface" and the like.
+pub extern fn SDL_GetWindowProperties(window: ptr<void>) -> u32 from sdl
+pub extern fn SDL_GetPointerProperty(properties: u32, name: cstr, otherwise: ptr<void>) -> ptr<void> from sdl
+pub extern fn SDL_GetNumberProperty(properties: u32, name: cstr, otherwise: i64) -> i64 from sdl
 
 // What WebGPU draws into on a Mac: a view in the window, and the view's Metal layer.
 pub extern fn SDL_Metal_CreateView(window: ptr<void>) -> ptr<void> from sdl

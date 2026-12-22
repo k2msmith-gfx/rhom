@@ -290,6 +290,27 @@ fn +(a: Tile, b: Tile) -> Tile { ... }          // joins the built-in +
 - **Operators are program-wide:** each operator is one function in the prelude, so it is in scope in every module with no import. A case added in one module applies in all of them once that module is loaded: `g[3, 4]` works wherever a `Grid` can be had.
 - **Operator visibility:** `pub` is not written on an operator definition. The case is as visible as the types of its parameters, because an operator cannot be called by a qualified name. There is no operator case private to one file.
 
+### Packages
+
+A package is a directory with a file `package.rhom`. The file is one `package(...)` in Rhom's own syntax, read by Rhom's parser, so a mistake in it gets the usual report:
+
+```
+package(
+    name: "orbit",
+    version: "0.1.0",
+    main: "src/orbit.rhom",
+    needs: ["sdl", "wgpu", "../shapes"])
+```
+
+- **Parts:** `name` is required; `main` is the file that `import name` loads and that `rhom run` starts with (without it, the package's name with `.rhom`); `version` is recorded and not yet compared.
+- **Needs:** a need without a `/` is a package that comes with Rhom, as Odin's vendor collection does. A need with a `/` is the directory of another package, from the directory of the package file. Nothing is fetched from a network and there is no lock file.
+- **Bundled packages** are in `lib/`: `sdl` and `wgpu` today. They are looked for in `$RHOM_HOME/lib`, then near the `rhom` program (`../lib/rhom`, `../share/rhom/lib`), then where Rhom was built.
+- **Imports:** in `import a.b.c`, if `a` is a package that the importer's package needs, the module is `b/c.rhom` beside that package's main file, and `import a` is the main file. Otherwise it is a file of the importer's own package, and for the program also a file in a directory of `RHOM_PATH`.
+- **Module names:** a module inside a package is known in the image as `package.module`, whoever imports it, so the program's own `mesh` and the `mesh` of `shapes` are two modules.
+- **Only what is named:** a program with a package file can import only the packages its file names; the report for another says which line to add. A single file with no package file can import any bundled package, so a first program needs no project.
+- **Commands:** `rhom run DIR` (or `rhom run` inside it) runs a package; a file inside a package belongs to it. `rhom new NAME` makes a package that runs. `rhom packages` lists the bundled ones.
+- **Not built:** fetching from git, version requirements, and a way to install the bundled packages outside the source tree other than `RHOM_HOME`.
+
 ### Modules in the live image
 
 - **Current module:** a REPL session has a current module, set with `in render.camera`. A form sent from an editor is compiled in the module of its file and can see that module’s private names.
@@ -620,12 +641,12 @@ The compiler is proposed in Rust on LLVM’s ORC JIT, built in stages that each 
    - `extern fn f(r: Rect) -> Rect` passes and returns by value as the platform's C does: in int registers, in float registers, or through memory (`src/cstruct.rs`, `classify`). ARM64 is run by the tests against C functions built from `tests/structs.c`; the x86-64 rules are written and have never been run. Functions that C calls may take and return structs too.
    - Where C wants a pointer, a struct is packed for the length of the call, and so is an array of structs, one after another. What a field points at (text for a `cstr`, a struct, an array of structs) goes in the same block. The copy is made at every call; `pack(value)` makes it once, as memory that `free` gives back, for a buffer that C keeps or that is passed often.
    - `size_of(Rect)`, `pack(value)`, `read_struct(p, Rect, i)`, `write_struct(p, i, value)`.
-   - `pub extern fn` lets other modules call a C function, so a binding is a module: `examples/sdl.rhom`. A module is looked for next to the program, then in the directories of `RHOM_PATH`. Bindings keep C's names.
+   - `pub extern fn` lets other modules call a C function, so a binding is a module: `lib/sdl/sdl.rhom`. Bindings keep C's names.
    - Not built: a vector or matrix passed to C by value outside a struct; an array of fixed length inside a struct (`float m[16]` can be a `mat4`; others cannot be written); unions and bit fields; C functions with a variable number of arguments, such as `printf`; `rhom bind`. On Apple ARM64 an int narrower than 32 bits that is passed on the stack (after eight int arguments) is given four bytes where C expects one or two.
    - On macOS a window must be made and driven on the main thread, which is the one that runs a file's `main`. Evaluations from an editor run on other threads: they may redefine functions, and must not call the window library themselves.
    - The one window library used is SDL3, the same as deck and the ray modeller. `examples/window.rhom` gives SDL the image's own floats as a surface and copies it to the window's surface; no OpenGL. The first version used GLFW and OpenGL, and its key callback is how callbacks from a window library were run; the SDL version reads events with `SDL_PollEvent` and uses no callback. 
-   - Drawing with the GPU goes through WebGPU: `examples/wgpu.rhom` declares all of webgpu.h and wgpu.h of wgpu-native 27 (about 560 constants, 104 structs and 211 functions), and `examples/triangle.rhom` draws with it in an SDL3 window. The module is written by `tools/bind_wgpu.py` from the two headers, not by `rhom bind`, which is still not built; every struct's size was compared with C's. A handle is a `ptr<void>`, an enum a `u32`, and `nextInChain` takes any struct. `WGPUStringViewFromC`, `wgpu_view` and `wgpu_text` are the only names in it that the headers do not have: text that C hands to a callback comes with a length and no zero byte, so it is read with `read_text(p, bytes)`.
-   - The triangle example makes its surface from a Metal layer, so it runs on a Mac only. wgpu-native reports a mistake through the error callback, and for some mistakes (an invalid pipeline that reaches `wgpuQueueSubmit`, for one) then ends the process, which Rhom cannot stop.
+   - Drawing with the GPU goes through WebGPU: `lib/wgpu/wgpu.rhom` declares all of webgpu.h and wgpu.h of wgpu-native 27 (about 560 constants, 104 structs and 211 functions), and `examples/triangle` draws with it in an SDL3 window. The module is written by `tools/bind_wgpu.py` from the two headers, not by `rhom bind`, which is still not built; every struct's size was compared with C's. A handle is a `ptr<void>`, an enum a `u32`, and `nextInChain` takes any struct. `WGPUStringViewFromC`, `wgpu_view` and `wgpu_text` are the only names in it that the headers do not have: text that C hands to a callback comes with a length and no zero byte, so it is read with `read_text(p, bytes)`.
+   - The triangle example has been run on a Mac only, where its surface is made from a Metal layer. It also has the lines that make the surface from a Wayland or an X11 window, taken from SDL's window properties, and the dev shell puts the Vulkan loader on `LD_LIBRARY_PATH` on Linux; none of that has been run. wgpu-native reports a mistake through the error callback, and for some mistakes (an invalid pipeline that reaches `wgpuQueueSubmit`, for one) then ends the process, which Rhom cannot stop.
    - A file's constants (`let` with a written-out value) and `extern fn`s are checked when the file loads and compiled when code first mentions the name, because LLVM takes one to four milliseconds for each: `import wgpu` went from three seconds to under a fifth of one. A name waits only if nothing has mentioned it: no code given to the image before, and no form of its file that runs when the file loads. One that is already defined is defined again at once when its file is reloaded.
    - Triple-quoted text is built, without interpolation, which no string has yet.
    - Named values and defaults for structs are built. A default that is written out (`0`, `"mesh"`, `none`) is kept as a value; any other is a function of no arguments that the struct calls. Defining a struct again with the same fields and other defaults keeps the struct, so values made before still belong to it. Every field of the structs in `examples/wgpu.rhom` has a default: nothing (0, `none`), or the WebGPU standard's own where that differs, which `tools/bind_wgpu.py` lists by hand because this version of the header does not give them.

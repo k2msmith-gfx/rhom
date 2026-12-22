@@ -1,6 +1,6 @@
 // A window that shows the ray tracer, drawn again for every frame, through
-// SDL3, which is a C library. The module `sdl` (examples/sdl.rhom) declares
-// the C functions.
+// SDL3, which is a C library. The package `sdl`, which comes with Rhom
+// (lib/sdl), declares the C functions.
 //
 //     rhom run examples/window.rhom --serve 127.0.0.1:4005
 //
