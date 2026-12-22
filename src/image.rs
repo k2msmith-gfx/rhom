@@ -1131,6 +1131,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn small_float_fields_in_their_struct() {
+        // vec2 to vec4, quat and mat2 fields keep their floats in the struct; typed and untyped code read the same.
+        let p = "struct P { a: vec3, b: vec2, q: quat, m: mat2, name: str, big: mat3 }\n\
+                 fn typed(p: P) -> float { p.a.z + p.b.y + p.q.w + p.m[1].y + p.big[2].z }\n\
+                 fn loose(p) { p.a.z + p.b.y + p.q.w + p.m[1].y + p.big[2].z }\n\
+                 fn moved(p: P) -> P {\n var q = p\n q.a = vec3(10, 20, 30)\n q\n}\n\
+                 let p = P(vec3(1, 2, 3), vec2(4, 5), quat(0, 0, 0, 1), mat2(1, 2, 3, 4), \"p\", mat3(1))\n";
+        assert_eq!(run(&format!("{p}(typed(p), loose(p))")), "(14.0, 14.0)");
+        assert_eq!(run(&format!("{p}(moved(p).a, p.a, moved(p) == p, p == P(vec3(1, 2, 3), vec2(4, 5), quat(0, 0, 0, 1), mat2(1, 2, 3, 4), \"p\", mat3(1)))")), "(vec3(10.0, 20.0, 30.0), vec3(1.0, 2.0, 3.0), false, true)");
+        assert_eq!(run(&format!("{p}var u = p\nu.b = vec2(7, 8)\n(u.b, u.name, p.b)")), "(vec2(7.0, 8.0), \"p\", vec2(4.0, 5.0))");
+        assert_eq!(run("struct T { a: vec3, n: int }\nT(vec3(1, 2, 3), 4)"), "T(vec3(1.0, 2.0, 3.0), 4)");
+    }
+
+    #[test]
     fn bits_and_random_numbers() {
         // `&`, `|`, `^` and shifts on ints, typed and not; tighter than comparisons, looser than `+`.
         assert_eq!(run("(6 & 3, 6 | 3, 6 ^ 3, 1 << 10, -16 >> 2, -16 >>> 60, 1 + 2 << 3, 5 & 3 == 1, 2 | 4 ^ 6 & 3)"), "(2, 7, 5, 1024, -4, 15, 24, true, 6)");

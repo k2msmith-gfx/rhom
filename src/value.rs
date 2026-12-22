@@ -92,7 +92,7 @@ pub const VARIADIC: u64 = u64::MAX;
 
 use crate::gc;
 use crate::graphics::{ArrayObj, ImageObj};
-use crate::types::{StructDef, StructObj};
+use crate::types::{StructDef, StructObj, Ty};
 
 /// Put something on the heap for good, or until the collector frees the object it belongs to.
 pub fn leak<T>(x: T) -> *const T {
@@ -147,10 +147,37 @@ impl Value {
         gc::register(Value { tag: BOX, bits: leak(v) as u64 }, 16)
     }
 
+    /// A struct of these fields, which must fit its definition.
     pub fn structure(def: &'static StructDef, fields: Vec<Value>) -> Value {
         debug_assert_eq!(fields.len(), def.fields.len());
-        let bytes = 16 + fields.len() * 16;
-        gc::register(Value { tag: STRUCT, bits: leak(StructObj { def, fields: leak_slice(fields) }) as u64 }, bytes)
+        let slots = fields.into_iter().zip(&def.fields).map(|(v, (_, ty))| Value::slot(*ty, v)).collect();
+        Value::from_slots(def, slots)
+    }
+
+    /// A struct of fields as it keeps them, from `slot`.
+    pub fn from_slots(def: &'static StructDef, slots: Vec<Value>) -> Value {
+        let bytes = 16 + slots.len() * 16;
+        gc::register(Value { tag: STRUCT, bits: leak(StructObj { def, fields: leak_slice(slots) }) as u64 }, bytes)
+    }
+
+    /// A field's value as its struct keeps it: a vec2, vec3, vec4, quat or
+    /// mat2 field has its floats in the 16 bytes themselves.
+    pub fn slot(ty: Ty, v: Value) -> Value {
+        if !ty.inline() || v.tag != ty.tag() {
+            return v;
+        }
+        let mut raw = [0f32; 4];
+        raw[..float_count(v.tag)].copy_from_slice(v.as_floats());
+        unsafe { std::mem::transmute::<[f32; 4], Value>(raw) }
+    }
+
+    /// The value that a slot keeps, for a field of type `ty`.
+    pub fn unslot(ty: Ty, slot: Value) -> Value {
+        if !ty.inline() {
+            return slot;
+        }
+        let raw = unsafe { std::mem::transmute::<Value, [f32; 4]>(slot) };
+        Value::floats(ty.tag(), &raw[..float_count(ty.tag())])
     }
 
     // The accessors below trust the tag. The references they give are good
@@ -201,7 +228,14 @@ impl Value {
         unsafe { &*(self.bits as *const ImageObj) }
     }
 
-    pub fn fields(&self) -> &'static [Value] {
+    /// A struct's fields as values. One whose floats are kept in its slot is made again.
+    pub fn fields(&self) -> Vec<Value> {
+        let def = self.as_struct().def;
+        self.slots().iter().zip(&def.fields).map(|(slot, (_, ty))| Value::unslot(*ty, *slot)).collect()
+    }
+
+    /// A struct's fields as it keeps them; see `slot`.
+    pub fn slots(&self) -> &'static [Value] {
         let s = self.as_struct();
         unsafe { std::slice::from_raw_parts(s.fields, s.def.fields.len()) }
     }

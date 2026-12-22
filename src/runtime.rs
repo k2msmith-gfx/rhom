@@ -418,7 +418,7 @@ pub fn equal(a: Value, b: Value) -> bool {
             let (x, y) = (a.as_tuple(), b.as_tuple());
             x.len() == y.len() && x.iter().zip(y).all(|(p, q)| equal(*p, *q))
         }
-        (STRUCT, STRUCT) => std::ptr::eq(a.as_struct().def, b.as_struct().def) && a.fields().iter().zip(b.fields()).all(|(p, q)| equal(*p, *q)),
+        (STRUCT, STRUCT) => std::ptr::eq(a.as_struct().def, b.as_struct().def) && a.fields().into_iter().zip(b.fields()).all(|(p, q)| equal(p, q)),
         (VEC2..=MAT4, _) => a.tag == b.tag && a.as_floats() == b.as_floats(),
         (ARRAY, ARRAY) => {
             let (x, y) = (a.as_array(), b.as_array());
@@ -1228,9 +1228,10 @@ pub extern "C" fn rhom_define_struct(def: *const StructDef, global: *const Globa
 }
 
 /// Make a struct from values the compiler has already checked.
-pub extern "C" fn rhom_struct(def: *const StructDef, fields: *const Value) -> Value {
+/// A struct from compiled code, which has put each field as the struct keeps it: see `Value::slot`.
+pub extern "C" fn rhom_struct(def: *const StructDef, slots: *const Value) -> Value {
     let def: &'static StructDef = unsafe { &*def };
-    Value::structure(def, unsafe { std::slice::from_raw_parts(fields, def.fields.len()) }.to_vec())
+    Value::from_slots(def, unsafe { std::slice::from_raw_parts(slots, def.fields.len()) }.to_vec())
 }
 
 /// Read a field of a value whose type is not known until now.
@@ -1256,9 +1257,10 @@ pub extern "C" fn rhom_field(v: Value, name: *const String, at: u64) -> Value {
 /// A copy of a struct with one field changed. The compiler has checked the value.
 pub extern "C" fn rhom_with(object: u64, index: u64, v: Value) -> Value {
     let object = Value { tag: STRUCT, bits: object };
-    let mut fields = object.fields().to_vec();
-    fields[index as usize] = v;
-    Value::structure(object.as_struct().def, fields)
+    let def = object.as_struct().def;
+    let mut slots = object.slots().to_vec();
+    slots[index as usize] = Value::slot(def.fields[index as usize].1, v);
+    Value::from_slots(def, slots)
 }
 
 /// The same, for a value whose type is not known until now.

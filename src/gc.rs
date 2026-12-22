@@ -446,7 +446,8 @@ fn children(v: Value, out: &mut Vec<Value>) {
                 }
             }
             BOX => out.push(*(v.bits as *const Value)),
-            STRUCT => out.extend(v.fields()),
+            // A field that keeps floats in its slot holds nothing of the heap.
+            STRUCT => out.extend(v.slots().iter().zip(&v.as_struct().def.fields).filter(|(_, (_, ty))| !ty.inline()).map(|(slot, _)| *slot)),
             ARRAY => {
                 let a = &*(v.bits as *const ArrayObj);
                 let n = a.len as usize;

@@ -108,6 +108,12 @@ impl Ty {
         }
     }
 
+    /// Whether a struct field of this type keeps its floats in its own
+    /// 16 bytes, not in an object of their own: a vec2, vec3, vec4, quat or mat2.
+    pub fn inline(self) -> bool {
+        matches!(self, Ty::Vec(_) | Ty::Quat | Ty::Mat(2))
+    }
+
     /// How many `f32`s a vector, quaternion or matrix has; 0 for other types.
     pub fn floats(self) -> u32 {
         match self {

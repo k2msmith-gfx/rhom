@@ -1643,12 +1643,18 @@ impl<'c, 'g> Codegen<'c, 'g> {
             d.note = Some(format!("`{}` is defined as `{}`", def.name, def.heading()));
             return Err(d);
         }
-        let mut fields = Vec::with_capacity(args.len());
+        let array = self.array(args.len(), "fields")?;
         for (i, (name, ty)) in def.fields.iter().enumerate() {
             let v = self.coerce(args[i], *ty, &format!("field `{name}` of `{}`", def.name), arg_pos[i])?;
-            fields.push(TV { ty: *ty, v });
+            let slot = self.item(array, i)?;
+            if ty.inline() {
+                // The floats go in the field's own 16 bytes, as `Value::slot` puts them.
+                self.b.build_store(slot, self.value_ty.const_zero())?;
+                self.b.build_store(slot, v)?;
+            } else {
+                self.b.build_store(slot, self.boxed(TV { ty: *ty, v })?)?;
+            }
         }
-        let array = self.values(&fields)?;
         let made = self.rt(rt::rhom_struct as *const () as usize, &[self.addr(def), self.to_int(array)?])?;
         Ok(TV { ty: Ty::Struct(def), v: self.bits(made)?.into() })
     }
@@ -1786,6 +1792,9 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 };
                 let ty = def.fields[index].1;
                 let fields = self.load_ptr(self.word(self.to_ptr(object.v.into_int_value())?, 1)?)?;
+                if ty.inline() {
+                    return Ok(TV { ty, v: self.load_floats(self.item(fields, index)?, ty)? });
+                }
                 let v = self.load_any(self.item(fields, index)?)?;
                 Ok(TV { ty, v: self.unboxed(v, ty)? })
             }
