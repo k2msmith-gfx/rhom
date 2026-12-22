@@ -26,6 +26,9 @@ const LEVELS: &[&[&str]] = &[
     &["*", "/", "%"],
 ];
 
+/// The level of `..` and `..=` in LEVELS.
+const RANGE: usize = 5;
+
 /// Parse a whole source text into its top-level forms.
 pub fn parse(src: &str) -> R<Vec<Expr>> {
     let lexed = lex(src)?;
@@ -576,6 +579,19 @@ impl Parser {
         self.binary(0)
     }
 
+    /// An index, or a range for a slice, whose ends may be left out: `a[2..]`, `a[..3]`.
+    fn index(&mut self) -> R<Expr> {
+        let pos = self.pos();
+        let missing = Expr { kind: ExprKind::None, pos };
+        for op in ["..=", ".."] {
+            if self.eat(op) {
+                let right = if self.at("]") { Expr { kind: ExprKind::None, pos: self.pos() } } else { self.binary(RANGE + 1)? };
+                return Ok(Expr { kind: ExprKind::Binary { op, left: Box::new(missing), right: Box::new(right) }, pos });
+            }
+        }
+        self.expr()
+    }
+
     fn binary(&mut self, level: usize) -> R<Expr> {
         if level == LEVELS.len() {
             return self.unary();
@@ -596,7 +612,8 @@ impl Parser {
                 self.next();
             }
             self.skip_newlines(); // an operator at the end of a line continues it
-            let right = self.binary(level + 1)?;
+            // `a[2..]` leaves out the end of a range.
+            let right = if level == RANGE && self.at("]") { Expr { kind: ExprKind::None, pos: self.pos() } } else { self.binary(level + 1)? };
             left = Expr {
                 kind: ExprKind::Binary { op, left: Box::new(left), right: Box::new(right) },
                 pos,
@@ -622,7 +639,7 @@ impl Parser {
             let kind = if self.eat("(") {
                 ExprKind::Call { callee: Box::new(e), args: self.list(")", Self::argument)? }
             } else if self.eat("[") {
-                ExprKind::Index { object: Box::new(e), args: self.list("]", Self::expr)? }
+                ExprKind::Index { object: Box::new(e), args: self.list("]", Self::index)? }
             } else if self.at(".") {
                 let pos = self.pos();
                 self.next();

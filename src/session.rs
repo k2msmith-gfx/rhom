@@ -296,7 +296,7 @@ mod tests {
         assert_eq!(ask("(:op parse :id 5 :code \"fn f() {\")"), "(:id 5 :status ok :framing incomplete)");
         assert_eq!(ask("(:op parse :id 5 :code \"f(1)\")"), "(:id 5 :status ok :framing complete)");
         assert_eq!(ask("(:op parse :id 5 :code \"f(1))\")"), "(:id 5 :status ok :framing invalid)");
-        assert_eq!(ask("(:op complete :id 6 :prefix \"ar\")"), "(:id 6 :status ok :candidates (\"area\"))");
+        assert_eq!(ask("(:op complete :id 6 :prefix \"ar\")"), "(:id 6 :status ok :candidates (\"area\" \"args\"))");
         assert_eq!(
             ask("(:op describe :id 7 :name area)"),
             "(:id 7 :status ok :bound #t :kind \"fn\" :value \"<fn area>\" :signature \"fn area(r)\" :doc \"Circle area.\")"

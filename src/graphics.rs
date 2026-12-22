@@ -238,6 +238,75 @@ fn index_of(v: Value, len: u64, what: &str) -> Result<usize, Value> {
     Ok(i as usize)
 }
 
+/// Byte `i` of a str, if a character starts there. Places in a str count bytes,
+/// as `find` and `s.len` do, so one inside a character such as "é" is an error.
+fn char_start(s: &str, i: usize) -> Result<usize, Value> {
+    if s.is_char_boundary(i) {
+        return Ok(i);
+    }
+    let start = (0..i).rev().find(|b| s.is_char_boundary(*b)).unwrap_or(0);
+    let c = s[start..].chars().next().unwrap();
+    Err(fail(
+        format!("place {i} of this str is inside the character \"{c}\", which takes {} bytes from place {start}", c.len_utf8()),
+        0,
+        Some("places in a str count bytes, as `find` and `s.len` do; `for c in s` goes through its characters"),
+    ))
+}
+
+/// One end of a slice: none for the start or the end of x.
+fn slice_end(v: Value, none: u64, len: u64, which: &str) -> Result<u64, Value> {
+    match v.tag {
+        NONE => Ok(none),
+        INT if (0..=len as i64).contains(&(v.bits as i64)) => Ok(v.bits),
+        INT => Err(fail(
+            format!("the {which} of a slice, {}, is outside 0 to {len}, the length", v.bits as i64),
+            0,
+            Some(&format!("a slice `x[a..b]` needs 0 <= a <= b <= {len} here; `x[a..]` goes to the end")),
+        )),
+        _ => Err(fail(format!("the {which} of a slice must be an int, but this is {}", Kind::of(v).a()), 0, if v.tag == FLOAT { Some("`int(...)` drops the part after the point") } else { None })),
+    }
+}
+
+/// `x[a..b]`: the elements of an array, or the text of a str, from a up to but
+/// not including b. A new array or str; x is not changed.
+pub fn slice(x: Value, from: Value, to: Value) -> Result<Value, Value> {
+    let len = match x.tag {
+        ARRAY => x.as_array().len,
+        STR => x.as_str().len() as u64,
+        _ => return Err(fail(format!("this is {}, which cannot be sliced", Kind::of(x).a()), 0, Some("arrays and strs can be sliced, as in `a[1..3]`"))),
+    };
+    let (a, b) = (slice_end(from, 0, len, "start")?, slice_end(to, len, len, "end")?);
+    if a > b {
+        return Err(fail(format!("the start of a slice, {a}, is after its end, {b}"), 0, Some("in `x[a..b]` a comes first: `x[1..3]` is the elements at 1 and 2")));
+    }
+    if x.tag == STR {
+        let s = x.as_str();
+        return Ok(Value::str(s[char_start(s, a as usize)?..char_start(s, b as usize)?].to_string()));
+    }
+    let array = x.as_array();
+    let items: Vec<Value> = (a..b).map(|i| array.get(i as usize)).collect();
+    array_from(*array.elem, &items)
+}
+
+unsafe extern "C" fn builtin_slice(_: *const Closure, _: u64, argv: *const Value) -> Value {
+    slice(*argv, *argv.add(1), *argv.add(2)).unwrap_or_else(|e| e)
+}
+
+/// The value a `for` loop goes through: a str's characters, as an array of strs.
+pub extern "C" fn rhom_for_start(v: Value, at: u64) -> Value {
+    match v.tag {
+        STR => {
+            let chars: Vec<Value> = v.as_str().chars().map(|c| Value::str(c.to_string())).collect();
+            array_from(Ty::Str, &chars).unwrap_or_else(|e| e)
+        }
+        // An array or a map is gone through as it is; anything else is an error.
+        _ => {
+            let checked = rhom_for_length(v, at);
+            if checked.tag == ERROR { checked } else { v }
+        }
+    }
+}
+
 fn wrong_index_count(what: &str, takes: &str, given: usize) -> Value {
     fail(format!("{what} is indexed with {takes}, but this gives {given}"), 0, None)
 }
@@ -273,12 +342,17 @@ pub fn index(args: &[Value]) -> Value {
             let at = img.pixel(*x, *y)?;
             Ok(Value::floats(VEC4, unsafe { std::slice::from_raw_parts(at, 4) }))
         }
+        STR => {
+            let s = object.as_str();
+            let i = index_of(one("a str")?, s.len() as u64, "str")?;
+            Ok(Value::str(s[char_start(s, i)?..].chars().next().unwrap().to_string()))
+        }
         MAP => match indices {
             [k] => Ok(crate::map::get(object, *k)),
             _ => Err(fail(format!("a map is looked up with one key, but this gives {}", indices.len()), 0, Some("write `m[key]`; for a key of two parts use a tuple, `m[(x, y)]`"))),
         },
         _ => {
-            let hint = if object.tag == STRUCT { "to index a struct, define `fn [](...)` for it" } else { "arrays, maps, vectors, matrices and images can be indexed" };
+            let hint = if object.tag == STRUCT { "to index a struct, define `fn [](...)` for it" } else { "arrays, strs, maps, vectors, matrices and images can be indexed" };
             Err(fail(format!("this is {}, which cannot be indexed", Kind::of(object).a()), 0, Some(hint)))
         }
     })();
@@ -332,7 +406,7 @@ pub extern "C" fn rhom_for_length(v: Value, at: u64) -> Value {
         ARRAY => Value::int(v.as_array().len as i64),
         MAP => Value::int(v.as_map().entries.len() as i64),
         _ => fail(
-            format!("`for` goes through an array, a map or a range, but this is {}", Kind::of(v).a()),
+            format!("`for` goes through an array, a str, a map or a range, but this is {}", Kind::of(v).a()),
             at,
             Some(if v.tag == INT { "to count, use a range: `for i in 0..n { ... }`" } else { "use an array, or a range such as `0..n`" }),
         ),
@@ -1387,6 +1461,7 @@ pub fn builtins() -> Vec<Entry> {
         ("remove", "fn remove(array, index)", "Take the element at index out of an array and return it. For a map, `remove(m, key)` takes the key out and returns its value, or none.", 2, builtin_remove),
         ("clear", "fn clear(array)", "Remove every element of an array, or every key of a map.", 1, builtin_clear),
         ("copy", "fn copy(array)", "A new array with the same elements, or a new map with the same keys and values.", 1, builtin_copy),
+        ("slice", "fn slice(x, from, to)", "The elements of an array, or the text of a str, from `from` up to but not including `to`; `none` for either end means the start or the end. The same as `x[from..to]`.", 3, builtin_slice),
         ("len", "fn len(x)", "How many elements an array has, how many keys a map has, or how many bytes a str has: the same as `x.len`.", 1, builtin_len),
         ("reverse", "fn reverse(array)", "A new array with the elements in the opposite order.", 1, builtin_reverse),
         ("sort", "fn sort(array, before)", "A new array in order: numbers from small to large, strs as a dictionary has them. `before(x, y)`, if given, says whether x comes before y, as in `sort(people, fn(a, b) { a.age < b.age })`.", VARIADIC, builtin_sort),
@@ -1441,6 +1516,11 @@ pub fn result_type(name: &str, args: &[Ty]) -> Option<Ty> {
         ("ticks", []) => Ty::Int,
         ("format" | "date" | "doc" | "signature", _) => Ty::Str,
         ("apropos", _) => array_of(Ty::Str),
+        ("read_file" | "chr", _) => Ty::Str,
+        ("lines", [Ty::Str]) | ("args", []) => array_of(Ty::Str),
+        ("ord", [Ty::Str]) => Ty::Int,
+        ("slice", [array @ Ty::Array(_), ..]) => *array,
+        ("slice", [Ty::Str, ..]) | ("[]", [Ty::Str, Ty::Int]) => Ty::Str,
         ("random", []) => Ty::Float,
         ("random", [Ty::Int, Ty::Int]) => Ty::Int,
         ("random", [a, b]) if number(a) && number(b) => Ty::Float,

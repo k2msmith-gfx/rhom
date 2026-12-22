@@ -1684,6 +1684,48 @@ let t = Node(1, Node(2, Node(3)), Node(4))
     }
 
     #[test]
+    fn slices_and_characters() {
+        let (_turn, image) = image();
+        image.eval("let a = [10, 20, 30, 40, 50]\nlet s = \"héllo world\"\nfn count(s: str, of: str) -> int {\n    var k = 0\n    for c in s {\n        if c == of { k += 1 }\n    }\n    k\n}", "test").unwrap();
+        assert_eq!(result(&image, "(a[1..3], a[..2], a[3..], a[1..=2], a[2..2], slice(a, 4, none))"), "([20, 30], [10, 20], [40, 50], [20, 30], [], [50])");
+        assert_eq!(result(&image, "(s[0..6], s[7..], s[0], s[1], s.len, s.chars)"), "(\"héllo\", \"world\", \"h\", \"é\", 12, 11)");
+        // Typed and untyped strs are gone through by character.
+        assert_eq!(result(&image, "(count(s, \"l\"), count(\"é\", \"é\"))"), "(3, 1)");
+        assert_eq!(result(&image, "let x: any = \"ab\"\nvar r = []\nfor c in x { push(r, c) }\nr"), "[\"a\", \"b\"]");
+        assert_eq!(result(&image, "(ord(\"a\"), chr(97), chr(ord(\"é\")), lines(\"one\\r\\ntwo\\n\"))"), "(97, \"a\", \"é\", [\"one\", \"two\"])");
+        assert_eq!(result(&image, "s[2]"), "error: place 2 of this str is inside the character \"é\", which takes 2 bytes from place 1");
+        assert_eq!(result(&image, "a[3..1]"), "error: the start of a slice, 3, is after its end, 1");
+        assert_eq!(result(&image, "a[0..9]"), "error: the end of a slice, 9, is outside 0 to 5, the length");
+        assert_eq!(result(&image, "ord(\"ab\")"), "error: `ord` needs one character, but \"ab\" has 2");
+        assert_eq!(result(&image, "a[0..1] = [1]"), "error: a slice cannot be assigned to");
+    }
+
+    #[test]
+    fn files() {
+        let (_turn, image) = image();
+        let dir = std::env::temp_dir().join(format!("rhom-test-files-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("out.txt").display().to_string();
+        let code = format!("write_file(\"{path}\", \"one\\n\")\nappend_file(\"{path}\", \"two\\n\")\nlines(read_file(\"{path}\"))");
+        assert_eq!(result(&image, &code), "[\"one\", \"two\"]");
+        let missing = dir.join("missing.txt").display().to_string();
+        assert_eq!(result(&image, &format!("read_file(\"{missing}\")")), format!("error: there is no file \"{missing}\""));
+        assert_eq!(result(&image, "(env(\"RHOM_NO_SUCH_VARIABLE\"), args())"), "(none, [])");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn int_overflow() {
+        let (_turn, image) = image();
+        image.eval("fn times(a: int, b: int) -> int { a * b }\nfn total(n: int) -> int {\n    var t = 1\n    for i in 0..n { t = t * 10 }\n    t\n}", "test").unwrap();
+        assert_eq!(result(&image, "(total(18), 9223372036854775806 + 1)"), "(1000000000000000000, 9223372036854775807)");
+        assert_eq!(result(&image, "total(19)"), "error: 1000000000000000000 * 10 does not fit in an int");
+        assert_eq!(result(&image, "times(4611686018427387904, 2)"), "error: 4611686018427387904 * 2 does not fit in an int");
+        assert_eq!(result(&image, "let big: any = 9223372036854775807\nbig + 1"), "error: 9223372036854775807 + 1 does not fit in an int");
+        assert_eq!(result(&image, "let small = -9223372036854775807 - 1\n(small, (try small - 1).message)"), "(-9223372036854775808, \"-9223372036854775808 - 1 does not fit in an int\")");
+    }
+
+    #[test]
     fn doc_signature_and_apropos() {
         let (_turn, image) = image();
         image.eval("/// The area of a circle.\nfn area(r: float) -> float { 3.0 * r * r }\nfn area(s: str) -> float { 0.0 }\n/// A point on the plane.\nstruct Point { x: float, y: float }\nfn plain() { 1 }", "test").unwrap();
@@ -1925,7 +1967,7 @@ let t = Node(1, Node(2, Node(3)), Node(4))
             ("fn f(c: Colour) { c }", "error: `Colour` is not a type that Rhom has\n  at test.rhom:2:6\n  2 | fn f(c: Colour) { c }\n    |      ^\n  hint: the types are int, float, bool, str, any, vec2, vec3, vec4, mat2, mat3, mat4, quat, image, arrays such as [float], maps such as [str: int], and the structs you define; a struct must be defined before it is used as a type"),
             ("struct Line { a: Point, a: Point }", "error: the field `a` is declared twice\n  at test.rhom:2:25\n  2 | struct Line { a: Point, a: Point }\n    |                         ^\n  hint: give each field its own name"),
             ("struct Size(w, h)", "error: expected `{`, found `(`\n  at test.rhom:2:12\n  2 | struct Size(w, h)\n    |            ^\n  hint: the fields of a struct go between braces: `struct Size { x: float, y: float }`"),
-            ("let t = (1, 2)\nt[0]", "error: this is a tuple, which cannot be indexed\n  at test.rhom:3:1\n  3 | t[0]\n    | ^\n  hint: arrays, maps, vectors, matrices and images can be indexed"),
+            ("let t = (1, 2)\nt[0]", "error: this is a tuple, which cannot be indexed\n  at test.rhom:3:1\n  3 | t[0]\n    | ^\n  hint: arrays, strs, maps, vectors, matrices and images can be indexed"),
             ("let p = Point(1, 2)\n-p", "error: `-` is not defined for a Point\n  at test.rhom:3:1\n  3 | -p\n    | ^\n  hint: an operator is a function, so you can define it for your type: `fn -(a: Point) { ... }`"),
         ] {
             reports(&mut wrong, &format!("{point}{src}"), expected);
@@ -2497,8 +2539,8 @@ let t = Node(1, Node(2, Node(3)), Node(4))
             ("struct P { x: float }\n[P](3)", "error: a P has no value to start from\n  at test.rhom:2:1\n  2 | [P](3)\n    | ^\n  hint: give the value that every element starts with: `[P](n, value)`"),
             ("[float](1, 2, 3)", "error: an array is made with a length and a value for every element, but this gives 3 values\n  at test.rhom:1:1\n  1 | [float](1, 2, 3)\n    | ^\n  hint: write `[float](n, value)`, or `[float]()` for an empty array"),
             ("[number](3)", "error: `number` is not a type that Rhom has\n  at test.rhom:1:2\n  1 | [number](3)\n    |  ^\n  hint: did you mean `int`? The types are int, float, bool, str, any, vec2, vec3, vec4, mat2, mat3, mat4, quat, image, arrays such as [float], maps such as [str: int], and the structs you define"),
-            ("for x in 5 { print(x) }", "error: `for` goes through an array or a range, but this is an int\n  at test.rhom:1:10\n  1 | for x in 5 { print(x) }\n    |          ^\n  hint: to count, use a range: `for i in 0..n { ... }`"),
-            ("fn f(n: float) { for i in n { print(i) } }", "error: `for` goes through an array or a range, but this is a float\n  at test.rhom:1:27\n  1 | fn f(n: float) { for i in n { print(i) } }\n    |                           ^\n  hint: use an array, or a range such as `0..n`"),
+            ("for x in 5 { print(x) }", "error: `for` goes through an array, a str or a range, but this is an int\n  at test.rhom:1:10\n  1 | for x in 5 { print(x) }\n    |          ^\n  hint: to count, use a range: `for i in 0..n { ... }`"),
+            ("fn f(n: float) { for i in n { print(i) } }", "error: `for` goes through an array, a str or a range, but this is a float\n  at test.rhom:1:27\n  1 | fn f(n: float) { for i in n { print(i) } }\n    |                           ^\n  hint: use an array, or a range such as `0..n`"),
             ("for i in 0..2.5 { print(i) }", "error: the end of a range must be an int, but this is a float\n  at test.rhom:1:13\n  1 | for i in 0..2.5 { print(i) }\n    |             ^\n  hint: a float is not turned into an int automatically; `int(...)` drops the part after the point"),
             ("for i in 0..10 step 0 { print(i) }", "error: the step of a range cannot be 0\n  at test.rhom:1:21\n  1 | for i in 0..10 step 0 { print(i) }\n    |                     ^\n  hint: the loop would never end; use a step such as 1 or -1"),
             ("for x in [1, 2] step 2 { print(x) }", "error: `step` goes with a range\n  at test.rhom:1:22\n  1 | for x in [1, 2] step 2 { print(x) }\n    |                      ^\n  hint: write `for i in 0..n step 2 { ... }`"),
@@ -2514,7 +2556,7 @@ let t = Node(1, Node(2, Node(3)), Node(4))
             ("image(2, 2).save(\"picture.jpg\")", "error: `save` writes .png and .ppm files, but the name is \"picture.jpg\"\n  at test.rhom:1:12\n  1 | image(2, 2).save(\"picture.jpg\")\n    |            ^\n  hint: end the name with `.png`"),
             ("image(2, 2).size", "error: an image has no `size`\n  at test.rhom:1:12\n  1 | image(2, 2).size\n    |            ^\n  hint: an image has `.width` and `.height`; to call a function `size` on it, add the brackets: `.size()`"),
             ("fn f(p: vec) { p }", "error: `vec` is not a type that Rhom has\n  at test.rhom:1:6\n  1 | fn f(p: vec) { p }\n    |      ^\n  hint: did you mean `vec3`? The types are int, float, bool, str, any, vec2, vec3, vec4, mat2, mat3, mat4, quat, image, arrays such as [float], maps such as [str: int], and the structs you define"),
-            ("3[0]", "error: this is an int, which cannot be indexed\n  at test.rhom:1:1\n  1 | 3[0]\n    | ^\n  hint: arrays, maps, vectors, matrices and images can be indexed"),
+            ("3[0]", "error: this is an int, which cannot be indexed\n  at test.rhom:1:1\n  1 | 3[0]\n    | ^\n  hint: arrays, strs, maps, vectors, matrices and images can be indexed"),
         ] {
             reports(&mut wrong, src, expected);
         }
@@ -2978,7 +3020,7 @@ let t = Node(1, Node(2, Node(3)), Node(4))
     fn names_and_descriptions() {
         let (_turn, image) = image();
         image.eval("/// The area of a circle.\nfn area(r: float) -> float {\n 3 * r * r\n}\nlet arc = 2\nfn greeting() {\n \"hello\"\n 1\n}", "t").unwrap();
-        assert_eq!(image.names("main", "ar"), ["arc", "area"]);
+        assert_eq!(image.names("main", "ar"), ["arc", "area", "args"]);
         let d = image.describe("main", "area").unwrap();
         assert_eq!((d.kind, d.value.as_str()), ("fn", "<fn area>"));
         assert_eq!(d.signature.as_deref(), Some("fn area(r: float) -> float"));

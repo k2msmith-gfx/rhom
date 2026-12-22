@@ -6,6 +6,7 @@ mod ffi;
 mod gc;
 mod graphics;
 mod image;
+mod io;
 mod jit;
 mod lexer;
 mod map;
@@ -31,8 +32,8 @@ use std::sync::Arc;
 
 const USAGE: &str = "\
 usage: rhom                         a prompt on an empty image
-       rhom FILE                    load a file and call main()
-       rhom run [DIR]               run the package in a directory (this one if none is given)
+       rhom FILE [ARGS...]          load a file and call main(); `args()` gives ARGS
+       rhom run [DIR] [-- ARGS...]  run the package in a directory (this one if none is given)
        rhom new NAME                make a directory NAME with a package in it
        rhom packages                list the packages that come with Rhom
        rhom -e CODE                 evaluate and print
@@ -87,7 +88,14 @@ fn main() {
     }
     // `rhom run app.rhom` is the same as `rhom app.rhom`; `rhom run` alone runs the package here.
     let run = args.next_if(|a| a == "run").is_some();
+    let mut program_args = Vec::new();
     while let Some(arg) = args.next() {
+        // What follows the file, or `--`, is the program's own: `args()` gives it.
+        if arg == "--" || file.is_some() {
+            program_args.extend((arg != "--").then_some(arg));
+            program_args.extend(args.by_ref());
+            break;
+        }
         match arg.as_str() {
             "-e" => code = Some(args.next().unwrap_or_else(|| usage())),
             "--serve" => addr = Some(args.next().unwrap_or_else(|| usage())),
@@ -98,6 +106,7 @@ fn main() {
         }
     }
 
+    io::set_args(program_args);
     if run && file.is_none() {
         if !std::path::Path::new(package::FILE).is_file() {
             die(format!("there is no {} in this directory; give a file to run, as in `rhom run scene.rhom`, or make a package with `rhom new NAME`", package::FILE));

@@ -80,7 +80,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
     }
 
     /// An LLVM intrinsic such as `llvm.sqrt`, on floats or on vectors of floats.
-    fn llvm(&self, name: &str, args: &[BasicValueEnum<'c>]) -> R<BasicValueEnum<'c>> {
+    pub(super) fn llvm(&self, name: &str, args: &[BasicValueEnum<'c>]) -> R<BasicValueEnum<'c>> {
         let missing = || Diagnostic::new(format!("internal compiler error: no intrinsic {name}"), Pos::default());
         let f = Intrinsic::find(name).ok_or_else(missing)?.get_declaration(&self.module, &[args[0].get_type()]).ok_or_else(missing)?;
         let args: Vec<BasicMetadataValueEnum> = args.iter().map(|a| (*a).into()).collect();
@@ -561,8 +561,10 @@ impl<'c, 'g> Codegen<'c, 'g> {
             (Ty::Map(_), _) => {
                 return Err(Diagnostic::new(format!("a map is looked up with one key, but this gives {}", indices.len()), pos).hint("write `m[key]`; for a key of two parts use a tuple, `m[(x, y)]`"))
             }
+            // A str's character is found when the code runs.
+            (Ty::Str, [_]) => None,
             (Ty::Int | Ty::Float | Ty::Bool | Ty::Str, _) => {
-                return Err(Diagnostic::new(format!("this is {}, which cannot be indexed", object.ty.kind().a()), pos).hint("arrays, maps, vectors, matrices and images can be indexed"))
+                return Err(Diagnostic::new(format!("this is {}, which cannot be indexed", object.ty.kind().a()), pos).hint("arrays, strs, maps, vectors, matrices and images can be indexed"))
             }
             _ => None,
         })
@@ -680,15 +682,18 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 self.b.build_store(counter, self.int(0))?;
                 match whole.ty {
                     Ty::Array(elem) => (Over::Array(whole.v.into_int_value(), *elem), self.int(1), None, false),
-                    Ty::Any | Ty::Map(_) => {
-                        let v = self.boxed(whole)?;
+                    Ty::Any | Ty::Map(_) | Ty::Str => {
+                        // A str is gone through as an array of its characters.
+                        let [tag, bits] = self.words(self.boxed(whole)?)?;
+                        let v = self.check(self.rt(gfx::rhom_for_start as *const () as usize, &[tag, bits, self.loc(iter.pos)])?)?;
+                        self.root(any(v))?;
                         let [tag, bits] = self.words(v)?;
                         let length = self.check(self.rt(gfx::rhom_for_length as *const () as usize, &[tag, bits, self.loc(iter.pos)])?)?;
                         (Over::Unknown(v), self.int(1), Some(self.bits(length)?), false)
                     }
                     other => {
                         let hint = if other == Ty::Int { "to count, use a range: `for i in 0..n { ... }`" } else { "use an array, or a range such as `0..n`" };
-                        return Err(Diagnostic::new(format!("`for` goes through an array or a range, but this is {}", other.kind().a()), iter.pos).hint(hint));
+                        return Err(Diagnostic::new(format!("`for` goes through an array, a str or a range, but this is {}", other.kind().a()), iter.pos).hint(hint));
                     }
                 }
             }

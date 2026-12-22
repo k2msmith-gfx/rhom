@@ -613,9 +613,9 @@ pub extern "C" fn rhom_binary(op_at: u64, a: Value, b: Value) -> Value {
             "<<" => Value::int(x << y),
             ">>" => Value::int(x >> y),
             ">>>" => Value::int(((x as u64) >> y) as i64),
-            "+" => Value::int(x.wrapping_add(y)),
-            "-" => Value::int(x.wrapping_sub(y)),
-            "*" => Value::int(x.wrapping_mul(y)),
+            "+" => x.checked_add(y).map_or_else(|| rhom_int_overflow(x as u64, y as u64, op_at & ((1 << 56) - 1)), Value::int),
+            "-" => x.checked_sub(y).map_or_else(|| rhom_int_overflow(x as u64, y as u64, (1 << 56) | (op_at & ((1 << 56) - 1))), Value::int),
+            "*" => x.checked_mul(y).map_or_else(|| rhom_int_overflow(x as u64, y as u64, (2 << 56) | (op_at & ((1 << 56) - 1))), Value::int),
             "/" => Value::int(x.wrapping_div(y)),
             "%" => Value::int(x.wrapping_rem(y)),
             "<" => Value::bool(x < y),
@@ -650,6 +650,23 @@ pub extern "C" fn rhom_bad_shift(by: u64, at: u64) -> Value {
     )
 }
 
+/// An int's arithmetic gave a number too big for 64 bits. The top byte of
+/// `op_at` says which: 0 for `+`, 1 for `-`, 2 for `*`, 3 for negating y.
+pub extern "C" fn rhom_int_overflow(x: u64, y: u64, op_at: u64) -> Value {
+    let (x, y) = (x as i64, y as i64);
+    let sum = match op_at >> 56 {
+        0 => format!("{x} + {y}"),
+        1 => format!("{x} - {y}"),
+        2 => format!("{x} * {y}"),
+        _ => format!("-({y})"),
+    };
+    fail(
+        format!("{sum} does not fit in an int"),
+        op_at & ((1 << 56) - 1),
+        Some("an int holds whole numbers from -9223372036854775808 to 9223372036854775807; for bigger numbers use floats, as in `float(a) * b`"),
+    )
+}
+
 pub extern "C" fn rhom_division_by_zero(at: u64) -> Value {
     fail("an int cannot be divided by zero".into(), at, Some("check that the number on the right is not 0 before dividing"))
 }
@@ -662,7 +679,7 @@ pub extern "C" fn rhom_unary(op_at: u64, v: Value) -> Value {
         }
     }
     match (op, v.tag) {
-        ("-", INT) => Value::int((v.bits as i64).wrapping_neg()),
+        ("-", INT) => (v.bits as i64).checked_neg().map_or_else(|| rhom_int_overflow(0, v.bits, (3 << 56) | (op_at & ((1 << 56) - 1))), Value::int),
         ("-", FLOAT) => Value::float(-f64::from_bits(v.bits)),
         ("-", VEC2..=MAT4) => graphics::negate(v),
         ("!", BOOL) => Value::bool(v.bits == 0),
@@ -1814,6 +1831,7 @@ pub fn builtins() -> Vec<Builtin> {
         .chain(crate::model::builtins())
         .chain(crate::random::builtins())
         .chain(crate::text::builtins())
+        .chain(crate::io::builtins())
         .chain(crate::map::builtins())
         .chain(crate::image::introspection())
         .map(|(name, heading, doc, arity, code)| {

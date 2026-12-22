@@ -201,13 +201,14 @@ pub fn lex(src: &str) -> Result<Lexed, Diagnostic> {
                         s.push(match b.get(i) {
                             Some('n') => '\n',
                             Some('t') => '\t',
+                            Some('r') => '\r',
                             Some('0') => '\0',
                             Some(&e @ ('\\' | '"' | '{' | '}')) => e,
                             other => {
                                 let found = other.map_or("the end of the text".to_string(), |c| format!("`\\{c}`"));
                                 let at = Pos { line, col: (i - line_start) as u32 };
                                 return Err(Diagnostic::new(format!("{found} is not an escape that a string understands"), at)
-                                    .hint("the escapes are `\\n` (new line), `\\t` (tab), `\\\"` and `\\\\`; for a plain backslash write `\\\\`"));
+                                    .hint("the escapes are `\\n` (new line), `\\t` (tab), `\\r` (carriage return), `\\\"` and `\\\\`; for a plain backslash write `\\\\`"));
                             }
                         });
                     }

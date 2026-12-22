@@ -375,6 +375,11 @@ pub struct Codegen<'c, 'g> {
 type Any<'c> = StructValue<'c>;
 
 /// An `any` as a compiled expression.
+/// Whether the indices of `x[...]` are a range, `x[a..b]`, which is a slice.
+fn is_slice(args: &[Expr]) -> bool {
+    matches!(args, [Expr { kind: ExprKind::Binary { op: ".." | "..=", .. }, .. }])
+}
+
 fn any<'c>(v: Any<'c>) -> TV<'c> {
     TV { ty: Ty::Any, v: v.into() }
 }
@@ -2412,6 +2417,9 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 let changed = self.with_field(whole, name, v, value_pos, target.pos)?;
                 self.assign(object, changed, value_pos, pos)
             }
+            ExprKind::Index { args, .. } if is_slice(args) => {
+                Err(Diagnostic::new("a slice cannot be assigned to", args[0].pos).hint("a slice is a new array or str; assign to one element, `a[i] = v`, or build the array you want"))
+            }
             ExprKind::Index { object, args } => {
                 let whole = self.expr(object)?;
                 let indices = self.exprs(args)?;
@@ -2682,6 +2690,23 @@ impl<'c, 'g> Codegen<'c, 'g> {
 
     // Operators
 
+    /// `x + y`, `x - y` or `x * y` on ints, raising an error if the result does
+    /// not fit in 64 bits. `which` is the operation for the message: 0 for `+`,
+    /// 1 for `-`, 2 for `*`, 3 for negating y.
+    fn checked_int(&self, op: &str, x: IntValue<'c>, y: IntValue<'c>, pos: Pos, which: u64) -> R<IntValue<'c>> {
+        let name = match op {
+            "+" => "llvm.sadd.with.overflow",
+            "-" => "llvm.ssub.with.overflow",
+            _ => "llvm.smul.with.overflow",
+        };
+        let both = self.llvm(name, &[x.into(), y.into()])?.into_struct_value();
+        let result = self.b.build_extract_value(both, 0, "result")?.into_int_value();
+        let over = self.b.build_extract_value(both, 1, "overflow")?.into_int_value();
+        let fine = self.b.build_not(over, "fits")?;
+        let at = self.b.build_or(self.loc(pos), self.int(which << 56), "op_at")?;
+        Ok(self.raise_or(fine, rt::rhom_int_overflow as *const () as usize, &[x, y, at], Ty::Int, |_| Ok(result.into()))?.into_int_value())
+    }
+
     fn unary(&mut self, op: &'static str, tv: TV<'c>, pos: Pos) -> R<TV<'c>> {
         if let Ty::Struct(_) = tv.ty {
             if let Some(result) = self.user_operator(op, &[tv], pos)? {
@@ -2689,7 +2714,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
             }
         }
         Ok(match (op, tv.ty) {
-            ("-", Ty::Int) => TV { ty: Ty::Int, v: self.b.build_int_neg(tv.v.into_int_value(), "neg")?.into() },
+            ("-", Ty::Int) => TV { ty: Ty::Int, v: self.checked_int("-", self.int(0), tv.v.into_int_value(), pos, 3)?.into() },
             ("-", Ty::Float) => TV { ty: Ty::Float, v: self.b.build_float_neg(tv.v.into_float_value(), "neg")?.into() },
             ("!", Ty::Bool) => TV { ty: Ty::Bool, v: self.b.build_not(tv.v.into_int_value(), "not")?.into() },
             ("-", ty) if ty.floats() > 0 => TV { ty, v: self.b.build_float_neg(tv.v.into_vector_value(), "neg")?.into() },
@@ -2757,9 +2782,9 @@ impl<'c, 'g> Codegen<'c, 'g> {
             }
             if arithmetic {
                 let v = match op {
-                    "+" => self.b.build_int_add(x, y, "add")?,
-                    "-" => self.b.build_int_sub(x, y, "sub")?,
-                    "*" => self.b.build_int_mul(x, y, "mul")?,
+                    "+" => self.checked_int(op, x, y, pos, 0)?,
+                    "-" => self.checked_int(op, x, y, pos, 1)?,
+                    "*" => self.checked_int(op, x, y, pos, 2)?,
                     _ => {
                         let nonzero = self.b.build_int_compare(IntPredicate::NE, y, self.int(0), "nonzero")?;
                         let v = self.raise_or(nonzero, rt::rhom_division_by_zero as *const () as usize, &[self.loc(pos)], Ty::Int, |cg| {
@@ -3062,6 +3087,27 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 }
                 let whole = self.expr(object)?;
                 self.field(whole, name, pos)?
+            }
+            // `x[a..b]`, `x[a..=b]`, `x[a..]`, `x[..b]`: the built-in `slice`.
+            ExprKind::Index { object, args } if is_slice(args) => {
+                let ExprKind::Binary { op, left, right } = &args[0].kind else { unreachable!() };
+                let whole = self.expr(object)?;
+                let end = |cg: &mut Self, e: &Expr, what: &str| -> R<TV<'c>> {
+                    if matches!(e.kind, ExprKind::None) {
+                        return Ok(cg.none());
+                    }
+                    let v = cg.expr(e)?;
+                    Ok(TV { ty: Ty::Int, v: cg.coerce(v, Ty::Int, what, e.pos)? })
+                };
+                let from = end(self, left, "the start of a slice")?;
+                let mut to = end(self, right, "the end of a slice")?;
+                if *op == "..=" {
+                    if matches!(right.kind, ExprKind::None) {
+                        return Err(Diagnostic::new("`..=` needs an end", args[0].pos).hint("write `x[a..=b]`, or `x[a..]` to go to the end"));
+                    }
+                    to.v = self.checked_int("+", to.v.into_int_value(), self.int(1), right.pos, 0)?.into();
+                }
+                self.call_global(PRELUDE, "slice", &[whole, from, to], &[object.pos, left.pos, right.pos], args[0].pos)?
             }
             ExprKind::Index { object, args } => {
                 let whole = self.expr(object)?;

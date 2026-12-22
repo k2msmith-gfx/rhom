@@ -28,6 +28,8 @@ still callable from untyped code.
   typed code they are SIMD values and the maths is inline.
 - Arrays: `[1.0, 2.0]`, `[vec3](n, value)`, `a[i]`, `a.len`, `push`, `pop`,
   `map`, `filter`, `fold`, `++`; `for x in a` and `for i in 0..n step 2`.
+  A slice is a new array: `a[1..3]` (the elements at 1 and 2), `a[1..=3]`,
+  `a[2..]`, `a[..2]`.
 - Maps: `["red": 1, "blue": 2]`, `[str: int]()` or `[:]` for an empty one,
   `m[key]` (`none` if the map has no such key), `m[key] = value`, `m.len`,
   `m.has(k)`, `m.get(k, default)`, `m.keys`, `m.values`, `remove(m, k)`, and
@@ -38,7 +40,11 @@ still callable from untyped code.
   the bit operators `&`, `|`, `^`, `<<`, `>>` and `>>>`.
 - `"frame {n}: {ms:.2} ms"` puts values into text. `split`, `join`, `trim`,
   `find`, `replace`, `contains`, `upper`, `lower`, `parse_int` and the like
-  work on strs, and `s.len` is a str's length. `sort(a)` gives a new array in
+  work on strs, and `s.len` is a str's length in bytes, `s.chars` in
+  characters. `for c in s` goes through its characters, each a str of one;
+  `s[i]` is the character at place i and `s[1..4]` a slice, where places
+  count bytes as `find` does. `ord("a")` is 97 and `chr(97)` is "a".
+  `sort(a)` gives a new array in
   order, and `sort(a, fn(x, y) { x.age < y.age })` an order of your own.
 - `struct Point { x: float, y: float }`, built with `Point(1, 2)`. A struct is a
   value: `p.x = 3` changes the variable `p` and no other copy.
@@ -80,6 +86,13 @@ still callable from untyped code.
   `format(...)` gives the same text as a str. `clock()` is seconds since the
   program started, `ticks()` nanoseconds as an int, `time()` seconds since
   1970, and `date()` the local date and time as text.
+- `input("name? ")` reads a line typed at the keyboard (`none` at the end of
+  the input). `read_file(path)` gives a file's text, `lines(text)` its lines,
+  `write_file(path, text)` and `append_file(path, text)` write one. `args()`
+  is what follows the file on the command line (`rhom app.rhom a b`, or
+  `rhom run -- a b`), and `env("HOME")` an environment variable.
+- An int is 64 bits, and arithmetic that would not fit is an error, not a
+  number that has wrapped around.
 - `error("message", "hint")` raises an error of your own, and `assert(n > 0)`
   checks one. `try work() catch e { print(e.message) }` handles any error, the
   language's or the program's, and an error inside `try` never stops at the

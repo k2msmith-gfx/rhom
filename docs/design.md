@@ -90,7 +90,7 @@ Square brackets index arrays, maps, vectors, matrices and images. Indices start 
 
 ```
 let first = verts[0]
-let mid   = verts[2..5]            // slice: a view, not a copy
+let mid   = verts[2..5]            // slice: a new array of 2, 3 and 4
 let name  = table["albedo"]        // map lookup
 img[x, y] = color                  // several indices
 let z     = v[2]                   // same as v.z
@@ -101,7 +101,7 @@ fn []=(g: Grid, x: int, y: int, v: float) { g.cells[y * g.width + x] = v }
 ```
 
 - **Several indices:** `a[i, j]` passes all indices to one call, which suits images, grids and matrices.
-- **Slices:** `a[i..j]` is a view onto the same storage.
+- **Slices:** `a[i..j]` is a new array of the elements from i up to but not including j, and `a[i..=j]` includes j. Either end may be left out: `a[2..]`, `a[..2]`. It is the built-in `slice(a, i, j)`, where `none` stands for a missing end. An end outside 0 to the length, or a start after the end, is an error. A slice is a copy, not a view: changing it leaves the array alone, which is easier to reason about than shared storage. A slice cannot be assigned to.
 - **Assignment:** `a[i] = v` needs a mutable array, one bound with `var`.
 - **User types:** indexing is a function like the other operators. Defining `[]` makes a type readable by index and `[]=` makes it writable.
 - **Bounds checks:** an out-of-range index is an error that stops in the debugger. In typed loops over a range of the array’s own length the compiler removes the check.
@@ -117,6 +117,7 @@ Typing is gradual: code with no annotations is fully dynamic, and annotations bu
 - **Numbers at a boundary:** an `int` given where a `float` is declared is converted, so `area(2)` works for `fn area(r: float)`. No other conversion is implicit.
 - **Errors before running:** where the types on both sides of an operator are known and no definition fits, as in `1 + "a"`, the form is rejected when it is compiled.
 - **Scalar types:** `i8` to `i64`, `u8` to `u64`, `f32`, `f64`, `bool`, plus `int` (i64) and `float` (f64) as the everyday names.
+- **Overflow:** `+`, `-`, `*` and negation on ints raise an error when the result does not fit in 64 bits, rather than wrapping around, in typed and untyped code alike. It costs about 10% in a loop that does nothing but int arithmetic, and nothing measurable in the BVH example.
 - **Bits:** `&`, `|`, `^`, `<<`, `>>` and `>>>` work on ints. They bind tighter than comparisons and looser than `+`, with `|` loosest and the shifts tightest, as in Python and Rust. An int is signed, so `>>` keeps the sign and `>>>` shifts in zeros, as in Java. A shift is by 0 to 63 places; another amount is an error. `>>` is two `>` written together, so `ptr<ptr<u8>>` still closes two types.
 - **Random numbers:** `random()` is a float from 0 up to 1; `random(a, b)` of two ints is a whole number from a to b, both included, and of floats a float between them. Each thread has its own generator (xoshiro256++), so threads never wait for each other. `seed(n)` starts every thread's generator again from n, so a program on one thread gives the same numbers on every run.
 
@@ -150,7 +151,7 @@ let total = grid |> fold(0.0, fn(a, b) { a + b })
 - **Concatenation:** `++` joins two arrays. `+` is kept for arithmetic, so it can mean element-wise addition on numeric arrays.
 - **Sharing:** an array is a reference, so passing one to a function does not copy it. `a.copy()` makes an independent array.
 - **Mutation:** changing an array needs a `var` binding. A function that changes an array parameter marks it: `fn fill(var a: [float], v: float)`.
-- **Slices:** a slice refers to its array and a range, not to raw storage, so it stays valid when the array grows.
+- **Slices:** a slice is a new array (see Indexing); a view onto the array's storage was planned and decided against, since a copy cannot be changed by surprise.
 - **C FFI:** `a.ptr` and `a.bytes` describe the storage. The pointer is valid until the array next grows.
 
 ### Strings
@@ -174,11 +175,17 @@ let line  = parts.join(" ")
 
 - **Literals:** double quotes, `{expr}` interpolation with an optional format after a colon, and triple quotes for several lines. `"n = {n}"` is `"n = " ++ str(n)`, and `{ms:.2}` is `str(ms, ".2")`, two digits after the point; a brace itself is `\{`. The code between the braces may hold strings and brackets of its own. Between triple quotes nothing has a special meaning, neither `\` nor `{`, so a shader or a pattern goes in as written.
 - **Immutability:** a string never changes; operations return new strings. Build long text by collecting pieces in an array and calling `join`.
-- **Length and indexing:** `s.len` is the length in bytes and `s.chars` the count of code points. Planned: `for c in s` walks code points, and `s[i..j]` slices by byte offset and must fall on character boundaries.
+- **Length and indexing:** `s.len` is the length in bytes and `s.chars` the count of code points. `for c in s` goes through the characters, each a str of one. `s[i]` is the character that starts at byte i, and `s[i..j]` slices by byte offset; either must fall on a character boundary, or it is an error that names the character. `ord(c)` is a character's number and `chr(n)` the character.
 - **Comparison:** `==` and `<` compare contents. Strings hash by content and are the usual map key.
 - **Operations:** `split`, `join`, `trim`, `find`, `replace`, `starts_with`, `ends_with`, `contains`, `upper`, `lower`, as functions that `.` also calls: `line.split(",")`. `find` gives a byte offset, or -1. `join(parts, sep)` shares its name with the `join` that waits for a thread; the number of values tells them apart.
 - **Conversion:** `str(x)` works on any value, and `str(x, ".2")` formats a number or vector; `parse_int` and `parse_float` give `none` for text that is not a number.
 - **C FFI:** strings are stored with a trailing zero byte, so passing a `str` where C expects `cstr` needs no copy.
+
+### Reading and writing
+
+- **Keyboard:** `input()` reads a line from standard input without its line break, and gives `none` at the end of the input; `input(prompt)` writes the prompt first, with no line break.
+- **Files:** `read_file(path)` gives a file's text as one str, `write_file(path, text)` replaces a file's contents and `append_file(path, text)` adds to the end. `lines(text)` splits text at `\n` or `\r\n`. A path is relative to the directory Rhom was started in, which the error for a missing file says.
+- **Command line:** `args()` is what follows the program's file, `rhom app.rhom a b`, or follows `--` with `rhom run`. `env(name)` is an environment variable, or `none`.
 
 ### Maps
 
@@ -679,7 +686,7 @@ The compiler is proposed in Rust on LLVM’s ORC JIT, built in stages that each 
    - A top-level `let` or `var` is read as an `any` even when it has a type annotation. Pass the scene to typed functions as a parameter.
    - The `f64` types (`vec3d`, `mat4d`) and the sized scalars (`f32`, `i32`, `u8`) are not built.
    - The transforms return a matrix and take no matrix: `translate(v)`, `rotate(angle, axis)`, `scale(k)`; combine them with `*`. Quaternions come from `quat(x, y, z, w)` and `axis_angle(axis, angle)`.
-   - Arrays: literals, `[T](n, value)`, indexing, `len`, `push`, `pop`, `insert`, `remove`, `clear`, `copy`, `reverse`, `map`, `filter`, `fold`, `++` and `for`. Not built: slices, `sort`, `zip`, `reserve`, `.ptr` and `.bytes`, and the rule that changing an array needs a `var` binding, which waits on the open decision about array mutability.
+   - Arrays: literals, `[T](n, value)`, indexing, `len`, `push`, `pop`, `insert`, `remove`, `clear`, `copy`, `reverse`, `map`, `filter`, `fold`, `++`, `for`, slices and `sort`. Not built: `zip`, `reserve`, `.ptr` and `.bytes`, and the rule that changing an array needs a `var` binding, which waits on the open decision about array mutability.
    - The element type of an array literal is that of its items (ints among floats are floats; other mixtures give `[any]`). Where the compiler does not know the types of the items, the array takes its type from their values when it is made.
    - A range exists only as what a `for` loop goes through. `for` goes through ranges, arrays and maps, not yet strings.
    - Maps are built as in Maps above, with these differences: keys and values are kept as tagged values whatever the map's type; `map`, `filter` and `fold` do not take a map; a struct is hashed by its fields, not by a `hash` of its own; and `m[k]` is an `any` in typed code, or a `Node?` where the values are `Node`s. Taking a key out moves the later ones down, so it costs time in proportion to the size of the map.
