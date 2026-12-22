@@ -105,6 +105,8 @@ thread_local! {
     /// The operators of the image this thread is evaluating in.
     static OPERATORS: Cell<*const Operators> = const { Cell::new(std::ptr::null()) };
     static LAST_ERROR: RefCell<Option<Raised>> = const { RefCell::new(None) };
+    /// The frame that `,restart` chose: when the error reaches it, it calls its function again.
+    static RESTART: Cell<*mut FrameRecord> = const { Cell::new(std::ptr::null_mut()) };
     /// The epoch in which this thread's evaluation began.
     static BEGAN: Cell<u64> = const { Cell::new(0) };
     /// When set, `print` appends here and not to standard output.
@@ -175,6 +177,8 @@ pub struct FrameInfo {
     pub module: String,
     /// Filled in while the function is compiled; a local's index is its place in `FrameRecord::slots`.
     pub locals: Mutex<Vec<LocalInfo>>,
+    /// The name of a function defined with `fn name`, which `,restart` calls again.
+    pub again: Option<&'static Global>,
 }
 
 /// On the stack of a running function. Compiled code writes it by offset.
@@ -225,6 +229,34 @@ pub struct LiveLocal {
     pub boxed: bool,
     /// The address of the stack slot.
     pub slot: u64,
+}
+
+impl LiveFrame {
+    /// Make the error that is being unwound call this frame's function again,
+    /// in its current definition, with the arguments it was given, when it gets here.
+    pub fn restart(&self) {
+        RESTART.with(|r| r.set(self.record));
+    }
+}
+
+/// Whether the error being unwound is to call the function of `record` again;
+/// if it is, the error is forgotten.
+pub extern "C" fn rhom_restart_wanted(record: u64) -> u64 {
+    let wanted = RESTART.with(|r| r.get()) as u64 == record && record != 0;
+    if wanted {
+        RESTART.with(|r| r.set(std::ptr::null_mut()));
+        LAST_ERROR.with(|e| e.borrow_mut().take());
+    }
+    wanted as u64
+}
+
+/// Call the function a name holds now, for `,restart`.
+pub extern "C" fn rhom_again(global: u64, argc: u64, argv: *const Value) -> Value {
+    let global = unsafe { &*(global as *const Global) };
+    match global.get() {
+        Some(f) if f.tag == FN => call(f, unsafe { args(argc, argv) }),
+        _ => fail(format!("`{}` is no longer defined, so it cannot be called again", global.name), 0, Some("define it again at the break prompt before `,restart`")),
+    }
 }
 
 /// The frames of this thread, innermost first.
@@ -344,6 +376,7 @@ pub fn enter_eval(operators: *const Operators) -> Evaluation {
     gc::suspend(saved.frames);
     if DEPTH.get() == 0 {
         TRYING.set(0);
+        RESTART.with(|r| r.set(std::ptr::null_mut()));
         BEGAN.set(EPOCH.load(Ordering::Acquire));
         RUNNING.fetch_add(1, Ordering::AcqRel);
     }

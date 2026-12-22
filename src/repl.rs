@@ -34,6 +34,7 @@ const BREAK_HELP: &str = "  ,frames       the functions that are running, innerm
   ,frame N      select a frame; what you type is evaluated there
   ,locals       the variables of the selected frame
   ,return EXPR  go on, with the value of EXPR in place of what failed
+  ,restart N    call the function of frame N again, as it is defined now, with the arguments it was given
   ,abort        give up the evaluation and go back to the prompt (so does Ctrl-D)
 Anything else is evaluated in the selected frame: its variables can be read and assigned.";
 
@@ -71,6 +72,18 @@ pub fn break_prompt(image: &Image, error: &Raised, frames: &[LiveFrame], out: &m
         match name {
             "" => {}
             ",abort" => return None,
+            ",restart" => match arg.parse::<usize>() {
+                Ok(n) if n < frames.len() => {
+                    if frames[n].info.again.is_some() {
+                        frames[n].restart();
+                        return None;
+                    }
+                    let _ = writeln!(out, "error: frame {n} is {}, which cannot be called again; only a function defined with `fn name` can", if n + 1 == frames.len() { "the top level" } else { "a function without a name" });
+                }
+                _ => {
+                    let _ = writeln!(out, "error: `,restart` needs the number of a frame, from 0 to {}, as `,frames` shows them", frames.len().saturating_sub(1));
+                }
+            },
             ",help" => {
                 let _ = writeln!(out, "{BREAK_HELP}");
             }
@@ -307,6 +320,38 @@ mod tests {
         let (result, text) = with_break_prompt(&image, "quit()\nfirst([0, 4]) + check(-1)", &[",return 1"]);
         assert_eq!(result, Ok(Some("3".to_string())));
         assert!(text.starts_with("break: n is negative"), "{text}");
+    }
+
+    #[test]
+    fn restarting_a_frame() {
+        let (_turn, image) = crate::image::tests::image();
+        let image = Arc::new(image);
+        image.eval("var calls = 0\nfn area(r) {\n    calls += 1\n    3 * r * r\n}\nfn total(a, b) { area(a) + area(b) }\nfn ratio(a: int, b: int) -> int { a / b }\nfn ratios(n: int) -> int { ratio(n, 0) + 1 }", "shapes.rhom").unwrap();
+        // Fix `area` at the break prompt, then call it again with the arguments it was given.
+        let (result, text) = with_break_prompt(&image, "total(1, \"two\")", &["fn area(r) { if r == \"two\" { 2 } else { r } }", ",restart 0"]);
+        assert_eq!((result, text.lines().last()), (Ok(Some("5".to_string())), Some("area")));
+        // A frame further out: `total` runs again from its start.
+        image.eval("fn area(r) {\n    calls += 1\n    3 * r * r\n}\ncalls = 0", "shapes.rhom").unwrap();
+        let (result, _) = with_break_prompt(&image, "total(1, \"two\")", &["fn area(r) { calls += 1\n if r == \"two\" { 2 } else { r } }", ",restart 1"]);
+        // Two calls before the error, two after.
+        assert_eq!(result, Ok(Some("3".to_string())));
+        assert_eq!(image.eval("calls", "t.rhom").unwrap(), Some("4".to_string()));
+        // Typed code: the new definition may have other types, and the result is checked against the old.
+        let (result, _) = with_break_prompt(&image, "ratios(6)", &["fn ratio(a: int, b: int) -> int { if b == 0 { a } else { a / b } }", ",restart 0"]);
+        assert_eq!(result, Ok(Some("7".to_string())));
+        image.eval("fn ratio(a: int, b: int) -> int { a / b }", "shapes.rhom").unwrap();
+        let (result, text) = with_break_prompt(&image, "ratios(6)", &["fn ratio(a: int, b: int) -> str { \"many\" }", ",restart 0", ",abort"]);
+        assert!(result.is_err() && text.contains("break: the result of the call made again by `,restart` must be an int, but this is a str"), "{text}");
+        // An error in the call made again breaks again.
+        image.eval("fn ratio(a: int, b: int) -> int { a / b }", "shapes.rhom").unwrap();
+        let (result, text) = with_break_prompt(&image, "ratios(6)", &[",restart 0", ",return 2"]);
+        assert_eq!(result, Ok(Some("3".to_string())));
+        assert_eq!(text.matches("break: an int cannot be divided by zero").count(), 2, "{text}");
+        // The top level and functions without names cannot be called again.
+        let (result, text) = with_break_prompt(&image, "(fn(x) { x / 0 })(1)", &[",restart 0", ",restart 1", ",restart 9", ",abort"]);
+        assert!(result.is_err(), "{text}");
+        assert!(text.contains("error: frame 0 is a function without a name, which cannot be called again; only a function defined with `fn name` can\nerror: frame 1 is the top level, which cannot be called again"), "{text}");
+        assert!(text.contains("error: `,restart` needs the number of a frame, from 0 to 1"), "{text}");
     }
 
     #[test]

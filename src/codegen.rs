@@ -315,6 +315,9 @@ struct Frame<'c> {
     /// Paths such as `node.left` that a test has shown are not none here,
     /// each with the slot of the local it starts from.
     narrowed: Vec<(String, PointerValue<'c>)>,
+    /// For a function defined with `fn name`: the block that every error
+    /// leaving it goes through, where `,restart` calls the name again.
+    failed: Option<BasicBlock<'c>>,
     /// The `try`s the code is inside, innermost last. An error goes to the
     /// innermost one rather than leaving the function.
     catches: Vec<Catch<'c>>,
@@ -348,6 +351,8 @@ pub struct Codegen<'c, 'g> {
     locals: bool,
     /// The locals of a stopped frame, which a form typed at the break prompt can read and assign.
     frame_locals: Vec<LiveLocal>,
+    /// The name of the function that `define` is compiling, for its frame record.
+    again: Option<&'static rt::Global>,
     /// The struct whose fields are being read, so that a field can be of its own type, as in `left: Node?`.
     defining: Option<&'static StructDef>,
 }
@@ -388,6 +393,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
             pending: None,
             locals,
             frame_locals,
+            again: None,
             defining: None,
         }
     }
@@ -759,7 +765,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
 
     /// At the start of a typed entry: put its record at the head of the thread's list.
     fn link(&mut self, name: &str) -> R<()> {
-        let info: &'static FrameInfo = Box::leak(Box::new(FrameInfo { name: name.to_string(), module: self.home.clone(), locals: Mutex::new(Vec::new()) }));
+        let info: &'static FrameInfo = Box::leak(Box::new(FrameInfo { name: name.to_string(), module: self.home.clone(), locals: Mutex::new(Vec::new()), again: self.again.take() }));
         let record = self.alloca(self.i64t.array_type(6), "frame")?;
         let head = self.to_ptr(self.bits(self.rt(rt::rhom_frames as *const () as usize, &[])?)?)?;
         let prev = self.load_ptr(head)?;
@@ -814,6 +820,10 @@ impl<'c, 'g> Codegen<'c, 'g> {
             self.b.build_unconditional_branch(catch.block)?;
             return Ok(());
         }
+        if let Some(failed) = self.frames.last().unwrap().failed {
+            self.b.build_unconditional_branch(failed)?;
+            return Ok(());
+        }
         self.unlink()?;
         match self.frames.last().unwrap().ret {
             Some(ret) => {
@@ -824,6 +834,52 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 self.b.build_return(Some(&self.any_const(value::ERROR, 0)))?;
             }
         }
+        Ok(())
+    }
+
+    /// For a function defined with `fn name`, the block that every error
+    /// leaving it goes through. If `,restart` chose this frame, it calls the
+    /// function again, as the name now defines it, with the arguments this
+    /// call was given; otherwise it leaves with the error.
+    fn restart_block(&mut self, ptys: &[Ty], rty: Ty) -> R<()> {
+        let Some(record) = self.frame().record else { return Ok(()) };
+        let Some(global) = record.info.again else { return Ok(()) };
+        let back = self.here();
+        let failed = self.block("failed");
+        self.at(failed);
+        self.unlink()?;
+        let wanted = self.rt(rt::rhom_restart_wanted as *const () as usize, &[self.to_int(record.record)?])?;
+        let wanted = self.b.build_int_compare(IntPredicate::NE, self.bits(wanted)?, self.int(0), "wanted")?;
+        let leave = self.split(wanted, "again", "leave")?;
+        let again = self.here();
+        let error = self.ctx.const_struct(&[self.bool_t.const_int(1, false).into(), self.lty(rty).const_zero()], false);
+        self.at(leave);
+        self.b.build_return(Some(&error))?;
+        self.at(again);
+        let function = self.frame().function;
+        let argv = self.array(ptys.len(), "again_args")?;
+        for (i, ty) in ptys.iter().enumerate() {
+            let arg = TV { ty: *ty, v: function.get_nth_param(i as u32 + 1).unwrap() };
+            let boxed = self.boxed(arg)?;
+            self.root(any(boxed))?;
+            self.b.build_store(self.item(argv, i)?, boxed)?;
+        }
+        let args = [self.addr(global), self.int(ptys.len() as u64), self.to_int(argv)?];
+        let result = self.rt(rt::rhom_again as *const () as usize, &args)?;
+        let is_error = self.b.build_int_compare(IntPredicate::EQ, self.tag(result)?, self.int(value::ERROR), "is_error")?;
+        let again_failed = self.split(self.b.build_not(is_error, "fine")?, "fine", "again_failed")?;
+        let fine = self.here();
+        self.at(again_failed);
+        self.b.build_return(Some(&error))?;
+        self.at(fine);
+        // The function may have been defined again with another result type.
+        self.frame().failed = None;
+        let v = self.coerce(any(result), rty, "the result of the call made again by `,restart`", Pos::default())?;
+        let ok = self.typed_result(rty).const_zero();
+        let ok = self.b.build_insert_value(ok, v, 1, "result")?.into_struct_value();
+        self.b.build_return(Some(&ok))?;
+        self.frame().failed = Some(failed);
+        self.at(back);
         Ok(())
     }
 
@@ -1175,6 +1231,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
             roots_at: None,
             narrowed: Vec::new(),
             catches: Vec::new(),
+            failed: None,
         });
         self.at(start);
     }
@@ -1271,6 +1328,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
             let v = typed.get_nth_param(i as u32 + 1).unwrap();
             self.declare(&p.name, TV { ty: ptys[i], v }, p.mutable)?;
         }
+        self.restart_block(ptys, rty)?;
         let result = match &body.kind {
             ExprKind::Let { mutable, pattern, ty, value } if top => {
                 let declared = ty.as_ref().map(|t| self.annotation(t, body.pos)).transpose()?;
@@ -1523,8 +1581,9 @@ impl<'c, 'g> Codegen<'c, 'g> {
         let case = self.prepare(generic, &ptys, rty, id, def, replaces);
         // Known while the body is compiled, so that the function can call itself by its typed entry.
         self.pending = Some(case);
+        self.again = Some(generic.global);
         let made = self.closure(def, &ptys, rty, id);
-        self.pending = None;
+        (self.pending, self.again) = (None, None);
         let f = made?;
         let [tag, bits] = self.words(f)?;
         let defaults = self.values(&defaults)?;

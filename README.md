@@ -62,7 +62,8 @@ still callable from untyped code.
 - Errors carry a line and column, the source line, a hint and a backtrace. At
   the prompt an error stops at a break prompt inside the failing function:
   `,frames`, `,frame N`, `,locals`, any expression or assignment in that frame,
-  `,return EXPR` to go on with a value, `,abort`.
+  `,return EXPR` to go on with a value, `,restart N` to call frame N's
+  function again after you have fixed it, `,abort`.
 - `error("message", "hint")` raises an error of your own, and `assert(n > 0)`
   checks one. `try work() catch e { print(e.message) }` handles any error, the
   language's or the program's, and an error inside `try` never stops at the

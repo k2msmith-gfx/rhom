@@ -593,7 +593,7 @@ Native code does not describe its own frames, so the compiler has to. This is de
 - **Frame records:** a function compiled for debugging links a small record into a per-thread list on entry and unlinks it on return. The record points to a static description (function name, the names and types of its locals, its source) and to the stack slots that hold those locals. Before each call the function stores its current source position in the record.
 - **What that gives:** a backtrace with names and positions, `,locals`, and evaluation of typed-in forms against a frame's slots, including assignment to them.
 - **Errors are raised in place:** the failing operation calls the runtime before anything returns, so the break REPL runs with every frame still present. `,return EXPR` makes that call return the value; `,abort` makes it return the error marker, which unwinds.
-- **Restarting a frame:** the record keeps the arguments the function was called with. `,restart N` unwinds to frame N, which runs again from its entry with those arguments, in the function's current definition.
+- **Restarting a frame:** `,restart N` unwinds to frame N, whose function is called again, as its name defines it now, with the arguments the frame was given (not what its parameters were assigned since). Every error leaving a function defined with `fn name` goes through one block of its own, which asks the runtime whether this frame is the one chosen; if so, it calls the name with the arguments and returns that result, checked against the old result type. So the usual fix is: define the function again at the break prompt, then `,restart 0`. The top level and functions without names cannot be restarted. Restarting costs nothing until an error happens.
 - **Cost and tiers:** a record costs a few stores per call. Code is compiled for debugging by default. The optimised tier and a sealed module keep only the name and position of each frame; their locals are reported as optimised away, and `,debug f` recompiles a function for debugging.
 
 ### Error messages
@@ -662,7 +662,7 @@ The compiler is proposed in Rust on LLVM’s ORC JIT, built in stages that each 
    - When a struct is defined again with other fields, functions compiled for the old one are not recompiled. They reject new instances with a message that says to send the function again. Dependency tracking is stage 7.
    - A function of another module or of the prelude accepts a new definition only if a parameter has the type of a struct of the defining module.
    - `error`, `assert` and `try` are built as in Raising and handling errors. `Error` has the line of the error but not the file.
-   - The break prompt has `,frames`, `,frame`, `,locals`, `,return` and `,abort`. `,restart` and `,debug` are stage 7. Sessions over `--serve` report the error with its backtrace and do not break.
+   - The break prompt has `,frames`, `,frame`, `,locals`, `,return`, `,restart` and `,abort`. `,restart N` is built as in Restarting a frame; `,debug` is stage 7. Sessions over `--serve` report the error with its backtrace and do not break.
    - `std.*` modules do not exist yet; importing one says so.
    - A removed `pub` is reported when an importer is next compiled, not at once.
    How stage 4 was built, and what it left for later:
