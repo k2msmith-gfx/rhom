@@ -1,0 +1,6 @@
+// A turning cube, drawn with the packages `gpu` and `math`.
+package(
+    name: "cube",
+    version: "0.1.0",
+    main: "cube.rhom",
+    needs: ["gpu", "math"])

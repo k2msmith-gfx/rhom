@@ -1040,9 +1040,11 @@ unsafe extern "C" fn builtin_perspective(_: *const Closure, _: u64, argv: *const
         let mut m = [0.0f32; 16];
         m[0] = f / aspect;
         m[5] = f;
-        m[10] = (far + near) / (near - far);
+        // Depth from 0 at near to 1 at far, as WebGPU, Metal, Vulkan and
+        // Direct3D have it, and as glam's `perspective_rh` does.
+        m[10] = far / (near - far);
         m[11] = -1.0;
-        m[14] = 2.0 * far * near / (near - far);
+        m[14] = far * near / (near - far);
         Value::floats(MAT4, &m)
     })
 }
@@ -1053,10 +1055,11 @@ unsafe extern "C" fn builtin_ortho(_: *const Closure, _: u64, argv: *const Value
         let mut m = identity(4).as_floats().to_vec();
         m[0] = 2.0 / (r - l);
         m[5] = 2.0 / (t - b);
-        m[10] = -2.0 / (f - n);
+        // Depth from 0 to 1, as glam's `orthographic_rh` does.
+        m[10] = 1.0 / (n - f);
         m[12] = -(r + l) / (r - l);
         m[13] = -(t + b) / (t - b);
-        m[14] = -(f + n) / (f - n);
+        m[14] = n / (n - f);
         Value::floats(MAT4, &m)
     })
 }
@@ -1240,8 +1243,8 @@ pub fn builtins() -> Vec<Entry> {
         ("rotate", "fn rotate(angle, axis)", "The mat4 that turns points by an angle in radians about an axis.", 2, builtin_rotate),
         ("scale", "fn scale(factor)", "The mat4 that scales points by a number, or by a vec3 of one number per axis.", 1, builtin_scale),
         ("look_at", "fn look_at(eye, target, up)", "The mat4 of a camera at eye that looks at target.", 3, builtin_look_at),
-        ("perspective", "fn perspective(fov, aspect, near, far)", "The mat4 of a perspective view; fov is the vertical angle in radians.", 4, builtin_perspective),
-        ("ortho", "fn ortho(left, right, bottom, top, near, far)", "The mat4 of a view without perspective.", 6, builtin_ortho),
+        ("perspective", "fn perspective(fov, aspect, near, far)", "The mat4 of a perspective view; fov is the vertical angle in radians. Depth goes from 0 at near to 1 at far.", 4, builtin_perspective),
+        ("ortho", "fn ortho(left, right, bottom, top, near, far)", "The mat4 of a view without perspective. Depth goes from 0 at near to 1 at far.", 6, builtin_ortho),
         ("axis_angle", "fn axis_angle(axis, angle)", "The quat that turns by an angle in radians about an axis.", 2, builtin_axis_angle),
         ("conjugate", "fn conjugate(q)", "The quat that turns the other way.", 1, builtin_conjugate),
         ("push", "fn push(array, value)", "Add a value to the end of an array.", 2, builtin_push),

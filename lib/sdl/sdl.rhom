@@ -1,5 +1,5 @@
 // SDL3, the C library for windows and input, as a Rhom module: the part of
-// it that examples/window.rhom and examples/triangle use. Another file says `import sdl` and
+// it that the examples and the package `gpu` use. Another file says `import sdl` and
 // then calls `sdl.SDL_Init(...)`.
 //
 // The names and the numbers are C's own, from SDL's headers, so SDL's
@@ -18,8 +18,25 @@ pub let SDL_SCALEMODE_NEAREST = 0
 pub let SDL_EVENT_QUIT = 256
 pub let SDL_EVENT_WINDOW_CLOSE_REQUESTED = 528
 pub let SDL_EVENT_KEY_DOWN = 768
+pub let SDL_WINDOW_RESIZABLE = 32
+pub let SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED = 519   // the new width and height are numbers 5 and 6
+pub let SDL_EVENT_KEY_UP = 769
+pub let SDL_EVENT_MOUSE_MOTION = 1024               // x and y are floats 7 and 8
+pub let SDL_EVENT_MOUSE_BUTTON_DOWN = 1025          // the button is byte 24
+pub let SDL_EVENT_MOUSE_BUTTON_UP = 1026
+pub let SDL_EVENT_MOUSE_WHEEL = 1027                // the amount is float 7
+pub let SDL_SCANCODE_A = 4                          // the letters follow in order, to Z = 29
+pub let SDL_SCANCODE_1 = 30                         // the digits follow: 1 to 9, then 0 = 39
+pub let SDL_SCANCODE_RETURN = 40
 pub let SDL_SCANCODE_ESCAPE = 41
+pub let SDL_SCANCODE_TAB = 43
 pub let SDL_SCANCODE_SPACE = 44
+pub let SDL_SCANCODE_RIGHT = 79
+pub let SDL_SCANCODE_LEFT = 80
+pub let SDL_SCANCODE_DOWN = 81
+pub let SDL_SCANCODE_UP = 82
+pub let SDL_SCANCODE_LCTRL = 224
+pub let SDL_SCANCODE_LSHIFT = 225
 
 // A struct whose fields have C types is laid out as C lays it out.
 pub struct SDL_Rect { x: i32, y: i32, w: i32, h: i32 }

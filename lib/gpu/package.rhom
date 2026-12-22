@@ -1,0 +1,6 @@
+// Drawing with the graphics card in a few calls: a window, pipelines,
+// meshes and uniforms, over the packages `wgpu` and `sdl`.
+package(
+    name: "gpu",
+    version: "0.1.0",
+    needs: ["sdl", "wgpu"])

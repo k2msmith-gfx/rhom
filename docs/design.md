@@ -112,7 +112,7 @@ Typing is gradual: code with no annotations is fully dynamic, and annotations bu
 - **Dynamic by default:** an unannotated value has type `any`, a tagged value that carries its type at run time.
 - **Annotations are checked, not trusted:** a typed parameter is verified when a dynamic caller enters the function. A wrong type is an error, never undefined behaviour.
 - **Unboxed inside:** once checked, typed values live in registers and on the stack with no tags and no allocation.
-- **Local inference:** `let n = normalize(v)` takes its type from the right-hand side, so annotations are mostly needed only on parameters and struct fields. A `var` with no annotation is `any`, because it may later be assigned a value of another type; `var i: int = 0` makes it an unboxed int.
+- **Local inference:** `let n = normalize(v)` takes its type from the right-hand side, so annotations are mostly needed only on parameters and struct fields. A `var` with no annotation takes the type of its first value too, so `var i = 0` is an unboxed int; `var x: any = 0` may later hold a value of another type.
 - **Numbers at a boundary:** an `int` given where a `float` is declared is converted, so `area(2)` works for `fn area(r: float)`. No other conversion is implicit.
 - **Errors before running:** where the types on both sides of an operator are known and no definition fits, as in `1 + "a"`, the form is rejected when it is compiled.
 - **Scalar types:** `i8` to `i64`, `u8` to `u64`, `f32`, `f64`, `bool`, plus `int` (i64) and `float` (f64) as the everyday names.
@@ -305,12 +305,23 @@ package(
 
 - **Parts:** `name` is required; `main` is the file that `import name` loads and that `rhom run` starts with (without it, the package's name with `.rhom`); `version` is recorded and not yet compared.
 - **Needs:** a need without a `/` is a package that comes with Rhom, as Odin's vendor collection does. A need with a `/` is the directory of another package, from the directory of the package file. Nothing is fetched from a network and there is no lock file.
-- **Bundled packages** are in `lib/`: `sdl` and `wgpu` today. They are looked for in `$RHOM_HOME/lib`, then near the `rhom` program (`../lib/rhom`, `../share/rhom/lib`), then where Rhom was built.
+- **Bundled packages** are in `lib/`: `gpu`, `math`, `sdl` and `wgpu` today. They are looked for in `$RHOM_HOME/lib`, then near the `rhom` program (`../lib/rhom`, `../share/rhom/lib`), then where Rhom was built.
 - **Imports:** in `import a.b.c`, if `a` is a package that the importer's package needs, the module is `b/c.rhom` beside that package's main file, and `import a` is the main file. Otherwise it is a file of the importer's own package, and for the program also a file in a directory of `RHOM_PATH`.
 - **Module names:** a module inside a package is known in the image as `package.module`, whoever imports it, so the program's own `mesh` and the `mesh` of `shapes` are two modules.
 - **Only what is named:** a program with a package file can import only the packages its file names; the report for another says which line to add. A single file with no package file can import any bundled package, so a first program needs no project.
 - **Commands:** `rhom run DIR` (or `rhom run` inside it) runs a package; a file inside a package belongs to it. `rhom new NAME` makes a package that runs. `rhom packages` lists the bundled ones.
 - **Not built:** fetching from git, version requirements, and a way to install the bundled packages outside the source tree other than `RHOM_HOME`.
+
+### The packages `math` and `gpu`
+
+Both are written in Rhom and come with it.
+
+- **`math`** adds the rest of glam's vocabulary to the built-in types, with glam's names: `from_translation`, `from_scale`, `from_rotation_x/y/z`, `from_axis_angle`, `from_quat`, `from_scale_rotation_translation` and its inverse, `look_at_rh`, `look_to_rh`, `perspective_rh` and its `_lh`, `_gl` and infinite forms, `orthographic_rh`, `transform_point3`, `transform_vector3`, `project_point3`, and for quaternions `quat_from_*`, `quat_to_axis_angle`, `slerp` and `lerp`. A method of glam's `Quat` has `quat_` before its name where a `Mat4` function has the same one.
+- **Checked against glam:** `lib/math/glam.txt` is what glam 0.30 prints for a set of inputs (`tools/glam_reference.rs`), and the test `math_agrees_with_glam` gives Rhom the same inputs. The built-in transforms are in that test too.
+- **`gpu`** is a layer over `wgpu` and `sdl` for one window: `open`, `running`, `close`; `pipeline(shader, attributes: [3, 3], uniforms: [u])`; `mesh(numbers, indices: ...)`; `uniform(bytes)` and `write(u, value)`; `begin`, `draw`, `end`; `key`, `button`, `mouse`, `wheel`, `time`, `step`, `aspect`; `capture` for the picture as an image. Its state is in the module's `var`s, since a struct is a value and there is one window.
+- **A vertex** is a row of floats, and `attributes` gives the count of each part. A uniform struct is written with `pack`, so its fields should be `mat4`, `vec4` and `f32`: a `vec3` field takes 12 bytes in C and 16 in WGSL.
+- **Mistakes:** wgpu-native reports a mistake through a callback and then hands back something unusable, and it ends the process if such a thing is submitted. `gpu` notes the callback, returns `none` from `pipeline` and `bindings`, and leaves out a picture whose commands were refused.
+- **Not built:** textures and samplers, more than one vertex buffer, instance attributes, several windows, and giving back one pipeline or mesh before `close`. Resizing the window is written and has not been tried. The Linux surface lines have never been run.
 
 ### Modules in the live image
 
@@ -410,6 +421,7 @@ Vector and matrix types are part of the language, not a library, so the compiler
 - **Scalar maths:** `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sqrt`, `pow`, `exp`, `log`, `abs`, `min`, `max`, `floor`, `ceil`, `round`, and the constants `PI` and `TAU`. Angles are in radians; `radians(d)` and `degrees(r)` convert. These are in the prelude, so they need no import.
 - **Intrinsic and ordinary at once:** a maths function is an ordinary function value that can be stored and passed. Where the compiler knows the argument is a number, it replaces the call with the machine instruction or LLVM intrinsic, so `sin(x)` in typed code costs no call.
 - **Transforms:** `translate`, `rotate`, `scale`, `look_at`, `perspective`, `ortho` return `mat4`.
+- **Conventions, which are glam's:** a vector is a column and a matrix stands on its left, so in `translate(t) * rotate(a, axis) * scale(s)` the scale reaches the object first. A matrix is stored column by column. The space is right-handed with the camera looking along -z, and depth goes from 0 at `near` to 1 at `far`, as WebGPU, Metal, Vulkan and Direct3D have it (not OpenGL's -1 to 1).
 - **Buffers:** `[vec3]` and `[Vertex]` are contiguous packed arrays, ready to pass to a GPU or an image writer without copying.
 - **Standard library:** `image` (read, write, pixel access) and `window` (a software framebuffer with input events). GPU access is an optional module, so the core has no graphics dependencies.
 

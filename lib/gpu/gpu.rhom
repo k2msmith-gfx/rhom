@@ -1,0 +1,954 @@
+// Drawing with the graphics card, in a few calls. This package opens a
+// window with SDL3 and draws in it through WebGPU, and hides the long
+// descriptions that WebGPU itself asks for. A whole program:
+//
+//     import gpu
+//
+//     let shader = """
+//         @vertex fn vertex(@location(0) at: vec3f) -> @builtin(position) vec4f {
+//             return vec4f(at, 1.0);
+//         }
+//         @fragment fn fragment() -> @location(0) vec4f {
+//             return vec4f(1.0, 0.5, 0.2, 1.0);
+//         }
+//         """
+//
+//     fn main() {
+//         if !gpu.open("Triangle", 640, 480) { return }
+//         let pipeline = gpu.pipeline(shader, attributes: [3])
+//         let triangle = gpu.mesh([0, 0.7, 0,  -0.6, -0.5, 0,  0.6, -0.5, 0])
+//         while gpu.running() {
+//             if gpu.begin() {
+//                 gpu.draw(pipeline, triangle)
+//                 gpu.end()
+//             }
+//         }
+//         gpu.close()
+//     }
+//
+// The words:
+//
+// - A SHADER is the program for the graphics card, written in WGSL.
+// - A PIPELINE is a shader made ready, with the shape of the vertices it reads.
+// - A MESH is a list of vertices on the card. Each vertex is a row of
+//   numbers, and `attributes` says how the row divides: `[3, 3]` is a
+//   position of three numbers, then a colour of three.
+// - A UNIFORM is a value that the program sets and every vertex of a draw
+//   reads: a matrix, a colour, the time.
+//
+// There is one window. Everything made here is given back by `close`.
+// A mistake that WebGPU finds, such as one in a shader, is printed.
+//
+// When this is not enough, the package `wgpu` has all of WebGPU, and
+// `device()` and `queue()` here give what its functions need.
+
+import sdl
+import wgpu
+
+// Keys, for `key`. The letters and the digits are in order: `KEY_A + 2` is C.
+pub let KEY_A = 4
+pub let KEY_B = 5
+pub let KEY_C = 6
+pub let KEY_D = 7
+pub let KEY_E = 8
+pub let KEY_F = 9
+pub let KEY_G = 10
+pub let KEY_H = 11
+pub let KEY_I = 12
+pub let KEY_J = 13
+pub let KEY_K = 14
+pub let KEY_L = 15
+pub let KEY_M = 16
+pub let KEY_N = 17
+pub let KEY_O = 18
+pub let KEY_P = 19
+pub let KEY_Q = 20
+pub let KEY_R = 21
+pub let KEY_S = 22
+pub let KEY_T = 23
+pub let KEY_U = 24
+pub let KEY_V = 25
+pub let KEY_W = 26
+pub let KEY_X = 27
+pub let KEY_Y = 28
+pub let KEY_Z = 29
+pub let KEY_1 = 30
+pub let KEY_0 = 39
+pub let KEY_RETURN = 40
+pub let KEY_ESCAPE = 41
+pub let KEY_TAB = 43
+pub let KEY_SPACE = 44
+pub let KEY_RIGHT = 79
+pub let KEY_LEFT = 80
+pub let KEY_DOWN = 81
+pub let KEY_UP = 82
+pub let KEY_CONTROL = 224
+pub let KEY_SHIFT = 225
+
+pub struct Pipeline { handle, stride, bindings }
+pub struct Mesh { buffer, bytes, indices, count }
+pub struct Uniform { buffer, bytes }
+
+// The window and the card. `none` while no window is open.
+var window = none
+var metal = none
+var instance = none
+var surface = none
+var adapter = none
+var card = none
+var line = none
+var format = 0
+var can_copy = false
+var wide = 0
+var high = 0
+var depth = none
+var depth_view = none
+
+// Input and time.
+var event = none
+var scratch = none
+var keys = none
+var buttons = none
+var mouse_x = 0.0
+var mouse_y = 0.0
+var wheel_turned = 0.0
+var closing = false
+var escape = true
+var began = 0
+var now = 0.0
+var took = 0.0
+var count = 0
+
+// The picture that is being drawn, between `begin` and `end`.
+var target = none
+var view = none
+var encoder = none
+var pass = none
+var sent = false
+
+// What `close` gives back.
+var pipelines = []
+var groups = []
+var buffers = []
+var textures = []
+
+// For `model`: its pipeline, and a white texture for parts that have none.
+var model_pipeline = none
+var white = none
+
+fn say(text) {
+    print("gpu: " ++ text)
+}
+
+// WebGPU reports a mistake by calling this, at once. What it then hands
+// back is not `none` but a thing that cannot be used, so `refused` is how
+// the functions here know.
+var refused = false
+
+fn on_error(device, kind, message, a, b) {
+    refused = true
+    print("WebGPU: " ++ wgpu.wgpu_text(message))
+}
+
+// The window
+
+fn window_source() {
+    "The window as WebGPU wants it described, which differs from system to system."
+    let driver = sdl.SDL_GetCurrentVideoDriver()
+    if driver == "cocoa" {
+        metal = sdl.SDL_Metal_CreateView(window)
+        return wgpu.WGPUSurfaceSourceMetalLayer(layer: sdl.SDL_Metal_GetLayer(metal))
+    }
+    // UNTESTED: the two Linux cases are written from SDL's and WebGPU's
+    // headers and have never been run.
+    let properties = sdl.SDL_GetWindowProperties(window)
+    if driver == "wayland" {
+        return wgpu.WGPUSurfaceSourceWaylandSurface(
+            display: sdl.SDL_GetPointerProperty(properties, "SDL.window.wayland.display", none),
+            surface: sdl.SDL_GetPointerProperty(properties, "SDL.window.wayland.surface", none))
+    }
+    if driver == "x11" {
+        return wgpu.WGPUSurfaceSourceXlibWindow(
+            display: sdl.SDL_GetPointerProperty(properties, "SDL.window.x11.display", none),
+            window: sdl.SDL_GetNumberProperty(properties, "SDL.window.x11.window", 0))
+    }
+    none
+}
+
+fn configure() {
+    "Tell the surface the size of the window, and make a depth buffer of that size."
+    var usage = wgpu.WGPUTextureUsage_RenderAttachment
+    if can_copy { usage = usage + wgpu.WGPUTextureUsage_CopySrc }
+    wgpu.wgpuSurfaceConfigure(surface, wgpu.WGPUSurfaceConfiguration(
+        device: card,
+        format: format,
+        usage: usage,
+        width: wide,
+        height: high,
+        presentMode: wgpu.WGPUPresentMode_Fifo))
+    if depth != none {
+        wgpu.wgpuTextureViewRelease(depth_view)
+        wgpu.wgpuTextureRelease(depth)
+    }
+    depth = wgpu.wgpuDeviceCreateTexture(card, wgpu.WGPUTextureDescriptor(
+        usage: wgpu.WGPUTextureUsage_RenderAttachment,
+        dimension: wgpu.WGPUTextureDimension_2D,
+        size: wgpu.WGPUExtent3D(width: wide, height: high),
+        format: wgpu.WGPUTextureFormat_Depth24Plus))
+    depth_view = wgpu.wgpuTextureCreateView(depth, none)
+}
+
+fn give_up(why) {
+    say(why)
+    close()
+    false
+}
+
+pub fn open(title, width, height, resizable = true) {
+    "Open the window and get the graphics card ready. True if it worked; if not, the reason is printed."
+    if window != none {
+        say("a window is already open; call `gpu.close()` before opening another")
+        return false
+    }
+    if !sdl.SDL_Init(sdl.SDL_INIT_VIDEO) {
+        say("SDL would not start: " ++ sdl.SDL_GetError())
+        return false
+    }
+    var flags = sdl.SDL_WINDOW_HIGH_PIXEL_DENSITY
+    if sdl.SDL_GetCurrentVideoDriver() == "cocoa" { flags = flags + sdl.SDL_WINDOW_METAL }
+    if resizable { flags = flags + sdl.SDL_WINDOW_RESIZABLE }
+    window = sdl.SDL_CreateWindow(title, width, height, flags)
+    if window == none {
+        let why = sdl.SDL_GetError()
+        sdl.SDL_Quit()
+        say("the window could not be opened: " ++ why)
+        return false
+    }
+    let source = window_source()
+    if source == none {
+        return give_up("this package does not know how to give a window of the kind \"" ++ sdl.SDL_GetCurrentVideoDriver() ++ "\" to WebGPU")
+    }
+    instance = wgpu.wgpuCreateInstance(none)
+    surface = wgpu.wgpuInstanceCreateSurface(instance, wgpu.WGPUSurfaceDescriptor(nextInChain: source))
+
+    // The adapter is the graphics card, and the device is this program's use of it.
+    let at_once = wgpu.WGPUCallbackMode_AllowProcessEvents
+    wgpu.wgpuInstanceRequestAdapter(instance,
+        wgpu.WGPURequestAdapterOptions(powerPreference: wgpu.WGPUPowerPreference_HighPerformance, compatibleSurface: surface),
+        wgpu.WGPURequestAdapterCallbackInfo(mode: at_once, callback: fn(status, found, message, a, b) { adapter = found }))
+    if adapter == none { return give_up("WebGPU found no graphics card to draw with") }
+    wgpu.wgpuAdapterRequestDevice(adapter,
+        wgpu.WGPUDeviceDescriptor(uncapturedErrorCallbackInfo: wgpu.WGPUUncapturedErrorCallbackInfo(callback: on_error)),
+        wgpu.WGPURequestDeviceCallbackInfo(mode: at_once, callback: fn(status, made, message, a, b) { card = made }))
+    if card == none { return give_up("the graphics card would not start") }
+    line = wgpu.wgpuDeviceGetQueue(card)
+
+    // What the surface can do: the first format is the one it prefers.
+    let can = alloc(size_of(wgpu.WGPUSurfaceCapabilities))
+    wgpu.wgpuSurfaceGetCapabilities(surface, adapter, can)
+    let found = read_struct(can, wgpu.WGPUSurfaceCapabilities, 0)
+    format = read_i32(found.formats, 0)
+    can_copy = found.usages % 2 == 1
+    wgpu.wgpuSurfaceCapabilitiesFreeMembers(found)
+    free(can)
+
+    event = alloc(128)
+    scratch = alloc(64)
+    keys = alloc(512)
+    buttons = alloc(8)
+    sdl.SDL_GetWindowSizeInPixels(window, scratch, offset(scratch, 4))
+    wide = read_i32(scratch, 0)
+    high = read_i32(scratch, 1)
+    configure()
+
+    closing = false
+    began = sdl.SDL_GetTicks()
+    now = 0.0
+    took = 0.0
+    count = 0
+    true
+}
+
+pub fn close() {
+    "Close the window and give back everything that was made."
+    if window == none { return none }
+    if pass != none { end() }
+    if card != none {
+        for group in groups { wgpu.wgpuBindGroupRelease(group) }
+        for buffer in buffers { wgpu.wgpuBufferRelease(buffer) }
+        for made in pipelines { wgpu.wgpuRenderPipelineRelease(made) }
+        for t in textures {
+            wgpu.wgpuSamplerRelease(t.sampler)
+            wgpu.wgpuTextureViewRelease(t.view)
+            wgpu.wgpuTextureDestroy(t.handle)
+            wgpu.wgpuTextureRelease(t.handle)
+        }
+        if depth != none {
+            wgpu.wgpuTextureViewRelease(depth_view)
+            wgpu.wgpuTextureRelease(depth)
+        }
+        wgpu.wgpuSurfaceUnconfigure(surface)
+        wgpu.wgpuQueueRelease(line)
+        wgpu.wgpuDeviceRelease(card)
+    }
+    if adapter != none { wgpu.wgpuAdapterRelease(adapter) }
+    if surface != none { wgpu.wgpuSurfaceRelease(surface) }
+    if instance != none { wgpu.wgpuInstanceRelease(instance) }
+    if metal != none { sdl.SDL_Metal_DestroyView(metal) }
+    sdl.SDL_DestroyWindow(window)
+    sdl.SDL_Quit()
+    if event != none {
+        free(event)
+        free(scratch)
+        free(keys)
+        free(buttons)
+    }
+    groups = []
+    buffers = []
+    pipelines = []
+    textures = []
+    model_pipeline = none
+    white = none
+    wide = 0
+    high = 0
+    depth = none
+    depth_view = none
+    line = none
+    card = none
+    adapter = none
+    surface = none
+    instance = none
+    metal = none
+    event = none
+    scratch = none
+    keys = none
+    buttons = none
+    window = none
+    none
+}
+
+fn resized(width, height) {
+    if width < 1 || height < 1 || (width == wide && height == high) { return none }
+    wide = width
+    high = height
+    configure()
+}
+
+pub fn running() {
+    "Call once for every picture: it reads the keys and the mouse, and is false once the window is to close."
+    if window == none || card == none { return false }
+    wheel_turned = 0.0
+    while sdl.SDL_PollEvent(event) {
+        let kind = read_i32(event, 0)
+        if kind == sdl.SDL_EVENT_QUIT || kind == sdl.SDL_EVENT_WINDOW_CLOSE_REQUESTED {
+            closing = true
+        } else if kind == sdl.SDL_EVENT_KEY_DOWN || kind == sdl.SDL_EVENT_KEY_UP {
+            let code = read_i32(event, 6)
+            let down = kind == sdl.SDL_EVENT_KEY_DOWN
+            if code >= 0 && code < 512 { write_u8(keys, code, if down { 1 } else { 0 }) }
+            if down && escape && code == KEY_ESCAPE { closing = true }
+        } else if kind == sdl.SDL_EVENT_MOUSE_MOTION {
+            mouse_x = read_f32(event, 7)
+            mouse_y = read_f32(event, 8)
+        } else if kind == sdl.SDL_EVENT_MOUSE_BUTTON_DOWN || kind == sdl.SDL_EVENT_MOUSE_BUTTON_UP {
+            let which = read_u8(event, 24)
+            if which < 8 { write_u8(buttons, which, if kind == sdl.SDL_EVENT_MOUSE_BUTTON_DOWN { 1 } else { 0 }) }
+        } else if kind == sdl.SDL_EVENT_MOUSE_WHEEL {
+            wheel_turned = wheel_turned + read_f32(event, 7)
+        } else if kind == sdl.SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED {
+            resized(read_i32(event, 5), read_i32(event, 6))
+        }
+    }
+    let at = (sdl.SDL_GetTicks() - began) / 1000.0
+    took = at - now
+    now = at
+    count = count + 1
+    !closing
+}
+
+pub fn stop() {
+    "Make `running` false from now on, as closing the window does."
+    closing = true
+}
+
+pub fn escape_closes(yes) {
+    "Whether the Esc key closes the window. It does unless this is given false."
+    escape = yes
+}
+
+pub fn time() {
+    "Seconds since the window opened, as of the last `running`."
+    now
+}
+
+pub fn step() {
+    "Seconds between the last two pictures: multiply a speed by it to move evenly."
+    took
+}
+
+pub fn frame() {
+    "How many pictures have been started: the number of times `running` was called."
+    count
+}
+
+pub fn width() {
+    "The width of the window in pixels."
+    wide
+}
+
+pub fn height() {
+    "The height of the window in pixels."
+    high
+}
+
+pub fn aspect() {
+    "Width divided by height, which a perspective matrix asks for."
+    if high == 0 { 1.0 } else { float(wide) / high }
+}
+
+pub fn title(text) {
+    "Change the title of the window."
+    if window != none { sdl.SDL_SetWindowTitle(window, text) }
+    none
+}
+
+pub fn key(code) {
+    "Whether a key is held down: `gpu.key(gpu.KEY_W)`."
+    keys != none && code >= 0 && code < 512 && read_u8(keys, code) == 1
+}
+
+pub fn mouse() {
+    "Where the mouse is, as a vec2 from (0, 0) at the top left of the window."
+    vec2(mouse_x, mouse_y)
+}
+
+pub fn button(which) {
+    "Whether a mouse button is held down: 1 is the left one, 2 the middle, 3 the right."
+    buttons != none && which >= 0 && which < 8 && read_u8(buttons, which) == 1
+}
+
+pub fn wheel() {
+    "How far the wheel turned since the picture before, positive away from you."
+    wheel_turned
+}
+
+pub fn device() {
+    "The WebGPU device, for the functions of the package `wgpu`."
+    card
+}
+
+pub fn queue() {
+    "The WebGPU queue, for the functions of the package `wgpu`."
+    line
+}
+
+pub fn surface_format() {
+    "The WebGPU texture format of the window."
+    format
+}
+
+// Pipelines
+
+pub fn pipeline(shader, attributes = [], uniforms = [], vertex = "vertex", fragment = "fragment",
+                depth = true, cull = false, blend = false, lines = false) {
+    "Make a shader ready to draw with. `attributes` says how the numbers of a vertex divide, as in `[3, 3]`; `uniforms` (and textures) are bound in their order, from @binding(0)."
+    if card == none {
+        say("open the window with `gpu.open` before making a pipeline")
+        return none
+    }
+    // Where each attribute starts in a vertex: one float is four bytes.
+    var stride = 0
+    var parts = []
+    for i in 0..attributes.len {
+        let n = attributes[i]
+        if n < 1 || n > 4 {
+            say("an attribute is 1, 2, 3 or 4 numbers, but `attributes` has " ++ str(n))
+            return none
+        }
+        push(parts, wgpu.WGPUVertexAttribute(format: wgpu.WGPUVertexFormat_Float32 + n - 1, offset: stride, shaderLocation: i))
+        stride = stride + n * 4
+    }
+    let packed = if parts.len > 0 { pack(parts) } else { none }
+    let layout = wgpu.WGPUVertexBufferLayout(
+        stepMode: wgpu.WGPUVertexStepMode_Vertex,
+        arrayStride: stride,
+        attributeCount: parts.len,
+        attributes: packed)
+    let mixing = if blend {
+        wgpu.WGPUBlendState(
+            color: wgpu.WGPUBlendComponent(operation: wgpu.WGPUBlendOperation_Add, srcFactor: wgpu.WGPUBlendFactor_SrcAlpha, dstFactor: wgpu.WGPUBlendFactor_OneMinusSrcAlpha),
+            alpha: wgpu.WGPUBlendComponent(operation: wgpu.WGPUBlendOperation_Add, srcFactor: wgpu.WGPUBlendFactor_One, dstFactor: wgpu.WGPUBlendFactor_OneMinusSrcAlpha))
+    } else {
+        none
+    }
+    let always = wgpu.WGPUStencilFaceState(compare: wgpu.WGPUCompareFunction_Always, failOp: 1, depthFailOp: 1, passOp: 1)
+    refused = false
+    let code = wgpu.wgpuDeviceCreateShaderModule(card, wgpu.WGPUShaderModuleDescriptor(
+        nextInChain: wgpu.WGPUShaderSourceWGSL(code: wgpu.wgpu_view(shader))))
+    let handle = wgpu.wgpuDeviceCreateRenderPipeline(card, wgpu.WGPURenderPipelineDescriptor(
+        vertex: wgpu.WGPUVertexState(
+            module: code,
+            entryPoint: wgpu.wgpu_view(vertex),
+            bufferCount: if stride > 0 { 1 } else { 0 },
+            buffers: layout),
+        primitive: wgpu.WGPUPrimitiveState(
+            topology: if lines { wgpu.WGPUPrimitiveTopology_LineList } else { wgpu.WGPUPrimitiveTopology_TriangleList },
+            frontFace: wgpu.WGPUFrontFace_CCW,
+            cullMode: if cull { wgpu.WGPUCullMode_Back } else { wgpu.WGPUCullMode_None }),
+        depthStencil: wgpu.WGPUDepthStencilState(
+            format: wgpu.WGPUTextureFormat_Depth24Plus,
+            depthWriteEnabled: if depth { wgpu.WGPUOptionalBool_True } else { wgpu.WGPUOptionalBool_False },
+            depthCompare: if depth { wgpu.WGPUCompareFunction_Less } else { wgpu.WGPUCompareFunction_Always },
+            stencilFront: always,
+            stencilBack: always),
+        fragment: wgpu.WGPUFragmentState(
+            module: code,
+            entryPoint: wgpu.wgpu_view(fragment),
+            targetCount: 1,
+            targets: wgpu.WGPUColorTargetState(format: format, blend: mixing))))
+    wgpu.wgpuShaderModuleRelease(code)
+    if packed != none { free(packed) }
+    if handle != none { push(pipelines, handle) }
+    if handle == none || refused {
+        say("the pipeline could not be made; the message from WebGPU above says why")
+        return none
+    }
+    let made = Pipeline(handle, stride, none)
+    if uniforms.len == 0 { return made }
+    let group = bindings(made, uniforms)
+    if group == none { none } else { Pipeline(handle, stride, group) }
+}
+
+pub fn bindings(pipeline, uniforms) {
+    "Uniforms and textures for one draw, when a pipeline draws several things that each have their own: the third value of `draw`. They are bound in their order from @binding(0); a texture takes two places, the texture and its sampler."
+    if pipeline == none || uniforms.len == 0 { return none }
+    var entries: any = []
+    for u in uniforms {
+        if u == none {
+            say("one of the uniforms is `none`; was it made before `gpu.open`?")
+            return none
+        }
+        entries = entries ++ entries_of(u, entries.len)
+    }
+    let packed = pack(entries)
+    refused = false
+    let layout = wgpu.wgpuRenderPipelineGetBindGroupLayout(pipeline.handle, 0)
+    let group = wgpu.wgpuDeviceCreateBindGroup(card, wgpu.WGPUBindGroupDescriptor(
+        layout: layout,
+        entryCount: entries.len,
+        entries: packed))
+    wgpu.wgpuBindGroupLayoutRelease(layout)
+    free(packed)
+    if group != none { push(groups, group) }
+    if group == none || refused {
+        say("the uniforms do not fit the shader; the message from WebGPU above says why")
+        return none
+    }
+    group
+}
+
+// Meshes
+
+fn buffer_of(p, bytes, usage) {
+    // A buffer's size is a whole number of 4 bytes.
+    let size = (bytes + 3) / 4 * 4
+    let buffer = wgpu.wgpuDeviceCreateBuffer(card, wgpu.WGPUBufferDescriptor(usage: usage + wgpu.WGPUBufferUsage_CopyDst, size: size))
+    if buffer != none {
+        if p != none { wgpu.wgpuQueueWriteBuffer(line, buffer, 0, p, bytes) }
+        push(buffers, buffer)
+    }
+    buffer
+}
+
+fn index_buffer(indices) {
+    let p = alloc(indices.len * 4)
+    for i in 0..indices.len { write_i32(p, i, indices[i]) }
+    let buffer = buffer_of(p, indices.len * 4, wgpu.WGPUBufferUsage_Index)
+    free(p)
+    buffer
+}
+
+pub fn mesh(numbers, indices = none) {
+    "Put vertices on the card: `numbers` is every vertex's numbers, one vertex after another. With `indices`, each three of them name the vertices of a triangle."
+    if card == none {
+        say("open the window with `gpu.open` before making a mesh")
+        return none
+    }
+    let p = alloc(numbers.len * 4)
+    for i in 0..numbers.len { write_f32(p, i, numbers[i]) }
+    let made = mesh_from(p, numbers.len * 4, indices)
+    free(p)
+    made
+}
+
+pub fn mesh_from(p, bytes, indices = none) {
+    "As `mesh`, from memory that already holds the vertices as C floats: `gpu.mesh_from(points.ptr, points.bytes)` for an array of vec3."
+    if card == none {
+        say("open the window with `gpu.open` before making a mesh")
+        return none
+    }
+    let buffer = buffer_of(p, bytes, wgpu.WGPUBufferUsage_Vertex)
+    if indices == none { Mesh(buffer, bytes, none, 0) } else { Mesh(buffer, bytes, index_buffer(indices), indices.len) }
+}
+
+pub fn vertices(count) {
+    "A mesh of `count` vertices with no numbers, for a shader that works its vertices out from their index."
+    Mesh(none, 0, none, count)
+}
+
+// Uniforms
+
+pub fn uniform(bytes) {
+    "Room on the card for a value that a shader reads: 64 bytes for a mat4, 16 for a vec4, `size_of(Scene)` for a struct."
+    if card == none {
+        say("open the window with `gpu.open` before making a uniform")
+        return none
+    }
+    // WGSL rounds the size of a uniform up to 16 bytes.
+    let size = (bytes + 15) / 16 * 16
+    Uniform(buffer_of(none, size, wgpu.WGPUBufferUsage_Uniform), size)
+}
+
+pub fn write_bytes(to, p, bytes) {
+    "Set a uniform from memory."
+    if to == none || card == none { return none }
+    if bytes > to.bytes {
+        say("this value takes " ++ str(bytes) ++ " bytes, but the uniform was made with " ++ str(to.bytes) ++ "; make it larger with `gpu.uniform`")
+        return none
+    }
+    wgpu.wgpuQueueWriteBuffer(line, to.buffer, 0, p, bytes)
+    none
+}
+
+pub fn write(to, value: mat4) {
+    "Set a uniform: to a mat4, a vec4, a vec3, a vec2, a number, or a struct whose fields have C types."
+    write_bytes(to, value.ptr, 64)
+}
+
+pub fn write(to, value: vec4) { write_bytes(to, value.ptr, 16) }
+
+pub fn write(to, value: vec3) { write_bytes(to, value.ptr, 12) }
+
+pub fn write(to, value: vec2) { write_bytes(to, value.ptr, 8) }
+
+pub fn write(to, value: float) {
+    if scratch == none { return none }
+    write_f32(scratch, 0, value)
+    write_bytes(to, scratch, 4)
+}
+
+pub fn write(to, value) {
+    // A struct, laid out as C lays it out, which is how WGSL does for
+    // fields of mat4x4f, vec4f and f32.
+    let p = pack(value)
+    write_bytes(to, p, size_of(value))
+    free(p)
+    none
+}
+
+// A picture
+
+pub fn begin(clear = vec4(0, 0, 0, 1)) {
+    "Start a picture, cleared to a colour. False when the window has nothing to draw in just now; then skip the picture."
+    if card == none { return false }
+    if pass != none {
+        say("`gpu.begin` was called twice without `gpu.end` between")
+        return false
+    }
+    if wide < 1 || high < 1 { return false }
+    wgpu.wgpuSurfaceGetCurrentTexture(surface, scratch)
+    let current = read_struct(scratch, wgpu.WGPUSurfaceTexture, 0)
+    if current.status > wgpu.WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal {
+        // The window changed under the surface: set it up again for the next picture.
+        if current.texture != none { wgpu.wgpuTextureRelease(current.texture) }
+        configure()
+        return false
+    }
+    target = current.texture
+    view = wgpu.wgpuTextureCreateView(target, none)
+    encoder = wgpu.wgpuDeviceCreateCommandEncoder(card, none)
+    pass = wgpu.wgpuCommandEncoderBeginRenderPass(encoder, wgpu.WGPURenderPassDescriptor(
+        colorAttachmentCount: 1,
+        colorAttachments: wgpu.WGPURenderPassColorAttachment(
+            view: view,
+            loadOp: wgpu.WGPULoadOp_Clear,
+            storeOp: wgpu.WGPUStoreOp_Store,
+            clearValue: wgpu.WGPUColor(r: clear.x, g: clear.y, b: clear.z, a: clear.w)),
+        depthStencilAttachment: wgpu.WGPURenderPassDepthStencilAttachment(
+            view: depth_view,
+            depthLoadOp: wgpu.WGPULoadOp_Clear,
+            depthStoreOp: wgpu.WGPUStoreOp_Store,
+            depthClearValue: 1.0)))
+    sent = false
+    true
+}
+
+pub fn draw(pipeline, mesh, bindings = none, instances = 1) {
+    "Draw a mesh with a pipeline, between `begin` and `end`. Without `bindings` the pipeline's own uniforms are used."
+    if pass == none {
+        say("`gpu.draw` goes between `gpu.begin` and `gpu.end`")
+        return none
+    }
+    if pipeline == none || mesh == none { return none }
+    wgpu.wgpuRenderPassEncoderSetPipeline(pass, pipeline.handle)
+    let group = if bindings != none { bindings } else { pipeline.bindings }
+    if group != none { wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 0, group, 0, none) }
+    if mesh.buffer != none {
+        if pipeline.stride == 0 {
+            say("this mesh has numbers, but the pipeline was made without `attributes` to say how they divide")
+            return none
+        }
+        wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, 0, mesh.buffer, 0, mesh.bytes)
+    } else if pipeline.stride > 0 {
+        say("the pipeline reads vertices with numbers, but this mesh has none: make it with `gpu.mesh`")
+        return none
+    }
+    if mesh.indices != none {
+        wgpu.wgpuRenderPassEncoderSetIndexBuffer(pass, mesh.indices, wgpu.WGPUIndexFormat_Uint32, 0, mesh.count * 4)
+        wgpu.wgpuRenderPassEncoderDrawIndexed(pass, mesh.count, instances, 0, 0, 0)
+    } else {
+        let n = if mesh.buffer != none { mesh.bytes / pipeline.stride } else { mesh.count }
+        wgpu.wgpuRenderPassEncoderDraw(pass, n, instances, 0, 0)
+    }
+    none
+}
+
+fn finish_pass() {
+    wgpu.wgpuRenderPassEncoderEnd(pass)
+    wgpu.wgpuRenderPassEncoderRelease(pass)
+    pass = none
+}
+
+fn send() {
+    // The commands go to the card as a list of one.
+    refused = false
+    let command = wgpu.wgpuCommandEncoderFinish(encoder, none)
+    sent = true
+    if refused {
+        // WebGPU found a mistake in the draws. Sending them on would end
+        // the program, so this picture is left out.
+        say("this picture was not drawn; the message from WebGPU above says why")
+        if command != none { wgpu.wgpuCommandBufferRelease(command) }
+        return false
+    }
+    write_ptr(scratch, 0, command)
+    wgpu.wgpuQueueSubmit(line, 1, scratch)
+    wgpu.wgpuCommandBufferRelease(command)
+    true
+}
+
+pub fn capture() {
+    "The picture drawn so far, as an image whose colours are the ones on the screen. Call it after the draws and before `gpu.end`."
+    if pass == none {
+        say("`gpu.capture` goes after the draws and before `gpu.end`")
+        return none
+    }
+    if !can_copy {
+        say("this window's pictures cannot be copied back from the card")
+        return none
+    }
+    finish_pass()
+    // WebGPU wants every row to be a whole number of 256 bytes.
+    let row = (wide * 4 + 255) / 256 * 256
+    let bytes = row * high
+    let buffer = wgpu.wgpuDeviceCreateBuffer(card, wgpu.WGPUBufferDescriptor(
+        usage: wgpu.WGPUBufferUsage_CopyDst + wgpu.WGPUBufferUsage_MapRead, size: bytes))
+    wgpu.wgpuCommandEncoderCopyTextureToBuffer(encoder,
+        wgpu.WGPUTexelCopyTextureInfo(texture: target, aspect: wgpu.WGPUTextureAspect_All),
+        wgpu.WGPUTexelCopyBufferInfo(layout: wgpu.WGPUTexelCopyBufferLayout(bytesPerRow: row, rowsPerImage: high), buffer: buffer),
+        wgpu.WGPUExtent3D(width: wide, height: high))
+    if !send() {
+        wgpu.wgpuBufferRelease(buffer)
+        return none
+    }
+    wgpu.wgpuBufferMapAsync(buffer, wgpu.WGPUMapMode_Read, 0, bytes,
+        wgpu.WGPUBufferMapCallbackInfo(mode: wgpu.WGPUCallbackMode_AllowProcessEvents, callback: fn(status, message, a, b) { none }))
+    wgpu.wgpuDevicePoll(card, 1, none)
+    let p = wgpu.wgpuBufferGetConstMappedRange(buffer, 0, bytes)
+    let out = image(wide, high)
+    if p != none {
+        // The card keeps blue first in some formats.
+        let blue_first = format == wgpu.WGPUTextureFormat_BGRA8Unorm || format == wgpu.WGPUTextureFormat_BGRA8UnormSrgb
+        let (r, b) = if blue_first { (2, 0) } else { (0, 2) }
+        for y in 0..high {
+            for x in 0..wide {
+                let i = y * row + x * 4
+                out[x, y] = vec4(read_u8(p, i + r), read_u8(p, i + 1), read_u8(p, i + b), read_u8(p, i + 3)) / 255
+            }
+        }
+    }
+    wgpu.wgpuBufferUnmap(buffer)
+    wgpu.wgpuBufferRelease(buffer)
+    out
+}
+
+pub fn end() {
+    "Finish the picture and show it."
+    if encoder == none { return none }
+    if pass != none { finish_pass() }
+    if !sent { send() }
+    wgpu.wgpuSurfacePresent(surface)
+    wgpu.wgpuCommandEncoderRelease(encoder)
+    wgpu.wgpuTextureViewRelease(view)
+    wgpu.wgpuTextureRelease(target)
+    encoder = none
+    view = none
+    target = none
+    none
+}
+
+// Textures
+
+pub struct Texture { handle, view, sampler, width, height }
+
+fn image_bytes(img: image, p: any) {
+    // Four bytes to a pixel, red first, from 0 to 255.
+    let w = img.width
+    for y in 0..img.height {
+        for x in 0..w {
+            let c = clamp(img[x, y], 0, 1) * 255.0 + vec4(0.5)
+            let at = (y * w + x) * 4
+            write_u8(p, at, int(c.x))
+            write_u8(p, at + 1, int(c.y))
+            write_u8(p, at + 2, int(c.z))
+            write_u8(p, at + 3, int(c.w))
+        }
+    }
+}
+
+pub fn texture(img, smooth = true, repeat = true) {
+    "Put an image on the card for a shader to read. In `uniforms` or `bindings` it takes two places: the texture, then its sampler, as `texture_2d<f32>` and `sampler` in WGSL."
+    if card == none {
+        say("open the window with `gpu.open` before making a texture")
+        return none
+    }
+    let w = img.width
+    let h = img.height
+    let bytes = w * h * 4
+    let p = alloc(bytes)
+    image_bytes(img, p)
+    let handle = wgpu.wgpuDeviceCreateTexture(card, wgpu.WGPUTextureDescriptor(
+        usage: wgpu.WGPUTextureUsage_TextureBinding + wgpu.WGPUTextureUsage_CopyDst,
+        dimension: wgpu.WGPUTextureDimension_2D,
+        size: wgpu.WGPUExtent3D(width: w, height: h),
+        format: wgpu.WGPUTextureFormat_RGBA8Unorm))
+    wgpu.wgpuQueueWriteTexture(line,
+        wgpu.WGPUTexelCopyTextureInfo(texture: handle),
+        p, bytes,
+        wgpu.WGPUTexelCopyBufferLayout(bytesPerRow: w * 4, rowsPerImage: h),
+        wgpu.WGPUExtent3D(width: w, height: h))
+    free(p)
+    let filter = if smooth { wgpu.WGPUFilterMode_Linear } else { wgpu.WGPUFilterMode_Nearest }
+    let edge = if repeat { wgpu.WGPUAddressMode_Repeat } else { wgpu.WGPUAddressMode_ClampToEdge }
+    let sampler = wgpu.wgpuDeviceCreateSampler(card, wgpu.WGPUSamplerDescriptor(
+        addressModeU: edge, addressModeV: edge, addressModeW: edge,
+        magFilter: filter, minFilter: filter))
+    let view = wgpu.wgpuTextureCreateView(handle, none)
+    push(textures, Texture(handle, view, sampler, w, h))
+    Texture(handle, view, sampler, w, h)
+}
+
+// What a uniform or a texture puts in a bind group, from binding `at`.
+fn entries_of(u: Uniform, at) { [wgpu.WGPUBindGroupEntry(binding: at, buffer: u.buffer, size: u.bytes)] }
+
+fn entries_of(t: Texture, at) {
+    [wgpu.WGPUBindGroupEntry(binding: at, textureView: t.view), wgpu.WGPUBindGroupEntry(binding: at + 1, sampler: t.sampler)]
+}
+
+// Models
+
+pub struct Model { pieces, scene }
+struct Piece { mesh, group, material }
+
+// What the model shader is told: for each picture, and for each part.
+struct ModelScene { transform: mat4, place: mat4, light: vec4 }
+struct ModelMaterial { color: vec4, emissive: vec4 }
+
+let model_shader = """
+    struct Scene { transform: mat4x4f, place: mat4x4f, light: vec4f }
+    struct Material { color: vec4f, emissive: vec4f }
+    @group(0) @binding(0) var<uniform> scene: Scene;
+    @group(0) @binding(1) var<uniform> material: Material;
+    @group(0) @binding(2) var picture: texture_2d<f32>;
+    @group(0) @binding(3) var picture_sampler: sampler;
+    @group(0) @binding(4) var glow: texture_2d<f32>;
+    @group(0) @binding(5) var glow_sampler: sampler;
+
+    struct Corner {
+        @builtin(position) at: vec4f,
+        @location(0) normal: vec3f,
+        @location(1) uv: vec2f,
+    }
+
+    @vertex fn vertex(@location(0) at: vec3f, @location(1) normal: vec3f, @location(2) uv: vec2f) -> Corner {
+        return Corner(scene.transform * scene.place * vec4f(at, 1.0), (scene.place * vec4f(normal, 0.0)).xyz, uv);
+    }
+
+    @fragment fn fragment(corner: Corner, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+        let base = material.color * textureSample(picture, picture_sampler, corner.uv);
+        var n = normalize(corner.normal);
+        if !front { n = -n; }
+        let lit = 0.3 + 0.7 * max(dot(n, normalize(scene.light.xyz)), 0.0);
+        let light = material.emissive.rgb * textureSample(glow, glow_sampler, corner.uv).rgb;
+        return vec4f(base.rgb * lit + light, base.a);
+    }
+    """
+
+
+fn vertex_numbers(positions: [vec3], normals: [vec3], uvs: [vec2], p: any) {
+    // Eight floats to a vertex: position, normal, place on the texture.
+    for i in 0..positions.len {
+        let at = i * 8
+        let a = positions[i]
+        let n = normals[i]
+        let t = uvs[i]
+        write_f32(p, at, a.x)
+        write_f32(p, at + 1, a.y)
+        write_f32(p, at + 2, a.z)
+        write_f32(p, at + 3, n.x)
+        write_f32(p, at + 4, n.y)
+        write_f32(p, at + 5, n.z)
+        write_f32(p, at + 6, t.x)
+        write_f32(p, at + 7, t.y)
+    }
+}
+
+pub fn model(parts) {
+    "Put the parts of a model on the card, with their textures: `gpu.model(gltf.load(\"helmet.glb\"))`. Draw it with `draw_model`."
+    if card == none {
+        say("open the window with `gpu.open` before making a model")
+        return none
+    }
+    if model_pipeline == none {
+        model_pipeline = pipeline(model_shader, attributes: [3, 3, 2])
+        let plain = image(1, 1)
+        plain[0, 0] = vec4(1)
+        white = texture(plain)
+        if model_pipeline == none { return none }
+    }
+    let scene = uniform(size_of(ModelScene))
+    var pieces = []
+    for part in parts {
+        let count = part.positions.len
+        let p = alloc(count * 32)
+        vertex_numbers(part.positions, part.normals, part.uvs, p)
+        let mesh = mesh_from(p, count * 32, part.indices)
+        free(p)
+        let material = uniform(size_of(ModelMaterial))
+        write(material, ModelMaterial(part.color, vec4(part.emissive, 0)))
+        let picture = if part.texture != none { texture(part.texture) } else { white }
+        let glow = if part.glow != none { texture(part.glow) } else { white }
+        let group = bindings(model_pipeline, [scene, material, picture, glow])
+        if mesh == none || group == none { return none }
+        push(pieces, Piece(mesh, group, material))
+    }
+    Model(pieces, scene)
+}
+
+pub fn draw_model(model, camera, place = mat4(), light = vec3(0.4, 1.0, 0.6)) {
+    "Draw a model between `begin` and `end`: `camera` is the projection times the view, `place` moves the model into the scene, and `light` is the direction the light comes from. A model is drawn once in each picture; for two copies, make it twice."
+    if model == none { return none }
+    write(model.scene, ModelScene(camera, place, vec4(light, 0)))
+    for piece in model.pieces { draw(model_pipeline, piece.mesh, bindings: piece.group) }
+    none
+}

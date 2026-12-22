@@ -1,0 +1,4 @@
+// Matrices and quaternions for 3D: what glam has, with glam's names.
+package(
+    name: "math",
+    version: "0.1.0")

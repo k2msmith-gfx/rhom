@@ -82,7 +82,13 @@ package(
 - `rhom new orbit` makes such a directory, and `rhom run orbit` runs it
   (`rhom run` alone, inside it).
 - A need without a `/` is a package that comes with Rhom; `rhom packages` lists
-  them. Today they are `sdl` (SDL3) and `wgpu` (WebGPU), in [lib/](lib). A need
+  them, and they are in [lib/](lib):
+  - `gpu`: drawing with the graphics card in a few calls (below)
+  - `math`: matrices and quaternions for 3D, with glam's names and rules
+  - `sdl`: SDL3, with C's names
+  - `wgpu`: all of WebGPU, with C's names
+
+  A need
   with a `/` is the directory of a package of your own, from the directory of
   the package file.
 - `import shapes` loads a package's main file, and `import shapes.mesh` the file
@@ -91,7 +97,54 @@ package(
   A single file without one can import any package that comes with Rhom.
 - Nothing is fetched from a network, and versions are not compared yet.
 
-[examples/triangle](examples/triangle/triangle.rhom) draws a turning triangle with
+### Drawing: `gpu` and `math`
+
+```
+import gpu
+import math
+
+struct Scene { transform: mat4, tint: vec4 }
+
+fn main() {
+    if !gpu.open("Cube", 640, 480) { return }
+    let scene = gpu.uniform(size_of(Scene))
+    let pipeline = gpu.pipeline(shader, attributes: [3, 3], uniforms: [scene])
+    let cube = gpu.mesh(corners, indices: faces)
+    while gpu.running() {
+        let camera = math.perspective_rh(radians(45), gpu.aspect(), 0.1, 100.0)
+                   * math.look_at_rh(vec3(3, 2, 4), vec3(0, 0, 0), vec3(0, 1, 0))
+        gpu.write(scene, Scene(camera * math.from_rotation_y(gpu.time()), vec4(1, 1, 1, 1)))
+        if gpu.begin() {
+            gpu.draw(pipeline, cube)
+            gpu.end()
+        }
+    }
+    gpu.close()
+}
+```
+
+- `gpu` has one window. `pipeline` makes a WGSL shader ready, `mesh` puts
+  vertices on the card, `uniform` and `write` set what the shader reads, and
+  `begin`, `draw`, `end` make a picture, with a depth buffer. `key`, `mouse`,
+  `time` and `step` are for input and motion; `capture` gives the picture
+  back as an image. A mistake that WebGPU finds, such as one in a shader, is
+  printed, and the program goes on.
+- `math` follows glam: a vector is a column and the matrix stands on its
+  left, so in `move * turn * scale` the scale reaches the object first. A
+  mat4 is kept column by column, the space is right-handed, and depth goes
+  from 0 to 1 as WebGPU has it. Every function is tested against glam's own
+  results. Rhom's built-in `translate`, `rotate`, `scale`, `look_at`,
+  `perspective` and `ortho` follow the same rules.
+
+- `gltf` reads glTF 2.0 models, .gltf and .glb: `gltf.load(file)` gives
+  their parts, with the scene's transforms applied, positions, normals,
+  texture coordinates, indices, material and textures. `gpu.model(parts)`
+  puts them on the card and `gpu.draw_model(model, camera)` draws them, lit
+  and textured. `gpu.texture(image)` puts any image on the card; in
+  `uniforms` it takes two bindings, the texture and its sampler.
+
+[examples/cube](examples/cube/cube.rhom) is a turning cube on these two
+packages. [examples/triangle](examples/triangle/triangle.rhom) draws a turning triangle with
 the graphics card, through WebGPU, in an SDL3 window. It has been run on a Mac;
 the lines for Linux (Wayland and X11) are written but have never been run.
 
@@ -117,7 +170,8 @@ cargo run -- file.rhom   # load a file and call main()
 cargo run -- -e '1 + 2'
 cargo run --release -- examples/raytracer.rhom   # writes raytracer.png
 cargo run --release -- examples/window.rhom      # opens a window; Esc closes it
-cargo run --release -- run examples/triangle     # a package: a triangle drawn by the graphics card
+cargo run --release -- run examples/cube         # a package: a cube, with `gpu` and `math`
+cargo run --release -- run examples/triangle     # a triangle, with WebGPU's own functions
 cargo run -- --break file.rhom   # break prompt on an error, also without a terminal
 cargo run -- -O file.rhom        # no record of locals for the break prompt
 cargo run -- run file.rhom --serve 127.0.0.1:4005   # and take requests while it runs

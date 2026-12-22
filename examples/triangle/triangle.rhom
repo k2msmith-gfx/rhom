@@ -8,6 +8,9 @@
 // While it runs, send a new definition of `background` or `speed` from an
 // editor: the picture changes at the next frame. Esc closes the window.
 //
+// This is WebGPU with nothing between: every description written out.
+// examples/cube does more with less, through the package `gpu`.
+//
 // It has been run on a Mac. `window_source` also has the lines for Linux,
 // under Wayland and under X11, but those have never been run.
 

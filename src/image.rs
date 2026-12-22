@@ -1457,7 +1457,90 @@ pub(crate) mod tests {
         files.write("orbit/orbit.rhom", "import sdl\n");
         let d = image.load_program(&files.0.join("orbit")).expect_err("sdl is not among the needs");
         assert_eq!((d.msg.as_str(), d.hint.as_deref()), ("there is no module `sdl`", Some("`sdl` is a package that comes with Rhom: add \"sdl\" to `needs` in package.rhom")));
-        assert_eq!(package::bundled_names(), ["gltf", "sdl", "wgpu"]);
+        assert_eq!(package::bundled_names(), ["gltf", "gpu", "math", "sdl", "wgpu"]);
+    }
+
+    /// The numbers in a printed value, without the digits of `vec3` and the like.
+    fn numbers(text: &str) -> Vec<f64> {
+        let mut plain = text.to_string();
+        for name in ["vec2", "vec3", "vec4", "mat4", "quat"] {
+            plain = plain.replace(name, " ");
+        }
+        plain.split(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | 'e'))).filter_map(|part| part.parse().ok()).collect()
+    }
+
+    /// The package `math` against glam itself: lib/math/glam.txt is what glam
+    /// printed for these inputs (tools/glam_reference.rs).
+    #[test]
+    fn math_agrees_with_glam() {
+        let (_turn, image) = image();
+        let ok = |src: &str| result_in(&image, src, "main");
+        ok("import math\nlet t = vec3(1, 2, 3)\nlet s = vec3(2, 3, 4)\nlet axis = normalize(vec3(1, 2, 2))\nlet q = math.quat_from_axis_angle(axis, 0.7)\nlet r = math.quat_from_rotation_y(1.1)\nlet a = math.from_scale_rotation_translation(s, q, t)\nlet eye = vec3(3, 4, 5)\nlet up = vec3(0, 1, 0)\nlet p = vec3(1, -2, 0.5)");
+        let glam: HashMap<&str, Vec<f64>> = include_str!("../lib/math/glam.txt").lines().filter_map(|line| line.split_once(' ')).map(|(name, rest)| (name, numbers(rest))).collect();
+        let cases = [
+            ("from_translation", "math.from_translation(t)"),
+            ("from_scale", "math.from_scale(s)"),
+            ("from_rotation_x", "math.from_rotation_x(0.5)"),
+            ("from_rotation_y", "math.from_rotation_y(0.5)"),
+            ("from_rotation_z", "math.from_rotation_z(0.5)"),
+            ("from_axis_angle", "math.from_axis_angle(axis, 0.7)"),
+            ("from_quat", "math.from_quat(q)"),
+            ("from_scale_rotation_translation", "a"),
+            ("from_rotation_translation", "math.from_rotation_translation(q, t)"),
+            // The last matrix of a chain reaches the object first: scale, then turn, then move.
+            ("trs_product", "math.from_translation(t) * math.from_quat(q) * math.from_scale(s)"),
+            ("look_at_rh", "math.look_at_rh(eye, vec3(0, 1, 0), up)"),
+            ("look_to_rh", "math.look_to_rh(eye, vec3(-1, -1, -2), up)"),
+            ("look_at_lh", "math.look_at_lh(eye, vec3(0, 1, 0), up)"),
+            ("perspective_rh", "math.perspective_rh(1.0, 1.5, 0.1, 100.0)"),
+            ("perspective_rh_gl", "math.perspective_rh_gl(1.0, 1.5, 0.1, 100.0)"),
+            ("perspective_lh", "math.perspective_lh(1.0, 1.5, 0.1, 100.0)"),
+            ("perspective_infinite_rh", "math.perspective_infinite_rh(1.0, 1.5, 0.1)"),
+            ("perspective_infinite_reverse_rh", "math.perspective_infinite_reverse_rh(1.0, 1.5, 0.1)"),
+            ("orthographic_rh", "math.orthographic_rh(-2.0, 3.0, -1.0, 4.0, 0.1, 50.0)"),
+            ("orthographic_rh_gl", "math.orthographic_rh_gl(-2.0, 3.0, -1.0, 4.0, 0.1, 50.0)"),
+            ("inverse", "inverse(a)"),
+            ("transpose", "transpose(a)"),
+            ("determinant", "determinant(a)"),
+            ("transform_point3", "math.transform_point3(a, p)"),
+            ("transform_vector3", "math.transform_vector3(a, p)"),
+            ("project_point3", "math.project_point3(math.perspective_rh(1.0, 1.5, 0.1, 100.0), vec3(1, -2, -5))"),
+            ("mul_vec4", "a * vec4(1, -2, 0.5, 1)"),
+            ("col1", "math.col(a, 1)"),
+            ("row1", "math.row(a, 1)"),
+            ("quat_axis_angle", "q"),
+            ("quat_rotation_x", "math.quat_from_rotation_x(0.5)"),
+            ("quat_rotation_y", "math.quat_from_rotation_y(0.5)"),
+            ("quat_rotation_z", "math.quat_from_rotation_z(0.5)"),
+            ("quat_mul", "q * r"),
+            ("quat_mul_vec3", "q * p"),
+            ("quat_inverse", "math.quat_inverse(q)"),
+            ("quat_conjugate", "conjugate(q)"),
+            ("quat_slerp", "math.slerp(q, r, 0.3)"),
+            ("quat_lerp", "math.lerp(q, r, 0.3)"),
+            ("quat_from_mat4", "math.quat_from_mat4(math.from_quat(q))"),
+            ("quat_from_euler_yxz", "math.quat_from_euler_yxz(0.3, 0.4, 0.5)"),
+            ("quat_to_axis_angle", "math.quat_to_axis_angle(q)"),
+            ("quat_from_rotation_arc", "math.quat_from_rotation_arc(vec3(1, 0, 0), axis)"),
+            ("decompose", "math.to_scale_rotation_translation(a)"),
+            // Rhom's own functions, which need no import, follow the same rules.
+            ("from_translation", "translate(t)"),
+            ("from_scale", "scale(s)"),
+            ("from_axis_angle", "rotate(0.7, axis)"),
+            ("from_quat", "mat4(q)"),
+            ("look_at_rh", "look_at(eye, vec3(0, 1, 0), up)"),
+            ("perspective_rh", "perspective(1.0, 1.5, 0.1, 100.0)"),
+            ("orthographic_rh", "ortho(-2.0, 3.0, -1.0, 4.0, 0.1, 50.0)"),
+            ("from_translation", "math.to_cols_array(math.from_translation(t))"),
+        ];
+        let mut tried = HashSet::new();
+        for (name, src) in cases {
+            let want = glam.get(name).unwrap_or_else(|| panic!("glam.txt has no line `{name}`"));
+            let got = numbers(&ok(src));
+            assert!(want.len() == got.len() && want.iter().zip(&got).all(|(a, b)| (a - b).abs() < 2e-4), "`{src}` is not glam's `{name}`\n  glam: {want:?}\n  rhom: {got:?}");
+            tried.insert(name);
+        }
+        assert_eq!(tried.len(), glam.len(), "every line of glam.txt has a case here");
     }
 
     /// tests/models holds one scene as .gltf and as .glb (tools/make_test_models.py):
@@ -1633,7 +1716,7 @@ pub(crate) mod tests {
         assert_eq!(ok("(m * inverse(m) == mat4(), mat2(1, 2, 3, 4) * vec2(1, 1), mat3(mat4(2))[1], transpose(mat2(1, 2, 3, 4)), determinant(mat3(2)))"), "(true, vec2(4.0, 6.0), vec3(0.0, 2.0, 0.0), mat2(1.0, 3.0, 2.0, 4.0), 8.0)");
         // A quarter turn about z takes x to y.
         assert_eq!(ok("let turned = q * vec3(1, 0, 0)\n(round(turned.y), round(turned.x), mat3(q) * vec3(1, 0, 0) == turned, conjugate(q) * turned == vec3(1, 0, 0))"), "(1.0, 0.0, true, false)");
-        assert_eq!(ok("(perspective(1.0, 1.5, 0.1, 100) * vec4(0, 0, -0.1, 1)).z < 0 && look_at(vec3(0, 0, 5), vec3(0), vec3(0, 1, 0)) * vec4(0, 0, 0, 1) == vec4(0, 0, -5, 1)"), "true");
+        assert_eq!(ok("abs((perspective(1.0, 1.5, 0.1, 100) * vec4(0, 0, -0.1, 1)).z) < 0.0001 && abs((perspective(1.0, 1.5, 0.1, 100) * vec4(0, 0, -100, 1)).z - 100) < 0.001 && abs((ortho(-1, 1, -1, 1, 0.1, 50) * vec4(0, 0, -50, 1)).z - 1) < 0.0001 && look_at(vec3(0, 0, 5), vec3(0), vec3(0, 1, 0)) * vec4(0, 0, 0, 1) == vec4(0, 0, -5, 1)"), "true");
         // Vectors in structs, as values of `var`s, and through a closure.
         assert_eq!(ok("struct Ray { origin: vec3, dir: vec3 }\nfn at(r: Ray, t: float) -> vec3 { r.origin + r.dir * t }\nvar r = Ray(vec3(0), vec3(0, 0, -1))\nr.origin.y = 2\nlet move = fn(v: vec3) -> vec3 { v + r.dir }\n(at(r, 3), r.at(1).zy, move(vec3(1)))"), "(vec3(0.0, 2.0, -3.0), vec2(-1.0, 2.0), vec3(1.0, 1.0, 0.0))");
         let d = image.describe("main", "normalize").unwrap();
