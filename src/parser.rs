@@ -703,6 +703,32 @@ impl Parser {
                 }
                 return Ok(Expr { kind: ExprKind::Match { subject, arms }, pos });
             }
+            Tok::Kw("try") => {
+                self.next();
+                let body = Box::new(self.expr()?);
+                // `catch` may start the next line, as `else` may: no statement can start with it.
+                if *self.peek() == Tok::Newline && matches!(self.toks.get(self.i + 1).map(|t| &t.tok), Some(Tok::Kw("catch"))) {
+                    self.next();
+                }
+                if !self.eat_kw("catch") {
+                    return Ok(Expr { kind: ExprKind::Try { body, name: None, handler: None }, pos });
+                }
+                let name = match self.peek().clone() {
+                    Tok::Ident(name) => {
+                        self.next();
+                        Some(name)
+                    }
+                    _ => None,
+                };
+                if !self.at("{") {
+                    return self.unexpected("a name or `{`").map_err(|d| d.hint("write `try work() catch e { print(e.message) }`; the name `e` is the error, and may be left out"));
+                }
+                let handler = Some(Box::new(self.block()?));
+                return Ok(Expr { kind: ExprKind::Try { body, name, handler }, pos });
+            }
+            Tok::Kw("catch") => {
+                return self.unexpected("an expression").map_err(|d| d.hint("`catch` comes after `try`: `try work() catch e { ... }`; at the prompt each line runs when it is whole, so there write `} catch e {` on one line"));
+            }
             Tok::Kw("while") => {
                 self.next();
                 let cond = Box::new(self.expr()?);

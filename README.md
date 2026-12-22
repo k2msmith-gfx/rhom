@@ -63,6 +63,10 @@ still callable from untyped code.
   the prompt an error stops at a break prompt inside the failing function:
   `,frames`, `,frame N`, `,locals`, any expression or assignment in that frame,
   `,return EXPR` to go on with a value, `,abort`.
+- `error("message", "hint")` raises an error of your own, and `assert(n > 0)`
+  checks one. `try work() catch e { print(e.message) }` handles any error, the
+  language's or the program's, and an error inside `try` never stops at the
+  break prompt. `try work()` alone gives the value, or the `Error` for `match`.
 - The REPL protocol is served over TCP in scm's wire format.
 
 - Memory is garbage collected.

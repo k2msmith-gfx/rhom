@@ -41,6 +41,9 @@ pub enum ExprKind {
     Break(Option<Box<Expr>>),
     Continue,
     Return(Option<Box<Expr>>),
+    /// `try body catch e { handler }`; without `catch`, the value of `try body`
+    /// is the body's, or the `Error` that stopped it.
+    Try { body: Box<Expr>, name: Option<String>, handler: Option<Box<Expr>> },
     // The rest are only forms at the top level of a file or at the prompt.
     Struct(Box<StructDecl>),
     /// `enum Shape { Circle(r: float), Empty }`

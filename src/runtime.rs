@@ -109,6 +109,9 @@ thread_local! {
     static BEGAN: Cell<u64> = const { Cell::new(0) };
     /// When set, `print` appends here and not to standard output.
     static CAPTURED: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// How many `try`s this thread is inside. While it is more than 0 an error
+    /// goes to the `try`, so it does not stop at the break prompt.
+    static TRYING: Cell<u32> = const { Cell::new(0) };
 }
 
 /// Report an error from the place it happened. Every frame is still there, so
@@ -135,7 +138,8 @@ pub fn raise(mut error: Raised) -> Value {
         error.trace = error.elsewhere.take().unwrap_or_default();
         error.trace.extend(frames.iter().map(|f| (f.info.name.clone(), f.at)));
         // The handler is taken while it runs, so an error at the break prompt does not break again.
-        if let Some(mut handler) = BREAK.with(|b| b.borrow_mut().take()) {
+        let handler = if TRYING.get() == 0 { BREAK.with(|b| b.borrow_mut().take()) } else { None };
+        if let Some(mut handler) = handler {
             let answer = handler(&error, &frames);
             BREAK.with(|b| *b.borrow_mut() = Some(handler));
             error.broke = true;
@@ -339,6 +343,7 @@ pub fn enter_eval(operators: *const Operators) -> Evaluation {
     // The frames of the evaluation around this one still hold values.
     gc::suspend(saved.frames);
     if DEPTH.get() == 0 {
+        TRYING.set(0);
         BEGAN.set(EPOCH.load(Ordering::Acquire));
         RUNNING.fetch_add(1, Ordering::AcqRel);
     }
@@ -1264,6 +1269,99 @@ pub extern "C" fn rhom_define_struct(def: *const StructDef, global: *const Globa
     Value::NONE
 }
 
+// Errors that the program raises and handles
+
+/// The struct that `try` gives for an error: `Error(message, hint, line)`.
+/// Every image shares it; it is made before any program runs, so its defaults are kept for good.
+pub fn error_def() -> &'static StructDef {
+    static DEF: std::sync::OnceLock<&'static StructDef> = std::sync::OnceLock::new();
+    DEF.get_or_init(|| {
+        let def = StructDef::new("Error", crate::codegen::PRELUDE);
+        def.fields.set(vec![("message".into(), Ty::Str), ("hint".into(), Ty::Str), ("line".into(), Ty::Int)]);
+        def.c.set(vec![None, None, None]);
+        *def.defaults.lock().unwrap_or_else(|e| e.into_inner()) = vec![None, Some("\"\"".into()), Some("0".into())];
+        *def.thunks.lock().unwrap_or_else(|e| e.into_inner()) = vec![Value::NONE, Value::str(String::new()), Value::int(0)];
+        *def.docs.lock().unwrap_or_else(|e| e.into_inner()) = (
+            Some("What went wrong, as `try` gives it: the message, the hint (\"\" if there is none), and the line it happened on (0 if that is not known).".into()),
+            Vec::new(),
+        );
+        def
+    })
+}
+
+/// The start of a `try`: errors go to it from now on. Returns how many there were before.
+pub extern "C" fn rhom_try_begin() -> Value {
+    let before = TRYING.get();
+    TRYING.set(before + 1);
+    Value { tag: NONE, bits: before as u64 }
+}
+
+/// The end of a `try`, or a `return` or `break` out of one.
+pub extern "C" fn rhom_try_end(before: u64) -> Value {
+    TRYING.set(before as u32);
+    Value::NONE
+}
+
+/// An error reached a `try`: it becomes an `Error`. An interrupt is not
+/// caught: it goes on to stop the program.
+pub extern "C" fn rhom_try_caught(before: u64) -> Value {
+    TRYING.set(before as u32);
+    let error = take_error();
+    if error.interrupted {
+        LAST_ERROR.with(|e| *e.borrow_mut() = Some(error));
+        return Value { tag: ERROR, bits: 0 };
+    }
+    let line = unpack(error.at).1.line as i64;
+    Value::structure(error_def(), vec![Value::str(error.msg), Value::str(error.hint.unwrap_or_default()), Value::int(line)])
+}
+
+/// `error(message)`, `error(message, hint)`
+unsafe extern "C" fn builtin_error(_: *const Closure, argc: u64, argv: *const Value) -> Value {
+    let args = args(argc, argv);
+    let text = |v: &Value| if v.tag == STR { v.as_str().to_string() } else { v.display() };
+    match args {
+        [message] => raise(Raised { msg: text(message), ..Raised::default() }),
+        [message, hint] => raise(Raised { msg: text(message), hint: Some(text(hint)), ..Raised::default() }),
+        _ => fail(
+            format!("`error` takes a message, and perhaps a hint, but this call gives it {} values", args.len()),
+            0,
+            Some("write `error(\"the file is empty\")`, or `error(\"the file is empty\", \"give it a file with a line in it\")`"),
+        ),
+    }
+}
+
+/// `assert(condition)`, `assert(condition, message)`
+unsafe extern "C" fn builtin_assert(_: *const Closure, argc: u64, argv: *const Value) -> Value {
+    let args = args(argc, argv);
+    let (cond, message) = match args {
+        [cond] => (*cond, None),
+        [cond, message] => (*cond, Some(*message)),
+        _ => {
+            return fail(
+                format!("`assert` takes a condition, and perhaps a message, but this call gives it {} values", args.len()),
+                0,
+                Some("write `assert(n > 0)`, or `assert(n > 0, \"n must be positive\")`"),
+            )
+        }
+    };
+    match (cond.tag, cond.bits) {
+        (BOOL, 1) => Value::NONE,
+        (BOOL, _) => {
+            let msg = match message {
+                Some(m) if m.tag == STR => format!("assert failed: {}", m.as_str()),
+                Some(m) => format!("assert failed: {}", m.display()),
+                None => "assert failed: the condition is false".into(),
+            };
+            raise(Raised { msg, hint: Some("the condition given to `assert` is false here; look at the values it uses, at the break prompt with `,locals`".into()), ..Raised::default() })
+        }
+        _ => fail(
+            format!("`assert` checks a condition, which is true or false, but this is {}", Kind::of(cond).a()),
+            0,
+            Some("compare the value with something, for example `assert(n != 0)`"),
+        ),
+    }
+}
+
 /// A kind of an enum with no fields: its name holds its one value.
 pub extern "C" fn rhom_define_unit(def: *const StructDef, global: *const Global) -> Value {
     let def: &'static StructDef = unsafe { &*def };
@@ -1553,6 +1651,8 @@ pub fn builtins() -> Vec<Builtin> {
     }
     let table: Vec<(&str, &str, &str, u64, Code)> = vec![
         ("print", "fn print(values...)", "Print the values on one line, separated by spaces.", VARIADIC, builtin_print),
+        ("error", "fn error(message, hint)", "Stop with an error that says `message`, and `hint` if it is given. At the prompt it stops at the break prompt, as any error does; inside `try` it goes to the `catch`.", VARIADIC, builtin_error),
+        ("assert", "fn assert(condition, message)", "Stop with an error if the condition is false; `message`, if given, says what was expected.", VARIADIC, builtin_assert),
         ("int", "fn int(value)", "An int from a float (the fraction is dropped) or from text.", 1, builtin_int),
         ("float", "fn float(value)", "A float from an int or from text.", 1, builtin_float),
         ("clock", "fn clock()", "Seconds since the program started, for timing.", 0, builtin_clock),

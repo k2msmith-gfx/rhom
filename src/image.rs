@@ -200,6 +200,12 @@ impl Image {
             info.generic = Some(generic);
             operators.insert(op.to_string(), generic);
         }
+        // `Error`, which `try` gives, is a struct of the prelude.
+        let error = runtime::error_def();
+        let info = globals.info(PRELUDE, "Error");
+        (info.declared, info.public, info.strukt) = (true, true, Some(error));
+        let thunks = error.thunks.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        runtime::rhom_define_struct(error, info.global, thunks.as_ptr());
         for (name, value, _) in runtime::CONSTANTS {
             let info = globals.info(PRELUDE, name);
             (info.declared, info.public) = (true, true);
@@ -1255,6 +1261,25 @@ let t = Node(1, Node(2, Node(3)), Node(4))
         result(&image, "enum Shape { Square(side: float), Empty }");
         assert_eq!(result(&image, "match a { Circle(r) => r\n _ => -1 }"), "error: `Circle` is not a struct or a kind of an enum");
         assert_eq!(result(&image, "fn side(s: Shape) -> float {\n    match s {\n        Square(x) => x\n        Empty => 0.0\n    }\n}\nside(Square(3))"), "3.0");
+    }
+
+    #[test]
+    fn errors_raised_and_caught() {
+        let check = "fn check(n) {\n    if n < 0 { error(\"n is negative\", \"give 0 or more\") }\n    n * 2\n}\n";
+        assert_eq!(run(&format!("{check}(try check(3) catch {{ -1 }}, try check(-3) catch e {{ (e.message, e.hint, e.line) }}, try check(-1))")),
+            "(6, (\"n is negative\", \"give 0 or more\", 2), Error(\"n is negative\", \"give 0 or more\", 2))");
+        // An error of the language is caught the same way, and `match` can tell an Error from a value.
+        assert_eq!(run("let r = try 1 / 0\nmatch try int(\"q\") {\n    Error(m) => (r.message, m)\n    n => n\n}"), "(\"an int cannot be divided by zero\", \"`int` cannot read \\\"q\\\" as a whole number\")");
+        // `try` in typed code, nested, and left by `continue` and `return`.
+        assert_eq!(run("fn parse(s: str) -> int { try int(s) catch { -1 } }\n(parse(\"7\"), parse(\"x\"))"), "(7, -1)");
+        assert_eq!(run("try {\n    try error(\"inner\") catch e { error(\"outer after \" ++ e.message) }\n} catch e { e.message }"), "\"outer after inner\"");
+        assert_eq!(run("fn f(xs) {\n    for x in xs {\n        let v = try 12 / x catch { continue }\n        if x > 2 { return v }\n    }\n    -1\n}\nf([0, 1, 0, 4])"), "3");
+        assert_eq!(run("assert(1 + 1 == 2)\nassert(true, \"fine\")"), "");
+        assert!(report("assert(1 + 1 == 3, \"sums\")").starts_with("error: assert failed: sums\n  at test.rhom:1:1\n"));
+        assert!(report("assert(3)").contains("error: `assert` checks a condition, which is true or false, but this is an int"));
+        assert!(report("error(\"the file is empty\", \"give it a file with a line in it\")")
+            .starts_with("error: the file is empty\n  at test.rhom:1:1\n  1 | error(\"the file is empty\", \"give it a file with a line in it\")\n    | ^\n  hint: give it a file with a line in it"));
+        assert!(report("catch { 1 }").contains("hint: `catch` comes after `try`"));
     }
 
     #[test]

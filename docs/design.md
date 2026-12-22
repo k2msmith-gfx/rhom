@@ -562,6 +562,30 @@ Memory is garbage collected, which closures and a long-lived image both need. Bu
 
 An error does not unwind the stack. Execution stops in a debugger with the failing frame intact, and the programmer can inspect values, redefine the function, then resume or restart that frame. A program can also handle errors itself with `try` and `match` on the result.
 
+### Raising and handling errors
+
+```
+fn ratio(a: float, b: float) -> float {
+    if b == 0 { error("the second number is 0", "give a number that is not 0") }
+    a / b
+}
+
+let r = try ratio(1, 0) catch e { print(e.message); 0.0 }
+let n = try int(text) catch { -1 }
+
+match try load_image(path) {
+    Error(message) => print("could not read it: {message}")
+    img => show(img)
+}
+
+assert(n >= 0, "a count cannot be negative")
+```
+
+- **Raising:** `error(message)` and `error(message, hint)` stop with an error of the program's own, reported like the language's: the place of the call, the source line, the hint and the backtrace. `assert(condition)` and `assert(condition, message)` stop when the condition is false. At the prompt either one stops at the break prompt, and `,return v` makes the call give `v` and the code go on.
+- **Handling:** `try body catch e { handler }` is the value of `body`, or, if an error stops it, the value of `handler`, with `e` the error; the name may be left out. Without `catch`, `try body` is the body's value or the error itself, for `match`. The error is a struct of the prelude, `Error(message: str, hint: str, line: int)`; the hint is `""` if there is none. Any error is caught, the language's (`1 / 0`, a wrong type, an index out of range) and the program's; an interrupt (Ctrl-C) is not.
+- **No break inside `try`:** while a `try` runs, an error goes to its `catch` without stopping at the break prompt, however deep in the calls it happens. The thread counts the `try`s it is inside; `return`, `break` and `continue` out of a `try` lower the count again. An error on another thread that `join`, `parallel_for` or `pmap` reports is caught by a `try` around that call.
+- **How it is compiled:** inside a `try`, the code that would leave the function with the error marker jumps to the `catch` instead, so a `try` costs two calls to the runtime when nothing goes wrong. `catch` may begin the line after the `}` of the body, as `else` may; at the prompt each line runs when it is whole, so there `} catch e {` is written on one line.
+
 ### How the debugger sees a frame
 
 Native code does not describe its own frames, so the compiler has to. This is decided now because it shapes generated code from stage 2 on.
@@ -637,6 +661,7 @@ The compiler is proposed in Rust on LLVM’s ORC JIT, built in stages that each 
    - A struct is always a heap object with its fields behind a pointer; packed C layout comes with the C FFI in stage 6, which is what needs it. Field assignment copies the struct.
    - When a struct is defined again with other fields, functions compiled for the old one are not recompiled. They reject new instances with a message that says to send the function again. Dependency tracking is stage 7.
    - A function of another module or of the prelude accepts a new definition only if a parameter has the type of a struct of the defining module.
+   - `error`, `assert` and `try` are built as in Raising and handling errors. `Error` has the line of the error but not the file.
    - The break prompt has `,frames`, `,frame`, `,locals`, `,return` and `,abort`. `,restart` and `,debug` are stage 7. Sessions over `--serve` report the error with its backtrace and do not break.
    - `std.*` modules do not exist yet; importing one says so.
    - A removed `pub` is reported when an importer is next compiled, not at once.

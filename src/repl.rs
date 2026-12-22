@@ -283,4 +283,22 @@ mod tests {
         let d = image.eval("ratio(7, 0)", "test.rhom").unwrap_err();
         assert!(!d.broke && d.trace.len() == 2);
     }
+    #[test]
+    fn an_error_in_try_does_not_break() {
+        let (_turn, image) = crate::image::tests::image();
+        let image = Arc::new(image);
+        image.eval("fn check(n) {\n    if n < 0 { error(\"n is negative\") }\n    n\n}", "checks.rhom").unwrap();
+        // `error` stops at the break prompt like any error; `,return` gives the call to `error` a value, and `check` goes on.
+        let (result, text) = with_break_prompt(&image, "check(-2) + 1", &[",locals", ",return 10"]);
+        assert_eq!(result, Ok(Some("-1".to_string())));
+        assert!(text.starts_with("break: n is negative\n  [0] check      at checks.rhom:2:16\n"), "{text}");
+        // Inside `try` it goes to the `catch`, and the prompt is not shown.
+        let (result, text) = with_break_prompt(&image, "try check(-2) catch e { e.message }", &[",return 10"]);
+        assert_eq!((result, text), (Ok(Some("\"n is negative\"".to_string())), String::new()));
+        // A `try` that is left by `return` or `break` no longer catches what comes after.
+        image.eval("fn first(xs) {\n    for x in xs { try { if x > 0 { return x } } catch { 0 } }\n    0\n}\nfn quit() {\n    while true { try { break } catch { 0 } }\n}", "checks.rhom").unwrap();
+        let (result, text) = with_break_prompt(&image, "quit()\nfirst([0, 4]) + check(-1)", &[",return 1"]);
+        assert_eq!(result, Ok(Some("3".to_string())));
+        assert!(text.starts_with("break: n is negative"), "{text}");
+    }
 }

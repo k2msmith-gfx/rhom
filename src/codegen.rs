@@ -249,6 +249,17 @@ struct Local<'c> {
     first: Option<Pos>,
 }
 
+/// A `try` that the code being compiled is inside.
+#[derive(Clone, Copy)]
+struct Catch<'c> {
+    /// Where an error goes.
+    block: BasicBlock<'c>,
+    /// Holds how many `try`s the thread was inside before this one.
+    before: PointerValue<'c>,
+    /// How many loops the code was inside when the `try` began.
+    loops: usize,
+}
+
 #[derive(Clone, Copy)]
 struct Loop<'c> {
     continue_to: BasicBlock<'c>,
@@ -293,6 +304,9 @@ struct Frame<'c> {
     /// Paths such as `node.left` that a test has shown are not none here,
     /// each with the slot of the local it starts from.
     narrowed: Vec<(String, PointerValue<'c>)>,
+    /// The `try`s the code is inside, innermost last. An error goes to the
+    /// innermost one rather than leaving the function.
+    catches: Vec<Catch<'c>>,
 }
 
 pub struct Codegen<'c, 'g> {
@@ -784,6 +798,11 @@ impl<'c, 'g> Codegen<'c, 'g> {
 
     /// Return to the caller saying that an error was raised. The runtime holds the error.
     fn ret_error(&self) -> R<()> {
+        // Inside a `try`, the error goes to its `catch`.
+        if let Some(catch) = self.frames.last().unwrap().catches.last() {
+            self.b.build_unconditional_branch(catch.block)?;
+            return Ok(());
+        }
         self.unlink()?;
         match self.frames.last().unwrap().ret {
             Some(ret) => {
@@ -1144,6 +1163,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
             roots: Cell::new(0),
             roots_at: None,
             narrowed: Vec::new(),
+            catches: Vec::new(),
         });
         self.at(start);
     }
@@ -2300,6 +2320,57 @@ impl<'c, 'g> Codegen<'c, 'g> {
         Ok(())
     }
 
+    /// `try body catch name { handler }`. The thread counts the `try`s it is
+    /// inside, so that an error in one does not stop at the break prompt.
+    fn try_catch(&mut self, body: &Expr, name: Option<&str>, handler: Option<&Expr>) -> R<TV<'c>> {
+        let before = self.alloca(self.i64t, "tries_before")?;
+        let begun = self.rt(rt::rhom_try_begin as *const () as usize, &[])?;
+        self.b.build_store(before, self.bits(begun)?)?;
+        let catch = self.block("catch");
+        let loops = self.frame().loops.len();
+        self.frame().catches.push(Catch { block: catch, before, loops });
+        let done = self.expr(body);
+        self.frame().catches.pop();
+        let value = done?;
+        let count = self.b.build_load(self.i64t, before, "before")?.into_int_value();
+        self.rt(rt::rhom_try_end as *const () as usize, &[count])?;
+        let value_end = self.here();
+
+        self.at(catch);
+        let count = self.b.build_load(self.i64t, before, "before")?.into_int_value();
+        // An interrupt is not caught: then this goes on to the `try` outside, or leaves the function.
+        let caught = self.check(self.rt(rt::rhom_try_caught as *const () as usize, &[count])?)?;
+        let error = TV { ty: Ty::Struct(rt::error_def()), v: self.bits(caught)?.into() };
+        self.root(error)?;
+        let instead = match handler {
+            Some(handler) => {
+                self.frame().scopes.push(HashMap::new());
+                let declared = match name {
+                    Some(name) => self.declare(name, error, false),
+                    None => Ok(()),
+                };
+                let done = declared.and_then(|_| self.expr(handler));
+                self.frame().scopes.pop();
+                done?
+            }
+            None => error,
+        };
+        let instead_end = self.here();
+        let end = self.block("end");
+        self.merge(vec![(value, value_end), (instead, instead_end)], end)
+    }
+
+    /// Before `return`, `break` or `continue`: leave the `try`s begun inside
+    /// the code that is left, which is the function, or the loops after the first `loops`.
+    fn leave_tries(&self, loops: usize) -> R<()> {
+        let catches = &self.frames.last().unwrap().catches;
+        if let Some(outer) = catches.iter().find(|c| c.loops >= loops) {
+            let count = self.b.build_load(self.i64t, outer.before, "before")?.into_int_value();
+            self.rt(rt::rhom_try_end as *const () as usize, &[count])?;
+        }
+        Ok(())
+    }
+
     /// A `match` on an enum must handle each of its kinds, or end with an arm that takes anything.
     fn exhaustive(&self, subject: Ty, arms: &[(Pattern, Expr)], pos: Pos) -> R<()> {
         let anything = |p: &Pattern| matches!(p, Pattern::Wildcard) || matches!(p, Pattern::Bind(n) if self.unit_named(n).is_none());
@@ -2896,6 +2967,8 @@ impl<'c, 'g> Codegen<'c, 'g> {
                     }
                     _ => {}
                 }
+                let loops = self.frame().loops.len();
+                self.leave_tries(loops)?;
                 self.b.build_unconditional_branch(target.break_to)?;
                 self.after_jump()
             }
@@ -2904,6 +2977,8 @@ impl<'c, 'g> Codegen<'c, 'g> {
                     return Err(Diagnostic::new("`continue` is not inside a loop", pos)
                         .hint("`continue` starts the next pass of a `while` or a `loop`"));
                 };
+                let loops = self.frame().loops.len();
+                self.leave_tries(loops)?;
                 self.b.build_unconditional_branch(target.continue_to)?;
                 self.after_jump()
             }
@@ -2921,10 +2996,13 @@ impl<'c, 'g> Codegen<'c, 'g> {
                     None => self.none(),
                 };
                 let v = self.coerce(tv, ret, &format!("the result of {shown}"), pos)?;
+                // Leaving the function leaves every `try` in it.
+                self.leave_tries(0)?;
                 self.ret_ok(v, ret)?;
                 self.after_jump()
             }
             ExprKind::For { pattern, iter, step, body } => self.for_loop(pattern, iter, step.as_deref(), body, pos)?,
+            ExprKind::Try { body, name, handler } => self.try_catch(body, name.as_deref(), handler.as_deref())?,
             ExprKind::Array(items) => self.array_literal(items, None)?,
             ExprKind::Map(pairs) => self.map_literal(pairs, None)?,
             ExprKind::Struct(_) => return top_only("a `struct`", "move the `struct` out, above the function that uses it"),
@@ -3003,6 +3081,7 @@ fn children(e: &Expr) -> Vec<&Expr> {
         ExprKind::Loop(body) => vec![body],
         ExprKind::For { iter, step, body, .. } => [Some(&**iter), opt(step), Some(&**body)].into_iter().flatten().collect(),
         ExprKind::Break(v) | ExprKind::Return(v) => opt(v).into_iter().collect(),
+        ExprKind::Try { body, handler, .. } => [Some(&**body), opt(handler)].into_iter().flatten().collect(),
     }
 }
 
@@ -3063,6 +3142,15 @@ fn free_names(def: &FnDef) -> Vec<String> {
                         w.bind(pattern);
                         w.expr(body);
                     });
+                }
+                ExprKind::Try { body, name, handler } => {
+                    self.expr(body);
+                    if let Some(handler) = handler {
+                        self.scoped(|w| {
+                            w.scopes.last_mut().unwrap().extend(name.clone());
+                            w.expr(handler);
+                        });
+                    }
                 }
                 // `x.f(y)` calls the function named `f`.
                 ExprKind::Call { callee, args } if matches!(callee.kind, ExprKind::Field { .. }) => {
