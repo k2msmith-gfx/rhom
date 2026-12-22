@@ -23,12 +23,15 @@ pub fn interrupt_on_ctrl_c() {
 const HELP: &str = "  ,load FILE   evaluate a file
   ,time EXPR   evaluate, and print how long it took
   ,doc NAME    how a function or struct is defined, and what its `///` lines say
+  ,sig NAME    how a function or struct is defined
+  ,apropos T   the names that contain T, each with its definition
   ,help        this list
   ,quit        leave (so does Ctrl-D)
 Anything else is evaluated. Ctrl-C stops running code.
   in a.b       work in the module a.b
   reload a.b   evaluate the module's file again; its `var`s keep their values
-  reset a.b    give the module's `var`s their starting values again";
+  reset a.b    give the module's `var`s their starting values again
+  seal a.b     let the module's functions call each other directly";
 
 const BREAK_HELP: &str = "  ,frames       the functions that are running, innermost first (also ,bt)
   ,frame N      select a frame; what you type is evaluated there
@@ -196,7 +199,23 @@ fn command(session: &Session, line: &str) -> bool {
             }
             None => eprintln!("error: `{word}` is not defined"),
         },
-        (",load" | ",time" | ",doc", _) => eprintln!("error: `{name}` needs an argument"),
+        (",sig", word) if !word.is_empty() => match session.image.describe(&session.module(), word) {
+            Some(d) => println!("{}", d.signature.unwrap_or(d.value)),
+            None => eprintln!("error: `{word}` is not defined"),
+        },
+        (",apropos", text) if !text.is_empty() => {
+            let found = session.image.apropos(&session.module(), text);
+            if found.is_empty() {
+                println!("no name contains \"{text}\"");
+            }
+            let width = found.iter().map(|n| n.len()).max().unwrap_or(0).min(24);
+            for name in found {
+                // Each name with the first line of its definition, or what kind of value it is.
+                let shown = session.image.describe(&session.module(), &name).map(|d| d.signature.map_or(d.kind.to_string(), |s| s.lines().next().unwrap_or("").to_string())).unwrap_or_default();
+                println!("  {name:width$}  {shown}");
+            }
+        }
+        (",load" | ",time" | ",doc" | ",sig" | ",apropos", _) => eprintln!("error: `{name}` needs an argument"),
         _ => eprintln!("error: unknown command `{name}`; try ,help"),
     }
     true

@@ -121,6 +121,13 @@ impl Session {
                 }
                 Err(reply) => reply,
             },
+            "apropos" => match need("text") {
+                Ok(text) => {
+                    let names: Vec<String> = self.image.apropos(&self.module(), text).iter().map(|n| quote(n)).collect();
+                    format!("(:id {id} :status ok :names ({}))", names.join(" "))
+                }
+                Err(reply) => reply,
+            },
             "describe" => match need("name") {
                 Ok(name) => match self.image.describe(&self.module(), name) {
                     None => format!("(:id {id} :status ok :bound #f)"),

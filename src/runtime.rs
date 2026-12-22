@@ -1813,6 +1813,7 @@ pub fn builtins() -> Vec<Builtin> {
         .chain(crate::random::builtins())
         .chain(crate::text::builtins())
         .chain(crate::map::builtins())
+        .chain(crate::image::introspection())
         .map(|(name, heading, doc, arity, code)| {
             let inner = Value { tag: NONE, bits: code as *const () as u64 };
             Builtin { name, heading, doc, arity, value: Value::function(checked, arity, Some(name), vec![inner]) }

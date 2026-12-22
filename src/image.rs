@@ -122,6 +122,68 @@ pub struct Description {
     pub doc: Option<String>,
 }
 
+thread_local! {
+    /// The image and module of the code this thread is running, innermost
+    /// last, for `doc`, `signature` and `apropos`.
+    static RUNNING_IN: std::cell::RefCell<Vec<(*const Image, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// `doc`, `signature` and `apropos`: built-ins that ask the image.
+pub fn introspection() -> Vec<crate::graphics::Entry> {
+    vec![
+        ("doc", "fn doc(f)", "What the `///` lines before a function or struct say about it, or \"\" if there are none. Give the function or struct, `doc(area)`, or its name, `doc(\"geo.area\")`.", 1, builtin_doc),
+        ("signature", "fn signature(f)", "How a function or struct is defined, as `fn area(r: float) -> float`; a function with several definitions gives one line for each. Give the function or struct, or its name.", 1, builtin_signature),
+        ("apropos", "fn apropos(text)", "The names that contain `text`, whatever its case, sorted: the names this module sees, and the public names of the modules it imports, as `geo.area`.", 1, builtin_apropos),
+    ]
+}
+
+/// The image the code is running in, and its module.
+fn running_in() -> Option<(&'static Image, String)> {
+    RUNNING_IN.with(|r| r.borrow().last().map(|(image, module)| (unsafe { &**image }, module.clone())))
+}
+
+/// What `doc(x)` or `signature(x)` is about: x's description, or the error.
+fn described(name: &str, x: Value) -> Result<Description, Value> {
+    let Some((image, module)) = running_in() else {
+        return Err(runtime::fail(format!("`{name}` asks the image, which this thread cannot reach"), 0, Some("call it from code the image runs, not from a thread of its own")));
+    };
+    let wanted = match x.tag {
+        crate::value::STR => Some(x.as_str().to_string()),
+        crate::value::FN => image.name_of(&module, x),
+        _ => {
+            return Err(runtime::fail(
+                format!("`{name}` needs a function or a struct, or its name as a str, but it was given {}", crate::types::Kind::of(x).a()),
+                0,
+                Some(&format!("as in `{name}(area)`, `{name}(Point)` or `{name}(\"geo.area\")`")),
+            ))
+        }
+    };
+    let Some(wanted) = wanted else {
+        return Err(runtime::fail(format!("this function has no name, so `{name}` knows nothing about it"), 0, Some("`doc` and `signature` are for a function defined with `fn name`, or a struct")));
+    };
+    image.describe(&module, &wanted).ok_or_else(|| runtime::fail(format!("`{wanted}` is not defined"), 0, Some("`apropos(\"part of the name\")` lists the names that contain some text")))
+}
+
+unsafe extern "C" fn builtin_doc(_: *const crate::value::Closure, _: u64, argv: *const Value) -> Value {
+    described("doc", *argv).map_or_else(|e| e, |d| Value::str(d.doc.unwrap_or_default()))
+}
+
+unsafe extern "C" fn builtin_signature(_: *const crate::value::Closure, _: u64, argv: *const Value) -> Value {
+    described("signature", *argv).map_or_else(|e| e, |d| Value::str(d.signature.unwrap_or(d.value)))
+}
+
+unsafe extern "C" fn builtin_apropos(_: *const crate::value::Closure, _: u64, argv: *const Value) -> Value {
+    let text = *argv;
+    if text.tag != crate::value::STR {
+        return runtime::fail(format!("`apropos` needs some text, a str, but it was given {}", crate::types::Kind::of(text).a()), 0, Some("as in `apropos(\"vec\")`"));
+    }
+    let Some((image, module)) = running_in() else {
+        return runtime::fail("`apropos` asks the image, which this thread cannot reach".into(), 0, Some("call it from code the image runs, not from a thread of its own"));
+    };
+    let names: Vec<Value> = image.apropos(&module, text.as_str()).into_iter().map(Value::str).collect();
+    crate::graphics::array_from(Ty::Str, &names).unwrap_or_else(|e| e)
+}
+
 fn internal(msg: String) -> Diagnostic {
     Diagnostic::new(format!("internal error: {msg}"), Pos::default())
 }
@@ -313,6 +375,39 @@ impl Image {
         names
     }
 
+    /// The name a function or struct value is held by: in `module` if it is
+    /// seen there, or else in any module, as `m.name`. None for a function
+    /// without a name.
+    pub fn name_of(&self, module: &str, v: Value) -> Option<String> {
+        let state = self.state();
+        let holds = |m: &str, name: &str| state.globals.get(m, name).is_some_and(|g| g.declared && g.global.get().is_some_and(|held| held.tag == v.tag && held.bits == v.bits));
+        if let Some(name) = state.globals.visible(module).into_iter().find(|n| { let home = state.globals.home_of(module, n); holds(&home, n) }) {
+            return Some(name);
+        }
+        let mut modules: Vec<&String> = state.globals.modules.keys().collect();
+        modules.sort();
+        modules.into_iter().find_map(|m| state.globals.modules[m].names.keys().find(|n| holds(m, n)).map(|n| format!("{m}.{n}")))
+    }
+
+    /// The names that contain `text`, whatever its case: those seen in
+    /// `module`, and the public names of the modules it imports, as `q.name`.
+    pub fn apropos(&self, module: &str, text: &str) -> Vec<String> {
+        let text = text.to_lowercase();
+        let mut found: Vec<String> = self.names(module, "");
+        let state = self.state();
+        if let Some(m) = state.globals.modules.get(module) {
+            for (q, target) in &m.qualifiers {
+                if let Some(t) = state.globals.modules.get(target) {
+                    found.extend(t.names.iter().filter(|(n, g)| g.declared && g.public && !is_operator(n)).map(|(n, _)| format!("{q}.{n}")));
+                }
+            }
+        }
+        found.retain(|n| n.to_lowercase().contains(&text));
+        found.sort();
+        found.dedup();
+        found
+    }
+
     pub fn describe(&self, module: &str, name: &str) -> Option<Description> {
         // `m.name`, where m is an import of the module.
         if let Some((q, rest)) = name.rsplit_once('.') {
@@ -488,7 +583,9 @@ impl Image {
             let code: Code = unsafe { std::mem::transmute(entry) };
             let evaluation = runtime::enter_eval(self.operators);
             let jit = ffi::enter(&self.jit);
+            RUNNING_IN.with(|r| r.borrow_mut().push((self as *const Image, module.to_string())));
             v = unsafe { code(std::ptr::null(), 0, std::ptr::null()) };
+            RUNNING_IN.with(|r| r.borrow_mut().pop());
             ffi::enter(jit);
             runtime::leave_eval(evaluation);
             if v.tag == ERROR {
@@ -1573,6 +1670,22 @@ let t = Node(1, Node(2, Node(3)), Node(4))
         assert_eq!(ok("reload geo\nfn sq(x: float) -> float { x + 1 }", "geo"), "sq");
         assert_eq!(ok("seal geo\ngeo.len2(3, 4)", "app"), "9.0");
         assert_eq!(ok("seal nowhere", "app"), "error: there is no module `nowhere` to seal");
+    }
+
+    #[test]
+    fn doc_signature_and_apropos() {
+        let (_turn, image) = image();
+        image.eval("/// The area of a circle.\nfn area(r: float) -> float { 3.0 * r * r }\nfn area(s: str) -> float { 0.0 }\n/// A point on the plane.\nstruct Point { x: float, y: float }\nfn plain() { 1 }", "test").unwrap();
+        assert_eq!(result(&image, "(doc(area), doc(Point), doc(\"area\"), doc(plain), doc(print))"), "(\"The area of a circle.\", \"A point on the plane.\", \"The area of a circle.\", \"\", \"Print the values on one line, separated by spaces.\")");
+        assert_eq!(result(&image, "(signature(area), signature(Point), signature(sqrt))"), "(\"fn area(r: float) -> float\\nfn area(s: str) -> float\", \"struct Point { x: float, y: float }\", \"fn sqrt(x)\")");
+        assert_eq!(result(&image, "apropos(\"AREA\")"), "[\"area\"]");
+        assert_eq!(result(&image, "doc(fn(x) { x })"), "error: this function has no name, so `doc` knows nothing about it");
+        assert_eq!(result(&image, "signature(3)"), "error: `signature` needs a function or a struct, or its name as a str, but it was given an int");
+        assert_eq!(result(&image, "doc(\"nothing\")"), "error: `nothing` is not defined");
+        // A function of another module, by its value or by its name.
+        let files = Files::new("apropos", &[("geo.rhom", "/// How far apart.\npub fn gap(a: float, b: float) -> float { b - a }\nfn hidden_gap() { 0 }\n"), ("app.rhom", "import geo\n")]);
+        image.load_program(&files.0.join("app.rhom")).unwrap();
+        assert_eq!(result_in(&image, "(apropos(\"gap\"), doc(geo.gap), signature(\"geo.gap\"))", "app"), "([\"geo.gap\"], \"How far apart.\", \"fn gap(a: float, b: float) -> float\")");
     }
 
     #[test]

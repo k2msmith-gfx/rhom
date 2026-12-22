@@ -57,7 +57,10 @@ still callable from untyped code.
   takes them apart, `Circle(r) => 3.14 * r * r`, and must handle every kind or
   end with `_ => ...`. A pattern such as `Point(x, y)` takes a struct apart too.
 - `///` lines before a `fn`, a `struct`, an `enum` or a field document it, and `,doc NAME`
-  at the prompt shows the definition with what they say.
+  at the prompt shows the definition with what they say. From code, `doc(area)`
+  is that text, `signature(area)` the definition (`fn area(r: float) -> float`),
+  and `apropos("are")` the names that contain some text; `,sig NAME` and
+  `,apropos TEXT` do the same at the prompt.
 - A function with one definition takes named arguments and defaults too:
   `fn sphere(radius, colour = white)`, called as `sphere(2.0)` or
   `sphere(colour: red, radius: 1.0)`. Built-in functions take names as well:
