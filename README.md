@@ -50,6 +50,16 @@ still callable from untyped code.
 - Bindings as modules: `pub extern fn` in a file such as
   [examples/sdl.rhom](examples/sdl.rhom), then `import sdl` elsewhere. A module
   is looked for next to the program, then in the directories of `RHOM_PATH`.
+  A constant or a C function that a file declares is compiled when code first
+  mentions it, so a module of hundreds of them loads at once.
+- WebGPU: [examples/wgpu.rhom](examples/wgpu.rhom) declares all of wgpu-native's
+  C interface, with C's names.
+- Text of several lines goes between `"""` and `"""`, as a shader does in the
+  triangle example. Nothing in it has a special meaning.
+
+[examples/triangle.rhom](examples/triangle.rhom) draws a turning triangle with
+the graphics card, through WebGPU, in an SDL3 window. It is written for a Mac:
+the window is made for Metal.
 
 [examples/window.rhom](examples/window.rhom) opens an SDL3 window and draws the
 ray tracer in it at 60 frames a second, the rate of the screen; functions redefined from an
@@ -60,9 +70,9 @@ and mirrors, 480 by 320 in about 4 ms on eight cores, and can be edited while
 it draws.
 
 Not yet: maps, slices, string operations, protection against two threads
-changing the same array (use a `mutex`), structs passed to C by value, C
-functions such as `printf` that take any number of arguments, bindings
-generated from header files, reading image files, the standard library modules, `,restart`, a break prompt for editor
+changing the same array (use a `mutex`), C
+functions such as `printf` that take any number of arguments, a `rhom bind`
+command that writes bindings from header files, reading image files, the standard library modules, `,restart`, a break prompt for editor
 sessions, and line editing and history at the prompt.
 
 ```
@@ -73,6 +83,7 @@ cargo run -- file.rhom   # load a file and call main()
 cargo run -- -e '1 + 2'
 cargo run --release -- examples/raytracer.rhom   # writes raytracer.png
 cargo run --release -- examples/window.rhom      # opens a window; Esc closes it
+cargo run --release -- examples/triangle.rhom    # the same, drawn by the graphics card
 cargo run -- --break file.rhom   # break prompt on an error, also without a terminal
 cargo run -- -O file.rhom        # no record of locals for the break prompt
 cargo run -- run file.rhom --serve 127.0.0.1:4005   # and take requests while it runs

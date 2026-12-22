@@ -1,0 +1,1367 @@
+// WebGPU, the C interface to the graphics card, as a Rhom module: all of
+// webgpu.h and wgpu.h from wgpu-native 27. Another file says `import wgpu`
+// and then calls `wgpu.wgpuCreateInstance(...)`.
+//
+// The names and the numbers are C's own, so WebGPU's documentation applies
+// as it is written. This is how C's types are written here:
+//
+//   - A handle (WGPUDevice, WGPUTexture, ...) is a `ptr<void>`.
+//   - An enum or a WGPUBool is a `u32`; flags and sizes are `u64`.
+//   - A descriptor is a struct, and is given where C wants a pointer to one.
+//     Give `none` for a pointer that C lets be null.
+//   - `nextInChain` takes `none`, or a struct that starts with a
+//     WGPUChainedStruct, as in
+//     `WGPUShaderSourceWGSL(WGPUChainedStruct(none, WGPUSType_ShaderSourceWGSL), code)`.
+//   - Text is a WGPUStringView: `wgpu_view("words")` makes one. Text that
+//     C gives to a callback is a WGPUStringViewFromC, which `wgpu_text`
+//     turns into a str. These two functions and that struct are the only
+//     names here that webgpu.h does not have.
+//   - Where C fills in a struct (wgpuSurfaceGetCapabilities,
+//     wgpuSurfaceGetCurrentTexture, ...) give memory from `alloc` and read
+//     it with `read_struct`: a struct value is copied on its way to C, so
+//     what C writes into the copy is not seen.
+//   - Where C wants several handles (wgpuQueueSubmit) give memory from
+//     `alloc` that holds them, written with `write_ptr`.
+//
+// This file is written by tools/bind_wgpu.py: change that, not this.
+//
+// A constant or a function here costs nothing until a program mentions it.
+//
+// `nix develop` puts wgpu-native where `lib` finds it (RHOM_LIBRARY_PATH).
+
+lib wgpu = "wgpu_native"
+
+pub fn wgpu_view(text) {
+    "The WGPUStringView of a str. `none` gives the view of no text."
+    WGPUStringView(text, WGPU_STRLEN)
+}
+
+pub fn wgpu_text(view) {
+    "The str of a WGPUStringViewFromC, which a callback is given."
+    if view.data == none { "" } else { read_text(view.data, view.length) }
+}
+
+pub let WGPU_ARRAY_LAYER_COUNT_UNDEFINED = 4294967295
+pub let WGPU_COPY_STRIDE_UNDEFINED = 4294967295
+pub let WGPU_DEPTH_SLICE_UNDEFINED = 4294967295
+pub let WGPU_MIP_LEVEL_COUNT_UNDEFINED = 4294967295
+pub let WGPU_QUERY_SET_INDEX_UNDEFINED = 4294967295
+pub let WGPU_WHOLE_MAP_SIZE = -1    // SIZE_MAX: every bit set
+pub let WGPU_WHOLE_SIZE = -1        // UINT64_MAX
+pub let WGPU_STRLEN = -1            // SIZE_MAX: the text ends at its zero byte
+
+// Flags, which are added together, and the values of each enum.
+
+pub let WGPUBufferUsage_None = 0
+pub let WGPUBufferUsage_MapRead = 1
+pub let WGPUBufferUsage_MapWrite = 2
+pub let WGPUBufferUsage_CopySrc = 4
+pub let WGPUBufferUsage_CopyDst = 8
+pub let WGPUBufferUsage_Index = 16
+pub let WGPUBufferUsage_Vertex = 32
+pub let WGPUBufferUsage_Uniform = 64
+pub let WGPUBufferUsage_Storage = 128
+pub let WGPUBufferUsage_Indirect = 256
+pub let WGPUBufferUsage_QueryResolve = 512
+pub let WGPUColorWriteMask_None = 0
+pub let WGPUColorWriteMask_Red = 1
+pub let WGPUColorWriteMask_Green = 2
+pub let WGPUColorWriteMask_Blue = 4
+pub let WGPUColorWriteMask_Alpha = 8
+pub let WGPUColorWriteMask_All = 15
+pub let WGPUMapMode_None = 0
+pub let WGPUMapMode_Read = 1
+pub let WGPUMapMode_Write = 2
+pub let WGPUShaderStage_None = 0
+pub let WGPUShaderStage_Vertex = 1
+pub let WGPUShaderStage_Fragment = 2
+pub let WGPUShaderStage_Compute = 4
+pub let WGPUTextureUsage_None = 0
+pub let WGPUTextureUsage_CopySrc = 1
+pub let WGPUTextureUsage_CopyDst = 2
+pub let WGPUTextureUsage_TextureBinding = 4
+pub let WGPUTextureUsage_StorageBinding = 8
+pub let WGPUTextureUsage_RenderAttachment = 16
+pub let WGPUInstanceBackend_All = 0
+pub let WGPUInstanceBackend_Vulkan = 1
+pub let WGPUInstanceBackend_GL = 2
+pub let WGPUInstanceBackend_Metal = 4
+pub let WGPUInstanceBackend_DX12 = 8
+pub let WGPUInstanceBackend_DX11 = 16
+pub let WGPUInstanceBackend_BrowserWebGPU = 32
+pub let WGPUInstanceBackend_Primary = 45
+pub let WGPUInstanceBackend_Secondary = 18
+pub let WGPUInstanceBackend_Force32 = 2147483647
+pub let WGPUInstanceFlag_Default = 0
+pub let WGPUInstanceFlag_Debug = 1
+pub let WGPUInstanceFlag_Validation = 2
+pub let WGPUInstanceFlag_DiscardHalLabels = 4
+pub let WGPUInstanceFlag_Force32 = 2147483647
+
+pub let WGPUAdapterType_DiscreteGPU = 1
+pub let WGPUAdapterType_IntegratedGPU = 2
+pub let WGPUAdapterType_CPU = 3
+pub let WGPUAdapterType_Unknown = 4
+
+pub let WGPUAddressMode_Undefined = 0
+pub let WGPUAddressMode_ClampToEdge = 1
+pub let WGPUAddressMode_Repeat = 2
+pub let WGPUAddressMode_MirrorRepeat = 3
+
+pub let WGPUBackendType_Undefined = 0
+pub let WGPUBackendType_Null = 1
+pub let WGPUBackendType_WebGPU = 2
+pub let WGPUBackendType_D3D11 = 3
+pub let WGPUBackendType_D3D12 = 4
+pub let WGPUBackendType_Metal = 5
+pub let WGPUBackendType_Vulkan = 6
+pub let WGPUBackendType_OpenGL = 7
+pub let WGPUBackendType_OpenGLES = 8
+
+pub let WGPUBlendFactor_Undefined = 0
+pub let WGPUBlendFactor_Zero = 1
+pub let WGPUBlendFactor_One = 2
+pub let WGPUBlendFactor_Src = 3
+pub let WGPUBlendFactor_OneMinusSrc = 4
+pub let WGPUBlendFactor_SrcAlpha = 5
+pub let WGPUBlendFactor_OneMinusSrcAlpha = 6
+pub let WGPUBlendFactor_Dst = 7
+pub let WGPUBlendFactor_OneMinusDst = 8
+pub let WGPUBlendFactor_DstAlpha = 9
+pub let WGPUBlendFactor_OneMinusDstAlpha = 10
+pub let WGPUBlendFactor_SrcAlphaSaturated = 11
+pub let WGPUBlendFactor_Constant = 12
+pub let WGPUBlendFactor_OneMinusConstant = 13
+pub let WGPUBlendFactor_Src1 = 14
+pub let WGPUBlendFactor_OneMinusSrc1 = 15
+pub let WGPUBlendFactor_Src1Alpha = 16
+pub let WGPUBlendFactor_OneMinusSrc1Alpha = 17
+
+pub let WGPUBlendOperation_Undefined = 0
+pub let WGPUBlendOperation_Add = 1
+pub let WGPUBlendOperation_Subtract = 2
+pub let WGPUBlendOperation_ReverseSubtract = 3
+pub let WGPUBlendOperation_Min = 4
+pub let WGPUBlendOperation_Max = 5
+
+pub let WGPUBufferBindingType_BindingNotUsed = 0
+pub let WGPUBufferBindingType_Undefined = 1
+pub let WGPUBufferBindingType_Uniform = 2
+pub let WGPUBufferBindingType_Storage = 3
+pub let WGPUBufferBindingType_ReadOnlyStorage = 4
+
+pub let WGPUBufferMapState_Unmapped = 1
+pub let WGPUBufferMapState_Pending = 2
+pub let WGPUBufferMapState_Mapped = 3
+
+pub let WGPUCallbackMode_WaitAnyOnly = 1
+pub let WGPUCallbackMode_AllowProcessEvents = 2
+pub let WGPUCallbackMode_AllowSpontaneous = 3
+
+pub let WGPUCompareFunction_Undefined = 0
+pub let WGPUCompareFunction_Never = 1
+pub let WGPUCompareFunction_Less = 2
+pub let WGPUCompareFunction_Equal = 3
+pub let WGPUCompareFunction_LessEqual = 4
+pub let WGPUCompareFunction_Greater = 5
+pub let WGPUCompareFunction_NotEqual = 6
+pub let WGPUCompareFunction_GreaterEqual = 7
+pub let WGPUCompareFunction_Always = 8
+
+pub let WGPUCompilationInfoRequestStatus_Success = 1
+pub let WGPUCompilationInfoRequestStatus_InstanceDropped = 2
+pub let WGPUCompilationInfoRequestStatus_Error = 3
+pub let WGPUCompilationInfoRequestStatus_Unknown = 4
+
+pub let WGPUCompilationMessageType_Error = 1
+pub let WGPUCompilationMessageType_Warning = 2
+pub let WGPUCompilationMessageType_Info = 3
+
+pub let WGPUCompositeAlphaMode_Auto = 0
+pub let WGPUCompositeAlphaMode_Opaque = 1
+pub let WGPUCompositeAlphaMode_Premultiplied = 2
+pub let WGPUCompositeAlphaMode_Unpremultiplied = 3
+pub let WGPUCompositeAlphaMode_Inherit = 4
+
+pub let WGPUCreatePipelineAsyncStatus_Success = 1
+pub let WGPUCreatePipelineAsyncStatus_InstanceDropped = 2
+pub let WGPUCreatePipelineAsyncStatus_ValidationError = 3
+pub let WGPUCreatePipelineAsyncStatus_InternalError = 4
+pub let WGPUCreatePipelineAsyncStatus_Unknown = 5
+
+pub let WGPUCullMode_Undefined = 0
+pub let WGPUCullMode_None = 1
+pub let WGPUCullMode_Front = 2
+pub let WGPUCullMode_Back = 3
+
+pub let WGPUDeviceLostReason_Unknown = 1
+pub let WGPUDeviceLostReason_Destroyed = 2
+pub let WGPUDeviceLostReason_InstanceDropped = 3
+pub let WGPUDeviceLostReason_FailedCreation = 4
+
+pub let WGPUErrorFilter_Validation = 1
+pub let WGPUErrorFilter_OutOfMemory = 2
+pub let WGPUErrorFilter_Internal = 3
+
+pub let WGPUErrorType_NoError = 1
+pub let WGPUErrorType_Validation = 2
+pub let WGPUErrorType_OutOfMemory = 3
+pub let WGPUErrorType_Internal = 4
+pub let WGPUErrorType_Unknown = 5
+
+pub let WGPUFeatureLevel_Compatibility = 1
+pub let WGPUFeatureLevel_Core = 2
+
+pub let WGPUFeatureName_Undefined = 0
+pub let WGPUFeatureName_DepthClipControl = 1
+pub let WGPUFeatureName_Depth32FloatStencil8 = 2
+pub let WGPUFeatureName_TimestampQuery = 3
+pub let WGPUFeatureName_TextureCompressionBC = 4
+pub let WGPUFeatureName_TextureCompressionBCSliced3D = 5
+pub let WGPUFeatureName_TextureCompressionETC2 = 6
+pub let WGPUFeatureName_TextureCompressionASTC = 7
+pub let WGPUFeatureName_TextureCompressionASTCSliced3D = 8
+pub let WGPUFeatureName_IndirectFirstInstance = 9
+pub let WGPUFeatureName_ShaderF16 = 10
+pub let WGPUFeatureName_RG11B10UfloatRenderable = 11
+pub let WGPUFeatureName_BGRA8UnormStorage = 12
+pub let WGPUFeatureName_Float32Filterable = 13
+pub let WGPUFeatureName_Float32Blendable = 14
+pub let WGPUFeatureName_ClipDistances = 15
+pub let WGPUFeatureName_DualSourceBlending = 16
+
+pub let WGPUFilterMode_Undefined = 0
+pub let WGPUFilterMode_Nearest = 1
+pub let WGPUFilterMode_Linear = 2
+
+pub let WGPUFrontFace_Undefined = 0
+pub let WGPUFrontFace_CCW = 1
+pub let WGPUFrontFace_CW = 2
+
+pub let WGPUIndexFormat_Undefined = 0
+pub let WGPUIndexFormat_Uint16 = 1
+pub let WGPUIndexFormat_Uint32 = 2
+
+pub let WGPULoadOp_Undefined = 0
+pub let WGPULoadOp_Load = 1
+pub let WGPULoadOp_Clear = 2
+
+pub let WGPUMapAsyncStatus_Success = 1
+pub let WGPUMapAsyncStatus_InstanceDropped = 2
+pub let WGPUMapAsyncStatus_Error = 3
+pub let WGPUMapAsyncStatus_Aborted = 4
+pub let WGPUMapAsyncStatus_Unknown = 5
+
+pub let WGPUMipmapFilterMode_Undefined = 0
+pub let WGPUMipmapFilterMode_Nearest = 1
+pub let WGPUMipmapFilterMode_Linear = 2
+
+pub let WGPUOptionalBool_False = 0
+pub let WGPUOptionalBool_True = 1
+pub let WGPUOptionalBool_Undefined = 2
+
+pub let WGPUPopErrorScopeStatus_Success = 1
+pub let WGPUPopErrorScopeStatus_InstanceDropped = 2
+pub let WGPUPopErrorScopeStatus_EmptyStack = 3
+
+pub let WGPUPowerPreference_Undefined = 0
+pub let WGPUPowerPreference_LowPower = 1
+pub let WGPUPowerPreference_HighPerformance = 2
+
+pub let WGPUPresentMode_Undefined = 0
+pub let WGPUPresentMode_Fifo = 1
+pub let WGPUPresentMode_FifoRelaxed = 2
+pub let WGPUPresentMode_Immediate = 3
+pub let WGPUPresentMode_Mailbox = 4
+
+pub let WGPUPrimitiveTopology_Undefined = 0
+pub let WGPUPrimitiveTopology_PointList = 1
+pub let WGPUPrimitiveTopology_LineList = 2
+pub let WGPUPrimitiveTopology_LineStrip = 3
+pub let WGPUPrimitiveTopology_TriangleList = 4
+pub let WGPUPrimitiveTopology_TriangleStrip = 5
+
+pub let WGPUQueryType_Occlusion = 1
+pub let WGPUQueryType_Timestamp = 2
+
+pub let WGPUQueueWorkDoneStatus_Success = 1
+pub let WGPUQueueWorkDoneStatus_InstanceDropped = 2
+pub let WGPUQueueWorkDoneStatus_Error = 3
+pub let WGPUQueueWorkDoneStatus_Unknown = 4
+
+pub let WGPURequestAdapterStatus_Success = 1
+pub let WGPURequestAdapterStatus_InstanceDropped = 2
+pub let WGPURequestAdapterStatus_Unavailable = 3
+pub let WGPURequestAdapterStatus_Error = 4
+pub let WGPURequestAdapterStatus_Unknown = 5
+
+pub let WGPURequestDeviceStatus_Success = 1
+pub let WGPURequestDeviceStatus_InstanceDropped = 2
+pub let WGPURequestDeviceStatus_Error = 3
+pub let WGPURequestDeviceStatus_Unknown = 4
+
+pub let WGPUSType_ShaderSourceSPIRV = 1
+pub let WGPUSType_ShaderSourceWGSL = 2
+pub let WGPUSType_RenderPassMaxDrawCount = 3
+pub let WGPUSType_SurfaceSourceMetalLayer = 4
+pub let WGPUSType_SurfaceSourceWindowsHWND = 5
+pub let WGPUSType_SurfaceSourceXlibWindow = 6
+pub let WGPUSType_SurfaceSourceWaylandSurface = 7
+pub let WGPUSType_SurfaceSourceAndroidNativeWindow = 8
+pub let WGPUSType_SurfaceSourceXCBWindow = 9
+
+pub let WGPUSamplerBindingType_BindingNotUsed = 0
+pub let WGPUSamplerBindingType_Undefined = 1
+pub let WGPUSamplerBindingType_Filtering = 2
+pub let WGPUSamplerBindingType_NonFiltering = 3
+pub let WGPUSamplerBindingType_Comparison = 4
+
+pub let WGPUStatus_Success = 1
+pub let WGPUStatus_Error = 2
+
+pub let WGPUStencilOperation_Undefined = 0
+pub let WGPUStencilOperation_Keep = 1
+pub let WGPUStencilOperation_Zero = 2
+pub let WGPUStencilOperation_Replace = 3
+pub let WGPUStencilOperation_Invert = 4
+pub let WGPUStencilOperation_IncrementClamp = 5
+pub let WGPUStencilOperation_DecrementClamp = 6
+pub let WGPUStencilOperation_IncrementWrap = 7
+pub let WGPUStencilOperation_DecrementWrap = 8
+
+pub let WGPUStorageTextureAccess_BindingNotUsed = 0
+pub let WGPUStorageTextureAccess_Undefined = 1
+pub let WGPUStorageTextureAccess_WriteOnly = 2
+pub let WGPUStorageTextureAccess_ReadOnly = 3
+pub let WGPUStorageTextureAccess_ReadWrite = 4
+
+pub let WGPUStoreOp_Undefined = 0
+pub let WGPUStoreOp_Store = 1
+pub let WGPUStoreOp_Discard = 2
+
+pub let WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal = 1
+pub let WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal = 2
+pub let WGPUSurfaceGetCurrentTextureStatus_Timeout = 3
+pub let WGPUSurfaceGetCurrentTextureStatus_Outdated = 4
+pub let WGPUSurfaceGetCurrentTextureStatus_Lost = 5
+pub let WGPUSurfaceGetCurrentTextureStatus_OutOfMemory = 6
+pub let WGPUSurfaceGetCurrentTextureStatus_DeviceLost = 7
+pub let WGPUSurfaceGetCurrentTextureStatus_Error = 8
+
+pub let WGPUTextureAspect_Undefined = 0
+pub let WGPUTextureAspect_All = 1
+pub let WGPUTextureAspect_StencilOnly = 2
+pub let WGPUTextureAspect_DepthOnly = 3
+
+pub let WGPUTextureDimension_Undefined = 0
+pub let WGPUTextureDimension_1D = 1
+pub let WGPUTextureDimension_2D = 2
+pub let WGPUTextureDimension_3D = 3
+
+pub let WGPUTextureFormat_Undefined = 0
+pub let WGPUTextureFormat_R8Unorm = 1
+pub let WGPUTextureFormat_R8Snorm = 2
+pub let WGPUTextureFormat_R8Uint = 3
+pub let WGPUTextureFormat_R8Sint = 4
+pub let WGPUTextureFormat_R16Uint = 5
+pub let WGPUTextureFormat_R16Sint = 6
+pub let WGPUTextureFormat_R16Float = 7
+pub let WGPUTextureFormat_RG8Unorm = 8
+pub let WGPUTextureFormat_RG8Snorm = 9
+pub let WGPUTextureFormat_RG8Uint = 10
+pub let WGPUTextureFormat_RG8Sint = 11
+pub let WGPUTextureFormat_R32Float = 12
+pub let WGPUTextureFormat_R32Uint = 13
+pub let WGPUTextureFormat_R32Sint = 14
+pub let WGPUTextureFormat_RG16Uint = 15
+pub let WGPUTextureFormat_RG16Sint = 16
+pub let WGPUTextureFormat_RG16Float = 17
+pub let WGPUTextureFormat_RGBA8Unorm = 18
+pub let WGPUTextureFormat_RGBA8UnormSrgb = 19
+pub let WGPUTextureFormat_RGBA8Snorm = 20
+pub let WGPUTextureFormat_RGBA8Uint = 21
+pub let WGPUTextureFormat_RGBA8Sint = 22
+pub let WGPUTextureFormat_BGRA8Unorm = 23
+pub let WGPUTextureFormat_BGRA8UnormSrgb = 24
+pub let WGPUTextureFormat_RGB10A2Uint = 25
+pub let WGPUTextureFormat_RGB10A2Unorm = 26
+pub let WGPUTextureFormat_RG11B10Ufloat = 27
+pub let WGPUTextureFormat_RGB9E5Ufloat = 28
+pub let WGPUTextureFormat_RG32Float = 29
+pub let WGPUTextureFormat_RG32Uint = 30
+pub let WGPUTextureFormat_RG32Sint = 31
+pub let WGPUTextureFormat_RGBA16Uint = 32
+pub let WGPUTextureFormat_RGBA16Sint = 33
+pub let WGPUTextureFormat_RGBA16Float = 34
+pub let WGPUTextureFormat_RGBA32Float = 35
+pub let WGPUTextureFormat_RGBA32Uint = 36
+pub let WGPUTextureFormat_RGBA32Sint = 37
+pub let WGPUTextureFormat_Stencil8 = 38
+pub let WGPUTextureFormat_Depth16Unorm = 39
+pub let WGPUTextureFormat_Depth24Plus = 40
+pub let WGPUTextureFormat_Depth24PlusStencil8 = 41
+pub let WGPUTextureFormat_Depth32Float = 42
+pub let WGPUTextureFormat_Depth32FloatStencil8 = 43
+pub let WGPUTextureFormat_BC1RGBAUnorm = 44
+pub let WGPUTextureFormat_BC1RGBAUnormSrgb = 45
+pub let WGPUTextureFormat_BC2RGBAUnorm = 46
+pub let WGPUTextureFormat_BC2RGBAUnormSrgb = 47
+pub let WGPUTextureFormat_BC3RGBAUnorm = 48
+pub let WGPUTextureFormat_BC3RGBAUnormSrgb = 49
+pub let WGPUTextureFormat_BC4RUnorm = 50
+pub let WGPUTextureFormat_BC4RSnorm = 51
+pub let WGPUTextureFormat_BC5RGUnorm = 52
+pub let WGPUTextureFormat_BC5RGSnorm = 53
+pub let WGPUTextureFormat_BC6HRGBUfloat = 54
+pub let WGPUTextureFormat_BC6HRGBFloat = 55
+pub let WGPUTextureFormat_BC7RGBAUnorm = 56
+pub let WGPUTextureFormat_BC7RGBAUnormSrgb = 57
+pub let WGPUTextureFormat_ETC2RGB8Unorm = 58
+pub let WGPUTextureFormat_ETC2RGB8UnormSrgb = 59
+pub let WGPUTextureFormat_ETC2RGB8A1Unorm = 60
+pub let WGPUTextureFormat_ETC2RGB8A1UnormSrgb = 61
+pub let WGPUTextureFormat_ETC2RGBA8Unorm = 62
+pub let WGPUTextureFormat_ETC2RGBA8UnormSrgb = 63
+pub let WGPUTextureFormat_EACR11Unorm = 64
+pub let WGPUTextureFormat_EACR11Snorm = 65
+pub let WGPUTextureFormat_EACRG11Unorm = 66
+pub let WGPUTextureFormat_EACRG11Snorm = 67
+pub let WGPUTextureFormat_ASTC4x4Unorm = 68
+pub let WGPUTextureFormat_ASTC4x4UnormSrgb = 69
+pub let WGPUTextureFormat_ASTC5x4Unorm = 70
+pub let WGPUTextureFormat_ASTC5x4UnormSrgb = 71
+pub let WGPUTextureFormat_ASTC5x5Unorm = 72
+pub let WGPUTextureFormat_ASTC5x5UnormSrgb = 73
+pub let WGPUTextureFormat_ASTC6x5Unorm = 74
+pub let WGPUTextureFormat_ASTC6x5UnormSrgb = 75
+pub let WGPUTextureFormat_ASTC6x6Unorm = 76
+pub let WGPUTextureFormat_ASTC6x6UnormSrgb = 77
+pub let WGPUTextureFormat_ASTC8x5Unorm = 78
+pub let WGPUTextureFormat_ASTC8x5UnormSrgb = 79
+pub let WGPUTextureFormat_ASTC8x6Unorm = 80
+pub let WGPUTextureFormat_ASTC8x6UnormSrgb = 81
+pub let WGPUTextureFormat_ASTC8x8Unorm = 82
+pub let WGPUTextureFormat_ASTC8x8UnormSrgb = 83
+pub let WGPUTextureFormat_ASTC10x5Unorm = 84
+pub let WGPUTextureFormat_ASTC10x5UnormSrgb = 85
+pub let WGPUTextureFormat_ASTC10x6Unorm = 86
+pub let WGPUTextureFormat_ASTC10x6UnormSrgb = 87
+pub let WGPUTextureFormat_ASTC10x8Unorm = 88
+pub let WGPUTextureFormat_ASTC10x8UnormSrgb = 89
+pub let WGPUTextureFormat_ASTC10x10Unorm = 90
+pub let WGPUTextureFormat_ASTC10x10UnormSrgb = 91
+pub let WGPUTextureFormat_ASTC12x10Unorm = 92
+pub let WGPUTextureFormat_ASTC12x10UnormSrgb = 93
+pub let WGPUTextureFormat_ASTC12x12Unorm = 94
+pub let WGPUTextureFormat_ASTC12x12UnormSrgb = 95
+
+pub let WGPUTextureSampleType_BindingNotUsed = 0
+pub let WGPUTextureSampleType_Undefined = 1
+pub let WGPUTextureSampleType_Float = 2
+pub let WGPUTextureSampleType_UnfilterableFloat = 3
+pub let WGPUTextureSampleType_Depth = 4
+pub let WGPUTextureSampleType_Sint = 5
+pub let WGPUTextureSampleType_Uint = 6
+
+pub let WGPUTextureViewDimension_Undefined = 0
+pub let WGPUTextureViewDimension_1D = 1
+pub let WGPUTextureViewDimension_2D = 2
+pub let WGPUTextureViewDimension_2DArray = 3
+pub let WGPUTextureViewDimension_Cube = 4
+pub let WGPUTextureViewDimension_CubeArray = 5
+pub let WGPUTextureViewDimension_3D = 6
+
+pub let WGPUVertexFormat_Uint8 = 1
+pub let WGPUVertexFormat_Uint8x2 = 2
+pub let WGPUVertexFormat_Uint8x4 = 3
+pub let WGPUVertexFormat_Sint8 = 4
+pub let WGPUVertexFormat_Sint8x2 = 5
+pub let WGPUVertexFormat_Sint8x4 = 6
+pub let WGPUVertexFormat_Unorm8 = 7
+pub let WGPUVertexFormat_Unorm8x2 = 8
+pub let WGPUVertexFormat_Unorm8x4 = 9
+pub let WGPUVertexFormat_Snorm8 = 10
+pub let WGPUVertexFormat_Snorm8x2 = 11
+pub let WGPUVertexFormat_Snorm8x4 = 12
+pub let WGPUVertexFormat_Uint16 = 13
+pub let WGPUVertexFormat_Uint16x2 = 14
+pub let WGPUVertexFormat_Uint16x4 = 15
+pub let WGPUVertexFormat_Sint16 = 16
+pub let WGPUVertexFormat_Sint16x2 = 17
+pub let WGPUVertexFormat_Sint16x4 = 18
+pub let WGPUVertexFormat_Unorm16 = 19
+pub let WGPUVertexFormat_Unorm16x2 = 20
+pub let WGPUVertexFormat_Unorm16x4 = 21
+pub let WGPUVertexFormat_Snorm16 = 22
+pub let WGPUVertexFormat_Snorm16x2 = 23
+pub let WGPUVertexFormat_Snorm16x4 = 24
+pub let WGPUVertexFormat_Float16 = 25
+pub let WGPUVertexFormat_Float16x2 = 26
+pub let WGPUVertexFormat_Float16x4 = 27
+pub let WGPUVertexFormat_Float32 = 28
+pub let WGPUVertexFormat_Float32x2 = 29
+pub let WGPUVertexFormat_Float32x3 = 30
+pub let WGPUVertexFormat_Float32x4 = 31
+pub let WGPUVertexFormat_Uint32 = 32
+pub let WGPUVertexFormat_Uint32x2 = 33
+pub let WGPUVertexFormat_Uint32x3 = 34
+pub let WGPUVertexFormat_Uint32x4 = 35
+pub let WGPUVertexFormat_Sint32 = 36
+pub let WGPUVertexFormat_Sint32x2 = 37
+pub let WGPUVertexFormat_Sint32x3 = 38
+pub let WGPUVertexFormat_Sint32x4 = 39
+pub let WGPUVertexFormat_Unorm10_10_10_2 = 40
+pub let WGPUVertexFormat_Unorm8x4BGRA = 41
+
+pub let WGPUVertexStepMode_VertexBufferNotUsed = 0
+pub let WGPUVertexStepMode_Undefined = 1
+pub let WGPUVertexStepMode_Vertex = 2
+pub let WGPUVertexStepMode_Instance = 3
+
+pub let WGPUWGSLLanguageFeatureName_ReadonlyAndReadwriteStorageTextures = 1
+pub let WGPUWGSLLanguageFeatureName_Packed4x8IntegerDotProduct = 2
+pub let WGPUWGSLLanguageFeatureName_UnrestrictedPointerParameters = 3
+pub let WGPUWGSLLanguageFeatureName_PointerCompositeAccess = 4
+
+pub let WGPUWaitStatus_Success = 1
+pub let WGPUWaitStatus_TimedOut = 2
+pub let WGPUWaitStatus_UnsupportedTimeout = 3
+pub let WGPUWaitStatus_UnsupportedCount = 4
+pub let WGPUWaitStatus_UnsupportedMixedSources = 5
+
+pub let WGPUSType_DeviceExtras = 196609
+pub let WGPUSType_NativeLimits = 196610
+pub let WGPUSType_PipelineLayoutExtras = 196611
+pub let WGPUSType_ShaderSourceGLSL = 196612
+pub let WGPUSType_InstanceExtras = 196614
+pub let WGPUSType_BindGroupEntryExtras = 196615
+pub let WGPUSType_BindGroupLayoutEntryExtras = 196616
+pub let WGPUSType_QuerySetDescriptorExtras = 196617
+pub let WGPUSType_SurfaceConfigurationExtras = 196618
+pub let WGPUSType_SurfaceSourceSwapChainPanel = 196619
+pub let WGPUSType_PrimitiveStateExtras = 196620
+
+pub let WGPUNativeFeature_PushConstants = 196609
+pub let WGPUNativeFeature_TextureAdapterSpecificFormatFeatures = 196610
+pub let WGPUNativeFeature_MultiDrawIndirectCount = 196612
+pub let WGPUNativeFeature_VertexWritableStorage = 196613
+pub let WGPUNativeFeature_TextureBindingArray = 196614
+pub let WGPUNativeFeature_SampledTextureAndStorageBufferArrayNonUniformIndexing = 196615
+pub let WGPUNativeFeature_PipelineStatisticsQuery = 196616
+pub let WGPUNativeFeature_StorageResourceBindingArray = 196617
+pub let WGPUNativeFeature_PartiallyBoundBindingArray = 196618
+pub let WGPUNativeFeature_TextureFormat16bitNorm = 196619
+pub let WGPUNativeFeature_TextureCompressionAstcHdr = 196620
+pub let WGPUNativeFeature_MappablePrimaryBuffers = 196622
+pub let WGPUNativeFeature_BufferBindingArray = 196623
+pub let WGPUNativeFeature_UniformBufferAndStorageTextureArrayNonUniformIndexing = 196624
+pub let WGPUNativeFeature_PolygonModeLine = 196627
+pub let WGPUNativeFeature_PolygonModePoint = 196628
+pub let WGPUNativeFeature_ConservativeRasterization = 196629
+pub let WGPUNativeFeature_SpirvShaderPassthrough = 196631
+pub let WGPUNativeFeature_VertexAttribute64bit = 196633
+pub let WGPUNativeFeature_TextureFormatNv12 = 196634
+pub let WGPUNativeFeature_RayQuery = 196636
+pub let WGPUNativeFeature_ShaderF64 = 196637
+pub let WGPUNativeFeature_ShaderI16 = 196638
+pub let WGPUNativeFeature_ShaderPrimitiveIndex = 196639
+pub let WGPUNativeFeature_ShaderEarlyDepthTest = 196640
+pub let WGPUNativeFeature_Subgroup = 196641
+pub let WGPUNativeFeature_SubgroupVertex = 196642
+pub let WGPUNativeFeature_SubgroupBarrier = 196643
+pub let WGPUNativeFeature_TimestampQueryInsideEncoders = 196644
+pub let WGPUNativeFeature_TimestampQueryInsidePasses = 196645
+pub let WGPUNativeFeature_ShaderInt64 = 196646
+
+pub let WGPULogLevel_Off = 0
+pub let WGPULogLevel_Error = 1
+pub let WGPULogLevel_Warn = 2
+pub let WGPULogLevel_Info = 3
+pub let WGPULogLevel_Debug = 4
+pub let WGPULogLevel_Trace = 5
+
+pub let WGPUDx12Compiler_Undefined = 0
+pub let WGPUDx12Compiler_Fxc = 1
+pub let WGPUDx12Compiler_Dxc = 2
+
+pub let WGPUGles3MinorVersion_Automatic = 0
+pub let WGPUGles3MinorVersion_Version0 = 1
+pub let WGPUGles3MinorVersion_Version1 = 2
+pub let WGPUGles3MinorVersion_Version2 = 3
+
+pub let WGPUPipelineStatisticName_VertexShaderInvocations = 0
+pub let WGPUPipelineStatisticName_ClipperInvocations = 1
+pub let WGPUPipelineStatisticName_ClipperPrimitivesOut = 2
+pub let WGPUPipelineStatisticName_FragmentShaderInvocations = 3
+pub let WGPUPipelineStatisticName_ComputeShaderInvocations = 4
+
+pub let WGPUNativeQueryType_PipelineStatistics = 196608
+
+pub let WGPUDxcMaxShaderModel_V6_0 = 0
+pub let WGPUDxcMaxShaderModel_V6_1 = 1
+pub let WGPUDxcMaxShaderModel_V6_2 = 2
+pub let WGPUDxcMaxShaderModel_V6_3 = 3
+pub let WGPUDxcMaxShaderModel_V6_4 = 4
+pub let WGPUDxcMaxShaderModel_V6_5 = 5
+pub let WGPUDxcMaxShaderModel_V6_6 = 6
+pub let WGPUDxcMaxShaderModel_V6_7 = 7
+
+pub let WGPUGLFenceBehaviour_Normal = 0
+pub let WGPUGLFenceBehaviour_AutoFinish = 1
+
+pub let WGPUDx12SwapchainKind_Undefined = 0
+pub let WGPUDx12SwapchainKind_DxgiFromHwnd = 1
+pub let WGPUDx12SwapchainKind_DxgiFromVisual = 2
+
+pub let WGPUPolygonMode_Fill = 0
+pub let WGPUPolygonMode_Line = 1
+pub let WGPUPolygonMode_Point = 2
+
+pub let WGPUNativeTextureFormat_R16Unorm = 196609
+pub let WGPUNativeTextureFormat_R16Snorm = 196610
+pub let WGPUNativeTextureFormat_Rg16Unorm = 196611
+pub let WGPUNativeTextureFormat_Rg16Snorm = 196612
+pub let WGPUNativeTextureFormat_Rgba16Unorm = 196613
+pub let WGPUNativeTextureFormat_Rgba16Snorm = 196614
+pub let WGPUNativeTextureFormat_NV12 = 196615
+pub let WGPUNativeTextureFormat_P010 = 196616
+
+// Structs.
+
+pub struct WGPUStringView { data: cstr, length: u64 }
+pub struct WGPUStringViewFromC { data: ptr<void>, length: u64 }
+pub struct WGPUChainedStruct { next: ptr<void>, sType: u32 }
+pub struct WGPUChainedStructOut { next: ptr<void>, sType: u32 }
+pub struct WGPUBufferMapCallbackInfo {
+    nextInChain: ptr<void>,
+    mode: u32,
+    callback: fn(status: u32, message: WGPUStringViewFromC, userdata1: ptr<void>, userdata2: ptr<void>),
+    userdata1: ptr<void>,
+    userdata2: ptr<void>
+}
+pub struct WGPUCompilationInfoCallbackInfo {
+    nextInChain: ptr<void>,
+    mode: u32,
+    callback: fn(status: u32, compilationInfo: ptr<void>, userdata1: ptr<void>, userdata2: ptr<void>),
+    userdata1: ptr<void>,
+    userdata2: ptr<void>
+}
+pub struct WGPUCreateComputePipelineAsyncCallbackInfo {
+    nextInChain: ptr<void>,
+    mode: u32,
+    callback: fn(status: u32, pipeline: ptr<void>, message: WGPUStringViewFromC, userdata1: ptr<void>, userdata2: ptr<void>),
+    userdata1: ptr<void>,
+    userdata2: ptr<void>
+}
+pub struct WGPUCreateRenderPipelineAsyncCallbackInfo {
+    nextInChain: ptr<void>,
+    mode: u32,
+    callback: fn(status: u32, pipeline: ptr<void>, message: WGPUStringViewFromC, userdata1: ptr<void>, userdata2: ptr<void>),
+    userdata1: ptr<void>,
+    userdata2: ptr<void>
+}
+pub struct WGPUDeviceLostCallbackInfo {
+    nextInChain: ptr<void>,
+    mode: u32,
+    callback: fn(device: ptr<void>, reason: u32, message: WGPUStringViewFromC, userdata1: ptr<void>, userdata2: ptr<void>),
+    userdata1: ptr<void>,
+    userdata2: ptr<void>
+}
+pub struct WGPUPopErrorScopeCallbackInfo {
+    nextInChain: ptr<void>,
+    mode: u32,
+    callback: fn(status: u32, type: u32, message: WGPUStringViewFromC, userdata1: ptr<void>, userdata2: ptr<void>),
+    userdata1: ptr<void>,
+    userdata2: ptr<void>
+}
+pub struct WGPUQueueWorkDoneCallbackInfo {
+    nextInChain: ptr<void>,
+    mode: u32,
+    callback: fn(status: u32, userdata1: ptr<void>, userdata2: ptr<void>),
+    userdata1: ptr<void>,
+    userdata2: ptr<void>
+}
+pub struct WGPURequestAdapterCallbackInfo {
+    nextInChain: ptr<void>,
+    mode: u32,
+    callback: fn(status: u32, adapter: ptr<void>, message: WGPUStringViewFromC, userdata1: ptr<void>, userdata2: ptr<void>),
+    userdata1: ptr<void>,
+    userdata2: ptr<void>
+}
+pub struct WGPURequestDeviceCallbackInfo {
+    nextInChain: ptr<void>,
+    mode: u32,
+    callback: fn(status: u32, device: ptr<void>, message: WGPUStringViewFromC, userdata1: ptr<void>, userdata2: ptr<void>),
+    userdata1: ptr<void>,
+    userdata2: ptr<void>
+}
+pub struct WGPUUncapturedErrorCallbackInfo {
+    nextInChain: ptr<void>,
+    callback: fn(device: ptr<void>, type: u32, message: WGPUStringViewFromC, userdata1: ptr<void>, userdata2: ptr<void>),
+    userdata1: ptr<void>,
+    userdata2: ptr<void>
+}
+pub struct WGPUAdapterInfo {
+    nextInChain: ptr<void>,
+    vendor: WGPUStringView,
+    architecture: WGPUStringView,
+    device: WGPUStringView,
+    description: WGPUStringView,
+    backendType: u32,
+    adapterType: u32,
+    vendorID: u32,
+    deviceID: u32
+}
+pub struct WGPUBindGroupEntry {
+    nextInChain: ptr<void>,
+    binding: u32,
+    buffer: ptr<void>,
+    offset: u64,
+    size: u64,
+    sampler: ptr<void>,
+    textureView: ptr<void>
+}
+pub struct WGPUBlendComponent { operation: u32, srcFactor: u32, dstFactor: u32 }
+pub struct WGPUBufferBindingLayout {
+    nextInChain: ptr<void>,
+    type: u32,
+    hasDynamicOffset: u32,
+    minBindingSize: u64
+}
+pub struct WGPUBufferDescriptor {
+    nextInChain: ptr<void>,
+    label: WGPUStringView,
+    usage: u64,
+    size: u64,
+    mappedAtCreation: u32
+}
+pub struct WGPUColor { r: f64, g: f64, b: f64, a: f64 }
+pub struct WGPUCommandBufferDescriptor { nextInChain: ptr<void>, label: WGPUStringView }
+pub struct WGPUCommandEncoderDescriptor { nextInChain: ptr<void>, label: WGPUStringView }
+pub struct WGPUCompilationMessage {
+    nextInChain: ptr<void>,
+    message: WGPUStringView,
+    type: u32,
+    lineNum: u64,
+    linePos: u64,
+    offset: u64,
+    length: u64
+}
+pub struct WGPUComputePassTimestampWrites {
+    querySet: ptr<void>,
+    beginningOfPassWriteIndex: u32,
+    endOfPassWriteIndex: u32
+}
+pub struct WGPUConstantEntry { nextInChain: ptr<void>, key: WGPUStringView, value: f64 }
+pub struct WGPUExtent3D { width: u32, height: u32, depthOrArrayLayers: u32 }
+pub struct WGPUFuture { id: u64 }
+pub struct WGPUInstanceCapabilities {
+    nextInChain: ptr<void>,
+    timedWaitAnyEnable: u32,
+    timedWaitAnyMaxCount: u64
+}
+pub struct WGPULimits {
+    nextInChain: ptr<void>,
+    maxTextureDimension1D: u32,
+    maxTextureDimension2D: u32,
+    maxTextureDimension3D: u32,
+    maxTextureArrayLayers: u32,
+    maxBindGroups: u32,
+    maxBindGroupsPlusVertexBuffers: u32,
+    maxBindingsPerBindGroup: u32,
+    maxDynamicUniformBuffersPerPipelineLayout: u32,
+    maxDynamicStorageBuffersPerPipelineLayout: u32,
+    maxSampledTexturesPerShaderStage: u32,
+    maxSamplersPerShaderStage: u32,
+    maxStorageBuffersPerShaderStage: u32,
+    maxStorageTexturesPerShaderStage: u32,
+    maxUniformBuffersPerShaderStage: u32,
+    maxUniformBufferBindingSize: u64,
+    maxStorageBufferBindingSize: u64,
+    minUniformBufferOffsetAlignment: u32,
+    minStorageBufferOffsetAlignment: u32,
+    maxVertexBuffers: u32,
+    maxBufferSize: u64,
+    maxVertexAttributes: u32,
+    maxVertexBufferArrayStride: u32,
+    maxInterStageShaderVariables: u32,
+    maxColorAttachments: u32,
+    maxColorAttachmentBytesPerSample: u32,
+    maxComputeWorkgroupStorageSize: u32,
+    maxComputeInvocationsPerWorkgroup: u32,
+    maxComputeWorkgroupSizeX: u32,
+    maxComputeWorkgroupSizeY: u32,
+    maxComputeWorkgroupSizeZ: u32,
+    maxComputeWorkgroupsPerDimension: u32
+}
+pub struct WGPUMultisampleState { nextInChain: ptr<void>, count: u32, mask: u32, alphaToCoverageEnabled: u32 }
+pub struct WGPUOrigin3D { x: u32, y: u32, z: u32 }
+pub struct WGPUPipelineLayoutDescriptor {
+    nextInChain: ptr<void>,
+    label: WGPUStringView,
+    bindGroupLayoutCount: u64,
+    bindGroupLayouts: ptr<void>
+}
+pub struct WGPUPrimitiveState {
+    nextInChain: ptr<void>,
+    topology: u32,
+    stripIndexFormat: u32,
+    frontFace: u32,
+    cullMode: u32,
+    unclippedDepth: u32
+}
+pub struct WGPUQuerySetDescriptor { nextInChain: ptr<void>, label: WGPUStringView, type: u32, count: u32 }
+pub struct WGPUQueueDescriptor { nextInChain: ptr<void>, label: WGPUStringView }
+pub struct WGPURenderBundleDescriptor { nextInChain: ptr<void>, label: WGPUStringView }
+pub struct WGPURenderBundleEncoderDescriptor {
+    nextInChain: ptr<void>,
+    label: WGPUStringView,
+    colorFormatCount: u64,
+    colorFormats: ptr<void>,
+    depthStencilFormat: u32,
+    sampleCount: u32,
+    depthReadOnly: u32,
+    stencilReadOnly: u32
+}
+pub struct WGPURenderPassDepthStencilAttachment {
+    view: ptr<void>,
+    depthLoadOp: u32,
+    depthStoreOp: u32,
+    depthClearValue: f32,
+    depthReadOnly: u32,
+    stencilLoadOp: u32,
+    stencilStoreOp: u32,
+    stencilClearValue: u32,
+    stencilReadOnly: u32
+}
+pub struct WGPURenderPassMaxDrawCount { chain: WGPUChainedStruct, maxDrawCount: u64 }
+pub struct WGPURenderPassTimestampWrites {
+    querySet: ptr<void>,
+    beginningOfPassWriteIndex: u32,
+    endOfPassWriteIndex: u32
+}
+pub struct WGPURequestAdapterOptions {
+    nextInChain: ptr<void>,
+    featureLevel: u32,
+    powerPreference: u32,
+    forceFallbackAdapter: u32,
+    backendType: u32,
+    compatibleSurface: ptr<void>
+}
+pub struct WGPUSamplerBindingLayout { nextInChain: ptr<void>, type: u32 }
+pub struct WGPUSamplerDescriptor {
+    nextInChain: ptr<void>,
+    label: WGPUStringView,
+    addressModeU: u32,
+    addressModeV: u32,
+    addressModeW: u32,
+    magFilter: u32,
+    minFilter: u32,
+    mipmapFilter: u32,
+    lodMinClamp: f32,
+    lodMaxClamp: f32,
+    compare: u32,
+    maxAnisotropy: u16
+}
+pub struct WGPUShaderModuleDescriptor { nextInChain: ptr<void>, label: WGPUStringView }
+pub struct WGPUShaderSourceSPIRV { chain: WGPUChainedStruct, codeSize: u32, code: ptr<void> }
+pub struct WGPUShaderSourceWGSL { chain: WGPUChainedStruct, code: WGPUStringView }
+pub struct WGPUStencilFaceState { compare: u32, failOp: u32, depthFailOp: u32, passOp: u32 }
+pub struct WGPUStorageTextureBindingLayout {
+    nextInChain: ptr<void>,
+    access: u32,
+    format: u32,
+    viewDimension: u32
+}
+pub struct WGPUSupportedFeatures { featureCount: u64, features: ptr<void> }
+pub struct WGPUSupportedWGSLLanguageFeatures { featureCount: u64, features: ptr<void> }
+pub struct WGPUSurfaceCapabilities {
+    nextInChain: ptr<void>,
+    usages: u64,
+    formatCount: u64,
+    formats: ptr<void>,
+    presentModeCount: u64,
+    presentModes: ptr<void>,
+    alphaModeCount: u64,
+    alphaModes: ptr<void>
+}
+pub struct WGPUSurfaceConfiguration {
+    nextInChain: ptr<void>,
+    device: ptr<void>,
+    format: u32,
+    usage: u64,
+    width: u32,
+    height: u32,
+    viewFormatCount: u64,
+    viewFormats: ptr<void>,
+    alphaMode: u32,
+    presentMode: u32
+}
+pub struct WGPUSurfaceDescriptor { nextInChain: ptr<void>, label: WGPUStringView }
+pub struct WGPUSurfaceSourceAndroidNativeWindow { chain: WGPUChainedStruct, window: ptr<void> }
+pub struct WGPUSurfaceSourceMetalLayer { chain: WGPUChainedStruct, layer: ptr<void> }
+pub struct WGPUSurfaceSourceWaylandSurface {
+    chain: WGPUChainedStruct,
+    display: ptr<void>,
+    surface: ptr<void>
+}
+pub struct WGPUSurfaceSourceWindowsHWND { chain: WGPUChainedStruct, hinstance: ptr<void>, hwnd: ptr<void> }
+pub struct WGPUSurfaceSourceXCBWindow { chain: WGPUChainedStruct, connection: ptr<void>, window: u32 }
+pub struct WGPUSurfaceSourceXlibWindow { chain: WGPUChainedStruct, display: ptr<void>, window: u64 }
+pub struct WGPUSurfaceTexture { nextInChain: ptr<void>, texture: ptr<void>, status: u32 }
+pub struct WGPUTexelCopyBufferLayout { offset: u64, bytesPerRow: u32, rowsPerImage: u32 }
+pub struct WGPUTextureBindingLayout {
+    nextInChain: ptr<void>,
+    sampleType: u32,
+    viewDimension: u32,
+    multisampled: u32
+}
+pub struct WGPUTextureViewDescriptor {
+    nextInChain: ptr<void>,
+    label: WGPUStringView,
+    format: u32,
+    dimension: u32,
+    baseMipLevel: u32,
+    mipLevelCount: u32,
+    baseArrayLayer: u32,
+    arrayLayerCount: u32,
+    aspect: u32,
+    usage: u64
+}
+pub struct WGPUVertexAttribute { format: u32, offset: u64, shaderLocation: u32 }
+pub struct WGPUBindGroupDescriptor {
+    nextInChain: ptr<void>,
+    label: WGPUStringView,
+    layout: ptr<void>,
+    entryCount: u64,
+    entries: ptr<WGPUBindGroupEntry>
+}
+pub struct WGPUBindGroupLayoutEntry {
+    nextInChain: ptr<void>,
+    binding: u32,
+    visibility: u64,
+    buffer: WGPUBufferBindingLayout,
+    sampler: WGPUSamplerBindingLayout,
+    texture: WGPUTextureBindingLayout,
+    storageTexture: WGPUStorageTextureBindingLayout
+}
+pub struct WGPUBlendState { color: WGPUBlendComponent, alpha: WGPUBlendComponent }
+pub struct WGPUCompilationInfo {
+    nextInChain: ptr<void>,
+    messageCount: u64,
+    messages: ptr<WGPUCompilationMessage>
+}
+pub struct WGPUComputePassDescriptor {
+    nextInChain: ptr<void>,
+    label: WGPUStringView,
+    timestampWrites: ptr<WGPUComputePassTimestampWrites>
+}
+pub struct WGPUDepthStencilState {
+    nextInChain: ptr<void>,
+    format: u32,
+    depthWriteEnabled: u32,
+    depthCompare: u32,
+    stencilFront: WGPUStencilFaceState,
+    stencilBack: WGPUStencilFaceState,
+    stencilReadMask: u32,
+    stencilWriteMask: u32,
+    depthBias: i32,
+    depthBiasSlopeScale: f32,
+    depthBiasClamp: f32
+}
+pub struct WGPUDeviceDescriptor {
+    nextInChain: ptr<void>,
+    label: WGPUStringView,
+    requiredFeatureCount: u64,
+    requiredFeatures: ptr<void>,
+    requiredLimits: ptr<WGPULimits>,
+    defaultQueue: WGPUQueueDescriptor,
+    deviceLostCallbackInfo: WGPUDeviceLostCallbackInfo,
+    uncapturedErrorCallbackInfo: WGPUUncapturedErrorCallbackInfo
+}
+pub struct WGPUFutureWaitInfo { future: WGPUFuture, completed: u32 }
+pub struct WGPUInstanceDescriptor { nextInChain: ptr<void>, features: WGPUInstanceCapabilities }
+pub struct WGPUProgrammableStageDescriptor {
+    nextInChain: ptr<void>,
+    module: ptr<void>,
+    entryPoint: WGPUStringView,
+    constantCount: u64,
+    constants: ptr<WGPUConstantEntry>
+}
+pub struct WGPURenderPassColorAttachment {
+    nextInChain: ptr<void>,
+    view: ptr<void>,
+    depthSlice: u32,
+    resolveTarget: ptr<void>,
+    loadOp: u32,
+    storeOp: u32,
+    clearValue: WGPUColor
+}
+pub struct WGPUTexelCopyBufferInfo { layout: WGPUTexelCopyBufferLayout, buffer: ptr<void> }
+pub struct WGPUTexelCopyTextureInfo { texture: ptr<void>, mipLevel: u32, origin: WGPUOrigin3D, aspect: u32 }
+pub struct WGPUTextureDescriptor {
+    nextInChain: ptr<void>,
+    label: WGPUStringView,
+    usage: u64,
+    dimension: u32,
+    size: WGPUExtent3D,
+    format: u32,
+    mipLevelCount: u32,
+    sampleCount: u32,
+    viewFormatCount: u64,
+    viewFormats: ptr<void>
+}
+pub struct WGPUVertexBufferLayout {
+    stepMode: u32,
+    arrayStride: u64,
+    attributeCount: u64,
+    attributes: ptr<WGPUVertexAttribute>
+}
+pub struct WGPUBindGroupLayoutDescriptor {
+    nextInChain: ptr<void>,
+    label: WGPUStringView,
+    entryCount: u64,
+    entries: ptr<WGPUBindGroupLayoutEntry>
+}
+pub struct WGPUColorTargetState {
+    nextInChain: ptr<void>,
+    format: u32,
+    blend: ptr<WGPUBlendState>,
+    writeMask: u64
+}
+pub struct WGPUComputePipelineDescriptor {
+    nextInChain: ptr<void>,
+    label: WGPUStringView,
+    layout: ptr<void>,
+    compute: WGPUProgrammableStageDescriptor
+}
+pub struct WGPURenderPassDescriptor {
+    nextInChain: ptr<void>,
+    label: WGPUStringView,
+    colorAttachmentCount: u64,
+    colorAttachments: ptr<WGPURenderPassColorAttachment>,
+    depthStencilAttachment: ptr<WGPURenderPassDepthStencilAttachment>,
+    occlusionQuerySet: ptr<void>,
+    timestampWrites: ptr<WGPURenderPassTimestampWrites>
+}
+pub struct WGPUVertexState {
+    nextInChain: ptr<void>,
+    module: ptr<void>,
+    entryPoint: WGPUStringView,
+    constantCount: u64,
+    constants: ptr<WGPUConstantEntry>,
+    bufferCount: u64,
+    buffers: ptr<WGPUVertexBufferLayout>
+}
+pub struct WGPUFragmentState {
+    nextInChain: ptr<void>,
+    module: ptr<void>,
+    entryPoint: WGPUStringView,
+    constantCount: u64,
+    constants: ptr<WGPUConstantEntry>,
+    targetCount: u64,
+    targets: ptr<WGPUColorTargetState>
+}
+pub struct WGPURenderPipelineDescriptor {
+    nextInChain: ptr<void>,
+    label: WGPUStringView,
+    layout: ptr<void>,
+    vertex: WGPUVertexState,
+    primitive: WGPUPrimitiveState,
+    depthStencil: ptr<WGPUDepthStencilState>,
+    multisample: WGPUMultisampleState,
+    fragment: ptr<WGPUFragmentState>
+}
+pub struct WGPUInstanceExtras {
+    chain: WGPUChainedStruct,
+    backends: u64,
+    flags: u64,
+    dx12ShaderCompiler: u32,
+    gles3MinorVersion: u32,
+    glFenceBehaviour: u32,
+    dxcPath: WGPUStringView,
+    dxcMaxShaderModel: u32,
+    dx12PresentationSystem: u32,
+    budgetForDeviceCreation: ptr<void>,
+    budgetForDeviceLoss: ptr<void>
+}
+pub struct WGPUDeviceExtras { chain: WGPUChainedStruct, tracePath: WGPUStringView }
+pub struct WGPUNativeLimits {
+    chain: WGPUChainedStructOut,
+    maxPushConstantSize: u32,
+    maxNonSamplerBindings: u32
+}
+pub struct WGPUPushConstantRange { stages: u64, start: u32, end: u32 }
+pub struct WGPUPipelineLayoutExtras {
+    chain: WGPUChainedStruct,
+    pushConstantRangeCount: u64,
+    pushConstantRanges: ptr<WGPUPushConstantRange>
+}
+pub struct WGPUShaderDefine { name: WGPUStringView, value: WGPUStringView }
+pub struct WGPUShaderSourceGLSL {
+    chain: WGPUChainedStruct,
+    stage: u64,
+    code: WGPUStringView,
+    defineCount: u32,
+    defines: ptr<WGPUShaderDefine>
+}
+pub struct WGPUShaderModuleDescriptorSpirV { label: WGPUStringView, sourceSize: u32, source: ptr<void> }
+pub struct WGPURegistryReport {
+    numAllocated: u64,
+    numKeptFromUser: u64,
+    numReleasedFromUser: u64,
+    elementSize: u64
+}
+pub struct WGPUHubReport {
+    adapters: WGPURegistryReport,
+    devices: WGPURegistryReport,
+    queues: WGPURegistryReport,
+    pipelineLayouts: WGPURegistryReport,
+    shaderModules: WGPURegistryReport,
+    bindGroupLayouts: WGPURegistryReport,
+    bindGroups: WGPURegistryReport,
+    commandBuffers: WGPURegistryReport,
+    renderBundles: WGPURegistryReport,
+    renderPipelines: WGPURegistryReport,
+    computePipelines: WGPURegistryReport,
+    pipelineCaches: WGPURegistryReport,
+    querySets: WGPURegistryReport,
+    buffers: WGPURegistryReport,
+    textures: WGPURegistryReport,
+    textureViews: WGPURegistryReport,
+    samplers: WGPURegistryReport
+}
+pub struct WGPUGlobalReport { surfaces: WGPURegistryReport, hub: WGPUHubReport }
+pub struct WGPUInstanceEnumerateAdapterOptions { nextInChain: ptr<void>, backends: u64 }
+pub struct WGPUBindGroupEntryExtras {
+    chain: WGPUChainedStruct,
+    buffers: ptr<void>,
+    bufferCount: u64,
+    samplers: ptr<void>,
+    samplerCount: u64,
+    textureViews: ptr<void>,
+    textureViewCount: u64
+}
+pub struct WGPUBindGroupLayoutEntryExtras { chain: WGPUChainedStruct, count: u32 }
+pub struct WGPUQuerySetDescriptorExtras {
+    chain: WGPUChainedStruct,
+    pipelineStatistics: ptr<void>,
+    pipelineStatisticCount: u64
+}
+pub struct WGPUSurfaceConfigurationExtras { chain: WGPUChainedStruct, desiredMaximumFrameLatency: u32 }
+pub struct WGPUSurfaceSourceSwapChainPanel { chain: WGPUChainedStruct, panelNative: ptr<void> }
+pub struct WGPUPrimitiveStateExtras { chain: WGPUChainedStruct, polygonMode: u32, conservative: u32 }
+
+// Functions.
+
+pub extern fn wgpuCreateInstance(descriptor: ptr<WGPUInstanceDescriptor>) -> ptr<void> from wgpu
+pub extern fn wgpuGetInstanceCapabilities(capabilities: ptr<WGPUInstanceCapabilities>) -> u32 from wgpu
+pub extern fn wgpuAdapterGetFeatures(adapter: ptr<void>, features: ptr<WGPUSupportedFeatures>) from wgpu
+pub extern fn wgpuAdapterGetInfo(adapter: ptr<void>, info: ptr<WGPUAdapterInfo>) -> u32 from wgpu
+pub extern fn wgpuAdapterGetLimits(adapter: ptr<void>, limits: ptr<WGPULimits>) -> u32 from wgpu
+pub extern fn wgpuAdapterHasFeature(adapter: ptr<void>, feature: u32) -> u32 from wgpu
+pub extern fn wgpuAdapterRequestDevice(adapter: ptr<void>, descriptor: ptr<WGPUDeviceDescriptor>, callbackInfo: WGPURequestDeviceCallbackInfo) -> WGPUFuture from wgpu
+pub extern fn wgpuAdapterAddRef(adapter: ptr<void>) from wgpu
+pub extern fn wgpuAdapterRelease(adapter: ptr<void>) from wgpu
+pub extern fn wgpuAdapterInfoFreeMembers(adapterInfo: WGPUAdapterInfo) from wgpu
+pub extern fn wgpuBindGroupSetLabel(bindGroup: ptr<void>, label: WGPUStringView) from wgpu
+pub extern fn wgpuBindGroupAddRef(bindGroup: ptr<void>) from wgpu
+pub extern fn wgpuBindGroupRelease(bindGroup: ptr<void>) from wgpu
+pub extern fn wgpuBindGroupLayoutSetLabel(bindGroupLayout: ptr<void>, label: WGPUStringView) from wgpu
+pub extern fn wgpuBindGroupLayoutAddRef(bindGroupLayout: ptr<void>) from wgpu
+pub extern fn wgpuBindGroupLayoutRelease(bindGroupLayout: ptr<void>) from wgpu
+pub extern fn wgpuBufferDestroy(buffer: ptr<void>) from wgpu
+pub extern fn wgpuBufferGetConstMappedRange(buffer: ptr<void>, offset: u64, size: u64) -> ptr<void> from wgpu
+pub extern fn wgpuBufferGetMapState(buffer: ptr<void>) -> u32 from wgpu
+pub extern fn wgpuBufferGetMappedRange(buffer: ptr<void>, offset: u64, size: u64) -> ptr<void> from wgpu
+pub extern fn wgpuBufferGetSize(buffer: ptr<void>) -> u64 from wgpu
+pub extern fn wgpuBufferGetUsage(buffer: ptr<void>) -> u64 from wgpu
+pub extern fn wgpuBufferMapAsync(buffer: ptr<void>, mode: u64, offset: u64, size: u64, callbackInfo: WGPUBufferMapCallbackInfo) -> WGPUFuture from wgpu
+pub extern fn wgpuBufferSetLabel(buffer: ptr<void>, label: WGPUStringView) from wgpu
+pub extern fn wgpuBufferUnmap(buffer: ptr<void>) from wgpu
+pub extern fn wgpuBufferAddRef(buffer: ptr<void>) from wgpu
+pub extern fn wgpuBufferRelease(buffer: ptr<void>) from wgpu
+pub extern fn wgpuCommandBufferSetLabel(commandBuffer: ptr<void>, label: WGPUStringView) from wgpu
+pub extern fn wgpuCommandBufferAddRef(commandBuffer: ptr<void>) from wgpu
+pub extern fn wgpuCommandBufferRelease(commandBuffer: ptr<void>) from wgpu
+pub extern fn wgpuCommandEncoderBeginComputePass(commandEncoder: ptr<void>, descriptor: ptr<WGPUComputePassDescriptor>) -> ptr<void> from wgpu
+pub extern fn wgpuCommandEncoderBeginRenderPass(commandEncoder: ptr<void>, descriptor: ptr<WGPURenderPassDescriptor>) -> ptr<void> from wgpu
+pub extern fn wgpuCommandEncoderClearBuffer(commandEncoder: ptr<void>, buffer: ptr<void>, offset: u64, size: u64) from wgpu
+pub extern fn wgpuCommandEncoderCopyBufferToBuffer(commandEncoder: ptr<void>, source: ptr<void>, sourceOffset: u64, destination: ptr<void>, destinationOffset: u64, size: u64) from wgpu
+pub extern fn wgpuCommandEncoderCopyBufferToTexture(commandEncoder: ptr<void>, source: ptr<WGPUTexelCopyBufferInfo>, destination: ptr<WGPUTexelCopyTextureInfo>, copySize: ptr<WGPUExtent3D>) from wgpu
+pub extern fn wgpuCommandEncoderCopyTextureToBuffer(commandEncoder: ptr<void>, source: ptr<WGPUTexelCopyTextureInfo>, destination: ptr<WGPUTexelCopyBufferInfo>, copySize: ptr<WGPUExtent3D>) from wgpu
+pub extern fn wgpuCommandEncoderCopyTextureToTexture(commandEncoder: ptr<void>, source: ptr<WGPUTexelCopyTextureInfo>, destination: ptr<WGPUTexelCopyTextureInfo>, copySize: ptr<WGPUExtent3D>) from wgpu
+pub extern fn wgpuCommandEncoderFinish(commandEncoder: ptr<void>, descriptor: ptr<WGPUCommandBufferDescriptor>) -> ptr<void> from wgpu
+pub extern fn wgpuCommandEncoderInsertDebugMarker(commandEncoder: ptr<void>, markerLabel: WGPUStringView) from wgpu
+pub extern fn wgpuCommandEncoderPopDebugGroup(commandEncoder: ptr<void>) from wgpu
+pub extern fn wgpuCommandEncoderPushDebugGroup(commandEncoder: ptr<void>, groupLabel: WGPUStringView) from wgpu
+pub extern fn wgpuCommandEncoderResolveQuerySet(commandEncoder: ptr<void>, querySet: ptr<void>, firstQuery: u32, queryCount: u32, destination: ptr<void>, destinationOffset: u64) from wgpu
+pub extern fn wgpuCommandEncoderSetLabel(commandEncoder: ptr<void>, label: WGPUStringView) from wgpu
+pub extern fn wgpuCommandEncoderWriteTimestamp(commandEncoder: ptr<void>, querySet: ptr<void>, queryIndex: u32) from wgpu
+pub extern fn wgpuCommandEncoderAddRef(commandEncoder: ptr<void>) from wgpu
+pub extern fn wgpuCommandEncoderRelease(commandEncoder: ptr<void>) from wgpu
+pub extern fn wgpuComputePassEncoderDispatchWorkgroups(computePassEncoder: ptr<void>, workgroupCountX: u32, workgroupCountY: u32, workgroupCountZ: u32) from wgpu
+pub extern fn wgpuComputePassEncoderDispatchWorkgroupsIndirect(computePassEncoder: ptr<void>, indirectBuffer: ptr<void>, indirectOffset: u64) from wgpu
+pub extern fn wgpuComputePassEncoderEnd(computePassEncoder: ptr<void>) from wgpu
+pub extern fn wgpuComputePassEncoderInsertDebugMarker(computePassEncoder: ptr<void>, markerLabel: WGPUStringView) from wgpu
+pub extern fn wgpuComputePassEncoderPopDebugGroup(computePassEncoder: ptr<void>) from wgpu
+pub extern fn wgpuComputePassEncoderPushDebugGroup(computePassEncoder: ptr<void>, groupLabel: WGPUStringView) from wgpu
+pub extern fn wgpuComputePassEncoderSetBindGroup(computePassEncoder: ptr<void>, groupIndex: u32, group: ptr<void>, dynamicOffsetCount: u64, dynamicOffsets: ptr<void>) from wgpu
+pub extern fn wgpuComputePassEncoderSetLabel(computePassEncoder: ptr<void>, label: WGPUStringView) from wgpu
+pub extern fn wgpuComputePassEncoderSetPipeline(computePassEncoder: ptr<void>, pipeline: ptr<void>) from wgpu
+pub extern fn wgpuComputePassEncoderAddRef(computePassEncoder: ptr<void>) from wgpu
+pub extern fn wgpuComputePassEncoderRelease(computePassEncoder: ptr<void>) from wgpu
+pub extern fn wgpuComputePipelineGetBindGroupLayout(computePipeline: ptr<void>, groupIndex: u32) -> ptr<void> from wgpu
+pub extern fn wgpuComputePipelineSetLabel(computePipeline: ptr<void>, label: WGPUStringView) from wgpu
+pub extern fn wgpuComputePipelineAddRef(computePipeline: ptr<void>) from wgpu
+pub extern fn wgpuComputePipelineRelease(computePipeline: ptr<void>) from wgpu
+pub extern fn wgpuDeviceCreateBindGroup(device: ptr<void>, descriptor: ptr<WGPUBindGroupDescriptor>) -> ptr<void> from wgpu
+pub extern fn wgpuDeviceCreateBindGroupLayout(device: ptr<void>, descriptor: ptr<WGPUBindGroupLayoutDescriptor>) -> ptr<void> from wgpu
+pub extern fn wgpuDeviceCreateBuffer(device: ptr<void>, descriptor: ptr<WGPUBufferDescriptor>) -> ptr<void> from wgpu
+pub extern fn wgpuDeviceCreateCommandEncoder(device: ptr<void>, descriptor: ptr<WGPUCommandEncoderDescriptor>) -> ptr<void> from wgpu
+pub extern fn wgpuDeviceCreateComputePipeline(device: ptr<void>, descriptor: ptr<WGPUComputePipelineDescriptor>) -> ptr<void> from wgpu
+pub extern fn wgpuDeviceCreateComputePipelineAsync(device: ptr<void>, descriptor: ptr<WGPUComputePipelineDescriptor>, callbackInfo: WGPUCreateComputePipelineAsyncCallbackInfo) -> WGPUFuture from wgpu
+pub extern fn wgpuDeviceCreatePipelineLayout(device: ptr<void>, descriptor: ptr<WGPUPipelineLayoutDescriptor>) -> ptr<void> from wgpu
+pub extern fn wgpuDeviceCreateQuerySet(device: ptr<void>, descriptor: ptr<WGPUQuerySetDescriptor>) -> ptr<void> from wgpu
+pub extern fn wgpuDeviceCreateRenderBundleEncoder(device: ptr<void>, descriptor: ptr<WGPURenderBundleEncoderDescriptor>) -> ptr<void> from wgpu
+pub extern fn wgpuDeviceCreateRenderPipeline(device: ptr<void>, descriptor: ptr<WGPURenderPipelineDescriptor>) -> ptr<void> from wgpu
+pub extern fn wgpuDeviceCreateRenderPipelineAsync(device: ptr<void>, descriptor: ptr<WGPURenderPipelineDescriptor>, callbackInfo: WGPUCreateRenderPipelineAsyncCallbackInfo) -> WGPUFuture from wgpu
+pub extern fn wgpuDeviceCreateSampler(device: ptr<void>, descriptor: ptr<WGPUSamplerDescriptor>) -> ptr<void> from wgpu
+pub extern fn wgpuDeviceCreateShaderModule(device: ptr<void>, descriptor: ptr<WGPUShaderModuleDescriptor>) -> ptr<void> from wgpu
+pub extern fn wgpuDeviceCreateTexture(device: ptr<void>, descriptor: ptr<WGPUTextureDescriptor>) -> ptr<void> from wgpu
+pub extern fn wgpuDeviceDestroy(device: ptr<void>) from wgpu
+pub extern fn wgpuDeviceGetAdapterInfo(device: ptr<void>) -> WGPUAdapterInfo from wgpu
+pub extern fn wgpuDeviceGetFeatures(device: ptr<void>, features: ptr<WGPUSupportedFeatures>) from wgpu
+pub extern fn wgpuDeviceGetLimits(device: ptr<void>, limits: ptr<WGPULimits>) -> u32 from wgpu
+pub extern fn wgpuDeviceGetLostFuture(device: ptr<void>) -> WGPUFuture from wgpu
+pub extern fn wgpuDeviceGetQueue(device: ptr<void>) -> ptr<void> from wgpu
+pub extern fn wgpuDeviceHasFeature(device: ptr<void>, feature: u32) -> u32 from wgpu
+pub extern fn wgpuDevicePopErrorScope(device: ptr<void>, callbackInfo: WGPUPopErrorScopeCallbackInfo) -> WGPUFuture from wgpu
+pub extern fn wgpuDevicePushErrorScope(device: ptr<void>, filter: u32) from wgpu
+pub extern fn wgpuDeviceSetLabel(device: ptr<void>, label: WGPUStringView) from wgpu
+pub extern fn wgpuDeviceAddRef(device: ptr<void>) from wgpu
+pub extern fn wgpuDeviceRelease(device: ptr<void>) from wgpu
+pub extern fn wgpuInstanceCreateSurface(instance: ptr<void>, descriptor: ptr<WGPUSurfaceDescriptor>) -> ptr<void> from wgpu
+pub extern fn wgpuInstanceGetWGSLLanguageFeatures(instance: ptr<void>, features: ptr<WGPUSupportedWGSLLanguageFeatures>) -> u32 from wgpu
+pub extern fn wgpuInstanceHasWGSLLanguageFeature(instance: ptr<void>, feature: u32) -> u32 from wgpu
+pub extern fn wgpuInstanceProcessEvents(instance: ptr<void>) from wgpu
+pub extern fn wgpuInstanceRequestAdapter(instance: ptr<void>, options: ptr<WGPURequestAdapterOptions>, callbackInfo: WGPURequestAdapterCallbackInfo) -> WGPUFuture from wgpu
+pub extern fn wgpuInstanceWaitAny(instance: ptr<void>, futureCount: u64, futures: ptr<WGPUFutureWaitInfo>, timeoutNS: u64) -> u32 from wgpu
+pub extern fn wgpuInstanceAddRef(instance: ptr<void>) from wgpu
+pub extern fn wgpuInstanceRelease(instance: ptr<void>) from wgpu
+pub extern fn wgpuPipelineLayoutSetLabel(pipelineLayout: ptr<void>, label: WGPUStringView) from wgpu
+pub extern fn wgpuPipelineLayoutAddRef(pipelineLayout: ptr<void>) from wgpu
+pub extern fn wgpuPipelineLayoutRelease(pipelineLayout: ptr<void>) from wgpu
+pub extern fn wgpuQuerySetDestroy(querySet: ptr<void>) from wgpu
+pub extern fn wgpuQuerySetGetCount(querySet: ptr<void>) -> u32 from wgpu
+pub extern fn wgpuQuerySetGetType(querySet: ptr<void>) -> u32 from wgpu
+pub extern fn wgpuQuerySetSetLabel(querySet: ptr<void>, label: WGPUStringView) from wgpu
+pub extern fn wgpuQuerySetAddRef(querySet: ptr<void>) from wgpu
+pub extern fn wgpuQuerySetRelease(querySet: ptr<void>) from wgpu
+pub extern fn wgpuQueueOnSubmittedWorkDone(queue: ptr<void>, callbackInfo: WGPUQueueWorkDoneCallbackInfo) -> WGPUFuture from wgpu
+pub extern fn wgpuQueueSetLabel(queue: ptr<void>, label: WGPUStringView) from wgpu
+pub extern fn wgpuQueueSubmit(queue: ptr<void>, commandCount: u64, commands: ptr<void>) from wgpu
+pub extern fn wgpuQueueWriteBuffer(queue: ptr<void>, buffer: ptr<void>, bufferOffset: u64, data: ptr<void>, size: u64) from wgpu
+pub extern fn wgpuQueueWriteTexture(queue: ptr<void>, destination: ptr<WGPUTexelCopyTextureInfo>, data: ptr<void>, dataSize: u64, dataLayout: ptr<WGPUTexelCopyBufferLayout>, writeSize: ptr<WGPUExtent3D>) from wgpu
+pub extern fn wgpuQueueAddRef(queue: ptr<void>) from wgpu
+pub extern fn wgpuQueueRelease(queue: ptr<void>) from wgpu
+pub extern fn wgpuRenderBundleSetLabel(renderBundle: ptr<void>, label: WGPUStringView) from wgpu
+pub extern fn wgpuRenderBundleAddRef(renderBundle: ptr<void>) from wgpu
+pub extern fn wgpuRenderBundleRelease(renderBundle: ptr<void>) from wgpu
+pub extern fn wgpuRenderBundleEncoderDraw(renderBundleEncoder: ptr<void>, vertexCount: u32, instanceCount: u32, firstVertex: u32, firstInstance: u32) from wgpu
+pub extern fn wgpuRenderBundleEncoderDrawIndexed(renderBundleEncoder: ptr<void>, indexCount: u32, instanceCount: u32, firstIndex: u32, baseVertex: i32, firstInstance: u32) from wgpu
+pub extern fn wgpuRenderBundleEncoderDrawIndexedIndirect(renderBundleEncoder: ptr<void>, indirectBuffer: ptr<void>, indirectOffset: u64) from wgpu
+pub extern fn wgpuRenderBundleEncoderDrawIndirect(renderBundleEncoder: ptr<void>, indirectBuffer: ptr<void>, indirectOffset: u64) from wgpu
+pub extern fn wgpuRenderBundleEncoderFinish(renderBundleEncoder: ptr<void>, descriptor: ptr<WGPURenderBundleDescriptor>) -> ptr<void> from wgpu
+pub extern fn wgpuRenderBundleEncoderInsertDebugMarker(renderBundleEncoder: ptr<void>, markerLabel: WGPUStringView) from wgpu
+pub extern fn wgpuRenderBundleEncoderPopDebugGroup(renderBundleEncoder: ptr<void>) from wgpu
+pub extern fn wgpuRenderBundleEncoderPushDebugGroup(renderBundleEncoder: ptr<void>, groupLabel: WGPUStringView) from wgpu
+pub extern fn wgpuRenderBundleEncoderSetBindGroup(renderBundleEncoder: ptr<void>, groupIndex: u32, group: ptr<void>, dynamicOffsetCount: u64, dynamicOffsets: ptr<void>) from wgpu
+pub extern fn wgpuRenderBundleEncoderSetIndexBuffer(renderBundleEncoder: ptr<void>, buffer: ptr<void>, format: u32, offset: u64, size: u64) from wgpu
+pub extern fn wgpuRenderBundleEncoderSetLabel(renderBundleEncoder: ptr<void>, label: WGPUStringView) from wgpu
+pub extern fn wgpuRenderBundleEncoderSetPipeline(renderBundleEncoder: ptr<void>, pipeline: ptr<void>) from wgpu
+pub extern fn wgpuRenderBundleEncoderSetVertexBuffer(renderBundleEncoder: ptr<void>, slot: u32, buffer: ptr<void>, offset: u64, size: u64) from wgpu
+pub extern fn wgpuRenderBundleEncoderAddRef(renderBundleEncoder: ptr<void>) from wgpu
+pub extern fn wgpuRenderBundleEncoderRelease(renderBundleEncoder: ptr<void>) from wgpu
+pub extern fn wgpuRenderPassEncoderBeginOcclusionQuery(renderPassEncoder: ptr<void>, queryIndex: u32) from wgpu
+pub extern fn wgpuRenderPassEncoderDraw(renderPassEncoder: ptr<void>, vertexCount: u32, instanceCount: u32, firstVertex: u32, firstInstance: u32) from wgpu
+pub extern fn wgpuRenderPassEncoderDrawIndexed(renderPassEncoder: ptr<void>, indexCount: u32, instanceCount: u32, firstIndex: u32, baseVertex: i32, firstInstance: u32) from wgpu
+pub extern fn wgpuRenderPassEncoderDrawIndexedIndirect(renderPassEncoder: ptr<void>, indirectBuffer: ptr<void>, indirectOffset: u64) from wgpu
+pub extern fn wgpuRenderPassEncoderDrawIndirect(renderPassEncoder: ptr<void>, indirectBuffer: ptr<void>, indirectOffset: u64) from wgpu
+pub extern fn wgpuRenderPassEncoderEnd(renderPassEncoder: ptr<void>) from wgpu
+pub extern fn wgpuRenderPassEncoderEndOcclusionQuery(renderPassEncoder: ptr<void>) from wgpu
+pub extern fn wgpuRenderPassEncoderExecuteBundles(renderPassEncoder: ptr<void>, bundleCount: u64, bundles: ptr<void>) from wgpu
+pub extern fn wgpuRenderPassEncoderInsertDebugMarker(renderPassEncoder: ptr<void>, markerLabel: WGPUStringView) from wgpu
+pub extern fn wgpuRenderPassEncoderPopDebugGroup(renderPassEncoder: ptr<void>) from wgpu
+pub extern fn wgpuRenderPassEncoderPushDebugGroup(renderPassEncoder: ptr<void>, groupLabel: WGPUStringView) from wgpu
+pub extern fn wgpuRenderPassEncoderSetBindGroup(renderPassEncoder: ptr<void>, groupIndex: u32, group: ptr<void>, dynamicOffsetCount: u64, dynamicOffsets: ptr<void>) from wgpu
+pub extern fn wgpuRenderPassEncoderSetBlendConstant(renderPassEncoder: ptr<void>, color: ptr<WGPUColor>) from wgpu
+pub extern fn wgpuRenderPassEncoderSetIndexBuffer(renderPassEncoder: ptr<void>, buffer: ptr<void>, format: u32, offset: u64, size: u64) from wgpu
+pub extern fn wgpuRenderPassEncoderSetLabel(renderPassEncoder: ptr<void>, label: WGPUStringView) from wgpu
+pub extern fn wgpuRenderPassEncoderSetPipeline(renderPassEncoder: ptr<void>, pipeline: ptr<void>) from wgpu
+pub extern fn wgpuRenderPassEncoderSetScissorRect(renderPassEncoder: ptr<void>, x: u32, y: u32, width: u32, height: u32) from wgpu
+pub extern fn wgpuRenderPassEncoderSetStencilReference(renderPassEncoder: ptr<void>, reference: u32) from wgpu
+pub extern fn wgpuRenderPassEncoderSetVertexBuffer(renderPassEncoder: ptr<void>, slot: u32, buffer: ptr<void>, offset: u64, size: u64) from wgpu
+pub extern fn wgpuRenderPassEncoderSetViewport(renderPassEncoder: ptr<void>, x: f32, y: f32, width: f32, height: f32, minDepth: f32, maxDepth: f32) from wgpu
+pub extern fn wgpuRenderPassEncoderAddRef(renderPassEncoder: ptr<void>) from wgpu
+pub extern fn wgpuRenderPassEncoderRelease(renderPassEncoder: ptr<void>) from wgpu
+pub extern fn wgpuRenderPipelineGetBindGroupLayout(renderPipeline: ptr<void>, groupIndex: u32) -> ptr<void> from wgpu
+pub extern fn wgpuRenderPipelineSetLabel(renderPipeline: ptr<void>, label: WGPUStringView) from wgpu
+pub extern fn wgpuRenderPipelineAddRef(renderPipeline: ptr<void>) from wgpu
+pub extern fn wgpuRenderPipelineRelease(renderPipeline: ptr<void>) from wgpu
+pub extern fn wgpuSamplerSetLabel(sampler: ptr<void>, label: WGPUStringView) from wgpu
+pub extern fn wgpuSamplerAddRef(sampler: ptr<void>) from wgpu
+pub extern fn wgpuSamplerRelease(sampler: ptr<void>) from wgpu
+pub extern fn wgpuShaderModuleGetCompilationInfo(shaderModule: ptr<void>, callbackInfo: WGPUCompilationInfoCallbackInfo) -> WGPUFuture from wgpu
+pub extern fn wgpuShaderModuleSetLabel(shaderModule: ptr<void>, label: WGPUStringView) from wgpu
+pub extern fn wgpuShaderModuleAddRef(shaderModule: ptr<void>) from wgpu
+pub extern fn wgpuShaderModuleRelease(shaderModule: ptr<void>) from wgpu
+pub extern fn wgpuSupportedFeaturesFreeMembers(supportedFeatures: WGPUSupportedFeatures) from wgpu
+pub extern fn wgpuSupportedWGSLLanguageFeaturesFreeMembers(supportedWGSLLanguageFeatures: WGPUSupportedWGSLLanguageFeatures) from wgpu
+pub extern fn wgpuSurfaceConfigure(surface: ptr<void>, config: ptr<WGPUSurfaceConfiguration>) from wgpu
+pub extern fn wgpuSurfaceGetCapabilities(surface: ptr<void>, adapter: ptr<void>, capabilities: ptr<WGPUSurfaceCapabilities>) -> u32 from wgpu
+pub extern fn wgpuSurfaceGetCurrentTexture(surface: ptr<void>, surfaceTexture: ptr<WGPUSurfaceTexture>) from wgpu
+pub extern fn wgpuSurfacePresent(surface: ptr<void>) -> u32 from wgpu
+pub extern fn wgpuSurfaceSetLabel(surface: ptr<void>, label: WGPUStringView) from wgpu
+pub extern fn wgpuSurfaceUnconfigure(surface: ptr<void>) from wgpu
+pub extern fn wgpuSurfaceAddRef(surface: ptr<void>) from wgpu
+pub extern fn wgpuSurfaceRelease(surface: ptr<void>) from wgpu
+pub extern fn wgpuSurfaceCapabilitiesFreeMembers(surfaceCapabilities: WGPUSurfaceCapabilities) from wgpu
+pub extern fn wgpuTextureCreateView(texture: ptr<void>, descriptor: ptr<WGPUTextureViewDescriptor>) -> ptr<void> from wgpu
+pub extern fn wgpuTextureDestroy(texture: ptr<void>) from wgpu
+pub extern fn wgpuTextureGetDepthOrArrayLayers(texture: ptr<void>) -> u32 from wgpu
+pub extern fn wgpuTextureGetDimension(texture: ptr<void>) -> u32 from wgpu
+pub extern fn wgpuTextureGetFormat(texture: ptr<void>) -> u32 from wgpu
+pub extern fn wgpuTextureGetHeight(texture: ptr<void>) -> u32 from wgpu
+pub extern fn wgpuTextureGetMipLevelCount(texture: ptr<void>) -> u32 from wgpu
+pub extern fn wgpuTextureGetSampleCount(texture: ptr<void>) -> u32 from wgpu
+pub extern fn wgpuTextureGetUsage(texture: ptr<void>) -> u64 from wgpu
+pub extern fn wgpuTextureGetWidth(texture: ptr<void>) -> u32 from wgpu
+pub extern fn wgpuTextureSetLabel(texture: ptr<void>, label: WGPUStringView) from wgpu
+pub extern fn wgpuTextureAddRef(texture: ptr<void>) from wgpu
+pub extern fn wgpuTextureRelease(texture: ptr<void>) from wgpu
+pub extern fn wgpuTextureViewSetLabel(textureView: ptr<void>, label: WGPUStringView) from wgpu
+pub extern fn wgpuTextureViewAddRef(textureView: ptr<void>) from wgpu
+pub extern fn wgpuTextureViewRelease(textureView: ptr<void>) from wgpu
+pub extern fn wgpuGenerateReport(instance: ptr<void>, report: ptr<WGPUGlobalReport>) from wgpu
+pub extern fn wgpuInstanceEnumerateAdapters(instance: ptr<void>, options: ptr<WGPUInstanceEnumerateAdapterOptions>, adapters: ptr<void>) -> u64 from wgpu
+pub extern fn wgpuQueueSubmitForIndex(queue: ptr<void>, commandCount: u64, commands: ptr<void>) -> u64 from wgpu
+pub extern fn wgpuQueueGetTimestampPeriod(queue: ptr<void>) -> f32 from wgpu
+pub extern fn wgpuDevicePoll(device: ptr<void>, wait: u32, submissionIndex: ptr<void>) -> u32 from wgpu
+pub extern fn wgpuDeviceCreateShaderModuleSpirV(device: ptr<void>, descriptor: ptr<WGPUShaderModuleDescriptorSpirV>) -> ptr<void> from wgpu
+pub extern fn wgpuSetLogCallback(callback: fn(level: u32, message: WGPUStringViewFromC, userdata: ptr<void>), userdata: ptr<void>) from wgpu
+pub extern fn wgpuSetLogLevel(level: u32) from wgpu
+pub extern fn wgpuGetVersion() -> u32 from wgpu
+pub extern fn wgpuRenderPassEncoderSetPushConstants(encoder: ptr<void>, stages: u64, offset: u32, sizeBytes: u32, data: ptr<void>) from wgpu
+pub extern fn wgpuComputePassEncoderSetPushConstants(encoder: ptr<void>, offset: u32, sizeBytes: u32, data: ptr<void>) from wgpu
+pub extern fn wgpuRenderBundleEncoderSetPushConstants(encoder: ptr<void>, stages: u64, offset: u32, sizeBytes: u32, data: ptr<void>) from wgpu
+pub extern fn wgpuRenderPassEncoderMultiDrawIndirect(encoder: ptr<void>, buffer: ptr<void>, offset: u64, count: u32) from wgpu
+pub extern fn wgpuRenderPassEncoderMultiDrawIndexedIndirect(encoder: ptr<void>, buffer: ptr<void>, offset: u64, count: u32) from wgpu
+pub extern fn wgpuRenderPassEncoderMultiDrawIndirectCount(encoder: ptr<void>, buffer: ptr<void>, offset: u64, count_buffer: ptr<void>, count_buffer_offset: u64, max_count: u32) from wgpu
+pub extern fn wgpuRenderPassEncoderMultiDrawIndexedIndirectCount(encoder: ptr<void>, buffer: ptr<void>, offset: u64, count_buffer: ptr<void>, count_buffer_offset: u64, max_count: u32) from wgpu
+pub extern fn wgpuComputePassEncoderBeginPipelineStatisticsQuery(computePassEncoder: ptr<void>, querySet: ptr<void>, queryIndex: u32) from wgpu
+pub extern fn wgpuComputePassEncoderEndPipelineStatisticsQuery(computePassEncoder: ptr<void>) from wgpu
+pub extern fn wgpuRenderPassEncoderBeginPipelineStatisticsQuery(renderPassEncoder: ptr<void>, querySet: ptr<void>, queryIndex: u32) from wgpu
+pub extern fn wgpuRenderPassEncoderEndPipelineStatisticsQuery(renderPassEncoder: ptr<void>) from wgpu
+pub extern fn wgpuComputePassEncoderWriteTimestamp(computePassEncoder: ptr<void>, querySet: ptr<void>, queryIndex: u32) from wgpu
+pub extern fn wgpuRenderPassEncoderWriteTimestamp(renderPassEncoder: ptr<void>, querySet: ptr<void>, queryIndex: u32) from wgpu

@@ -10,6 +10,7 @@ use crate::codegen::{is_operator, Codegen, Globals, PRELUDE};
 use crate::gc;
 use crate::diag::{from_another_language, nearest, Diagnostic, Pos};
 use crate::jit::Jit;
+use crate::lexer::{lex, Tok};
 use crate::parser::parse;
 use crate::runtime::{self, take_error, LiveFrame, LiveLocal, Operators, Raised};
 use crate::types::{Case, Generic, GenericState, Ty};
@@ -23,6 +24,8 @@ use std::sync::Mutex;
 pub struct Image {
     jit: Jit,
     state: Mutex<State>,
+    /// Held while waiting declarations are compiled.
+    settling: Mutex<()>,
     /// The operators, which are functions of the prelude. The runtime finds
     /// a program's definitions for its structs here.
     operators: &'static Operators,
@@ -40,6 +43,19 @@ struct State {
     root: PathBuf,
     /// The libraries opened with `lib`, by module and name.
     libs: HashMap<(String, String), usize>,
+    /// Constants and C functions that a file declares and no code has
+    /// mentioned yet, by name. One is compiled when it is first mentioned:
+    /// a module of bindings declares hundreds, and a program uses a few.
+    waiting: HashMap<String, Vec<Waiting>>,
+    /// Every name that code given to the image has mentioned. A declaration
+    /// of one of these cannot wait: code that reads it may exist already.
+    mentioned: HashSet<String>,
+}
+
+struct Waiting {
+    module: String,
+    form: Expr,
+    source: u32,
 }
 
 /// What `describe` reports about a name.
@@ -67,6 +83,29 @@ fn bare(form: &Expr) -> &Expr {
 }
 
 /// The names a top-level form defines.
+/// A declaration that needs nothing from the forms beside it in order to
+/// compile: an `extern fn`, or a constant whose value is written out.
+fn plain(form: &Expr) -> bool {
+    fn written(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Bool(_) => true,
+            ExprKind::Unary { expr, .. } => written(expr),
+            _ => false,
+        }
+    }
+    match &bare(form).kind {
+        ExprKind::Extern(_) => true,
+        ExprKind::Let { mutable: false, pattern: Pattern::Bind(_), value, .. } => written(value),
+        _ => false,
+    }
+}
+
+/// The names written in a text.
+fn words(src: &str) -> HashSet<String> {
+    let tokens = lex(src).map(|l| l.tokens).unwrap_or_default();
+    tokens.into_iter().filter_map(|t| match t.tok { Tok::Ident(name) => Some(name), _ => None }).collect()
+}
+
 fn defined_names(form: &Expr) -> Vec<String> {
     fn bound(pattern: &Pattern, out: &mut Vec<String>) {
         match pattern {
@@ -135,8 +174,8 @@ impl Image {
             info.global.set(Value::float(*value));
         }
         let root = std::env::current_dir().unwrap_or_default();
-        let state = State { globals, next_form: 0, sources: Vec::new(), root, libs: HashMap::new() };
-        Ok(Image { jit: Jit::new()?, state: Mutex::new(state), operators: leak(operators), locals })
+        let state = State { globals, next_form: 0, sources: Vec::new(), root, libs: HashMap::new(), waiting: HashMap::new(), mentioned: HashSet::new() };
+        Ok(Image { jit: Jit::new()?, settling: Mutex::new(()), state: Mutex::new(state), operators: leak(operators), locals })
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -148,9 +187,18 @@ impl Image {
 
     /// The current value of a name as written in a module, if it has been defined.
     fn global(&self, module: &str, name: &str) -> Option<Value> {
+        self.settle(&[name.rsplit('.').next().unwrap_or(name).to_string()].into()).ok()?;
         let state = self.state();
         let home = state.globals.home_of(module, name);
         state.globals.get(&home, name)?.global.get()
+    }
+
+    /// The names of the declarations that are still waiting, sorted.
+    #[cfg(test)]
+    fn waiting(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.state().waiting.iter().filter(|(_, w)| !w.is_empty()).map(|(name, _)| name.clone()).collect();
+        names.sort();
+        names
     }
 
     pub fn is_defined(&self, module: &str, name: &str) -> bool {
@@ -159,7 +207,12 @@ impl Image {
 
     /// The names that can be written in a module and start with `prefix`, sorted.
     pub fn names(&self, module: &str, prefix: &str) -> Vec<String> {
-        self.state().globals.visible(module).into_iter().filter(|n| n.starts_with(prefix)).collect()
+        let state = self.state();
+        let waiting = state.waiting.iter().filter(|(_, w)| w.iter().any(|w| w.module == module)).map(|(name, _)| name.clone());
+        let mut names: Vec<String> = state.globals.visible(module).into_iter().chain(waiting).filter(|n| n.starts_with(prefix)).collect();
+        names.sort();
+        names.dedup();
+        names
     }
 
     pub fn describe(&self, module: &str, name: &str) -> Option<Description> {
@@ -265,12 +318,19 @@ impl Image {
     /// Compile one form in a module and run it. `frame` holds the locals of
     /// a stopped function, for a form typed at the break prompt.
     fn run(&self, form: &Expr, source: u32, module: &str, frame: Vec<LiveLocal>) -> Result<Value, Diagnostic> {
-        let entry = unsafe {
+        self.run_together(&[form], source, module, frame)
+    }
+
+    /// Compile several forms as one piece of code, then run them in order.
+    /// The value is the last form's. Many small forms cost far less this
+    /// way than one at a time; if one does not compile, none has run.
+    fn run_together(&self, forms: &[&Expr], source: u32, module: &str, frame: Vec<LiveLocal>) -> Result<Value, Diagnostic> {
+        let entries = unsafe {
             // What the compiler makes (constants, definitions) is kept for good.
             let _constants = gc::permanent();
             let mut state = self.state();
             let id = state.next_form;
-            state.next_form += 1;
+            state.next_form += forms.len() as u32;
             // ORC adopts the context we create, so inkwell must not dispose it.
             let owned = Context::create();
             let raw = owned.raw();
@@ -278,13 +338,20 @@ impl Image {
             let tsctx = LLVMOrcCreateNewThreadSafeContextFromLLVMContext(raw);
             let mut cg = Codegen::new(ContextRef::new(raw), &mut state.globals, id, source, module, self.locals, frame);
 
-            let compiled = cg.form(form).and_then(|symbol| {
+            let compiled = forms.iter().enumerate().map(|(k, form)| cg.another(form, id + k as u32)).collect::<Result<Vec<String>, Diagnostic>>().and_then(|symbols| {
                 cg.module.verify().map_err(|e| internal(format!("the generated code is invalid: {}", e.to_string())))?;
                 self.jit.optimise(&cg.module).map_err(internal)?;
-                Ok(symbol)
+                Ok(symbols)
             });
             match compiled {
-                Ok(symbol) => self.jit.add(cg.into_module(), tsctx, &symbol).map_err(internal)?,
+                Ok(symbols) => {
+                    let first = self.jit.add(cg.into_module(), tsctx, &symbols[0]).map_err(internal)?;
+                    let mut entries = vec![first];
+                    for symbol in &symbols[1..] {
+                        entries.push(self.jit.lookup(symbol).map_err(internal)?);
+                    }
+                    entries
+                }
                 Err(d) => {
                     drop(cg);
                     LLVMOrcDisposeThreadSafeContext(tsctx);
@@ -293,16 +360,77 @@ impl Image {
             }
         };
 
-        let code: Code = unsafe { std::mem::transmute(entry) };
-        let evaluation = runtime::enter_eval(self.operators);
-        let jit = ffi::enter(&self.jit);
-        let v = unsafe { code(std::ptr::null(), 0, std::ptr::null()) };
-        ffi::enter(jit);
-        runtime::leave_eval(evaluation);
-        if v.tag == ERROR {
-            return Err(self.diagnose(take_error(), module));
+        let mut v = Value::NONE;
+        for entry in entries {
+            let code: Code = unsafe { std::mem::transmute(entry) };
+            let evaluation = runtime::enter_eval(self.operators);
+            let jit = ffi::enter(&self.jit);
+            v = unsafe { code(std::ptr::null(), 0, std::ptr::null()) };
+            ffi::enter(jit);
+            runtime::leave_eval(evaluation);
+            if v.tag == ERROR {
+                return Err(self.diagnose(take_error(), module));
+            }
         }
         Ok(v)
+    }
+
+    /// For an `extern fn`, the function that stands for it.
+    fn expand(&self, form: &Expr, module: &str) -> Result<Option<Expr>, Diagnostic> {
+        let ExprKind::Extern(decl) = &bare(form).kind else { return Ok(None) };
+        let foreign = self.foreign(decl, module, form.pos)?;
+        // `pub extern fn` lets other modules call the C function.
+        Ok(Some(match form.kind {
+            ExprKind::Pub(_) => Expr { kind: ExprKind::Pub(Box::new(foreign)), pos: form.pos },
+            _ => foreign,
+        }))
+    }
+
+    /// Run a row of declarations from a file as one piece of code. If they
+    /// do not compile together, run them one at a time, so that the report
+    /// is the one a single form gives and what stands before it is defined.
+    fn eval_row(&self, row: &[&Expr], source: u32, module: &mut String) -> Result<(), Diagnostic> {
+        let together = || -> Result<(), Diagnostic> {
+            let expanded = row.iter().map(|form| self.expand(form, module)).collect::<Result<Vec<_>, _>>()?;
+            let forms: Vec<&Expr> = row.iter().zip(&expanded).map(|(form, foreign)| foreign.as_ref().unwrap_or(form)).collect();
+            let _evaluating = gc::active();
+            self.run_together(&forms, source, module, Vec::new()).map(|_| ())
+        };
+        if row.len() > 1 && together().is_ok() {
+            return Ok(());
+        }
+        for form in row {
+            self.eval_form(form, source, module, true)?;
+        }
+        Ok(())
+    }
+
+    /// Compile the waiting declarations that have one of these names. Code
+    /// that mentions a name is compiled after this, so it finds the name defined.
+    fn settle(&self, names: &HashSet<String>) -> Result<(), Diagnostic> {
+        // One thread at a time: a second one that mentions the same name
+        // waits here until the name is defined.
+        let _settling = self.settling.lock().unwrap_or_else(|e| e.into_inner());
+        let mut due: Vec<Waiting> = {
+            let mut state = self.state();
+            state.mentioned.extend(names.iter().cloned());
+            if state.waiting.is_empty() {
+                return Ok(());
+            }
+            names.iter().filter_map(|name| state.waiting.remove(name)).flatten().collect()
+        };
+        due.sort_by(|a, b| (&a.module, a.source, a.form.pos.line, a.form.pos.col).cmp(&(&b.module, b.source, b.form.pos.line, b.form.pos.col)));
+        let _evaluating = gc::active();
+        for group in due.chunk_by(|a, b| a.module == b.module && a.source == b.source) {
+            let forms: Vec<&Expr> = group.iter().map(|w| &w.form).collect();
+            if self.run_together(&forms, group[0].source, &group[0].module, Vec::new()).is_err() {
+                // One at a time, for the report a single declaration gives.
+                for form in forms {
+                    self.run(form, group[0].source, &group[0].module, Vec::new())?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The function that an `extern fn` declares: its body is the call to the C function.
@@ -415,18 +543,8 @@ impl Image {
             _ => {}
         }
         // A C function becomes a function whose body is the call.
-        let mut foreign;
-        let form = match &bare(form).kind {
-            ExprKind::Extern(decl) => {
-                foreign = self.foreign(decl, module, form.pos).map_err(at)?;
-                // `pub extern fn` lets other modules call the C function.
-                if matches!(form.kind, ExprKind::Pub(_)) {
-                    foreign = Expr { kind: ExprKind::Pub(Box::new(foreign)), pos: form.pos };
-                }
-                &foreign
-            }
-            _ => form,
-        };
+        let foreign = self.expand(form, module).map_err(at)?;
+        let form = foreign.as_ref().unwrap_or(form);
         // The value must stay until it has been shown.
         let _evaluating = gc::active();
         let v = self.run(form, source, module, Vec::new())?;
@@ -451,6 +569,9 @@ impl Image {
                 return (Vec::new(), Some(d));
             }
         };
+        if let Err(d) = self.settle(&words(src)) {
+            return (Vec::new(), Some(d));
+        }
         let mut printed = Vec::new();
         for form in &forms {
             match self.eval_form(form, source, module, false) {
@@ -484,6 +605,7 @@ impl Image {
             d.source = source;
             d
         };
+        self.settle(&words(src))?;
         let mut last = Value::NONE;
         for form in &parse(src).map_err(with_source)? {
             last = self.run(form, source, &frame.info.module, frame.locals())?;
@@ -533,15 +655,53 @@ impl Image {
         let mut new = HashSet::new();
         let mut failure = None;
         let mut current = module.to_string();
-        for form in &forms {
-            let names = defined_names(form);
-            match self.eval_form(form, source, &mut current, true) {
-                Ok(_) => new.extend(names),
-                Err(d) => {
-                    failure = Some(d);
-                    break;
+        // A constant or a C function that the image does not have yet is
+        // checked now and compiled when code first mentions it. The rest
+        // runs now, a row of plain declarations as one piece.
+        self.state().waiting.values_mut().for_each(|w| w.retain(|w| w.module != module));
+        let mentioned: Vec<(Pos, String)> = lex(&text).map(|l| l.tokens.into_iter().filter_map(|t| match t.tok { Tok::Ident(name) => Some((t.pos, name)), _ => None }).collect()).unwrap_or_default();
+        let mut times: HashMap<&str, u32> = HashMap::new();
+        mentioned.iter().for_each(|(_, name)| *times.entry(name).or_default() += 1);
+        let place = |i: usize| forms.get(i).map_or((u32::MAX, 0), |f: &Expr| (f.pos.line, f.pos.col));
+        // It can wait if nothing has mentioned its name: no code before
+        // this file, and no other line of the file.
+        let later = |form: &Expr, module: &str| -> bool {
+            plain(form) && !defined_names(form).iter().any(|name| {
+                let state = self.state();
+                state.globals.get(module, name).is_some_and(|g| g.declared) || state.mentioned.contains(name) || times.get(name.as_str()).is_some_and(|n| *n > 1)
+            })
+        };
+        let mut at = 0;
+        while at < forms.len() && failure.is_none() {
+            let mut end = at + 1;
+            let outcome = if later(&forms[at], &current) {
+                self.expand(&forms[at], &current).map(|foreign| {
+                    let waiting = Waiting { module: current.clone(), form: foreign.unwrap_or_else(|| forms[at].clone()), source };
+                    self.state().waiting.entry(defined_names(&forms[at]).remove(0)).or_default().push(waiting);
+                }).map_err(|mut d| {
+                    d.source = source;
+                    d
+                })
+            } else {
+                if plain(&forms[at]) {
+                    while end < forms.len() && plain(&forms[end]) && !later(&forms[end], &current) {
+                        end += 1;
+                    }
                 }
+                // Where a form begins is not recorded, so the names around it count as well.
+                let (from, to) = (if at == 0 { (0, 0) } else { place(at - 1) }, place(end));
+                // The form before may be a declaration that waits: its own name is not a mention of it.
+                let before = if at == 0 { Vec::new() } else { defined_names(&forms[at - 1]) };
+                let names = mentioned.iter().filter(|(pos, name)| (pos.line, pos.col) >= from && (pos.line, pos.col) < to && !(before.contains(name) && times[name.as_str()] == 1)).map(|(_, name)| name.clone()).collect();
+                let row: Vec<&Expr> = forms[at..end].iter().collect();
+                self.settle(&names).and_then(|()| self.eval_row(&row, source, &mut current))
+            };
+            match outcome {
+                Ok(()) => new.extend(forms[at..end].iter().flat_map(defined_names)),
+                // What ran before the failure in a row stays defined.
+                Err(d) => failure = Some(d),
             }
+            at = end;
         }
         let mut state = self.state();
         let m = state.globals.module(module);
@@ -596,6 +756,7 @@ impl Image {
             // An error in the imported file is reported where it is, in that file.
             self.load(module, &file).map_err(|d| if d.source == 0 { at(d, pos) } else { d })?;
         }
+        self.settle(&names.iter().map(|(name, _)| name.clone()).collect())?;
         let mut state = self.state();
         for (name, name_pos) in names {
             state.globals.check_export(importer, module, name, *name_pos).map_err(|d| at(d, *name_pos))?;
@@ -835,6 +996,55 @@ pub(crate) mod tests {
             reports(&mut wrong, &format!("{point}{src}"), expected);
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+    }
+
+    #[test]
+    fn declarations_wait_until_code_mentions_them() {
+        let (_turn, image) = image();
+        let binds = "pub let A = 1\npub let B = 2\npub extern fn labs(x: i64) -> i64\npub fn twice() { B2 * 2 }\npub let B2 = 21\npub let late = 7\n";
+        let files = Files::new("waiting", &[("binds.rhom", binds), ("app.rhom", "import binds\n")]);
+        image.load_program(&files.0.join("app.rhom")).unwrap();
+        let ok = |src: &str, module: &str| match image.eval_in(src, "t", module) {
+            Ok(text) => text.unwrap_or_default(),
+            Err(d) => format!("error: {}", d.msg),
+        };
+        // `B2` is mentioned by another line of its file, so it did not wait.
+        assert_eq!(image.waiting(), ["A", "B", "labs", "late"]);
+        assert_eq!(ok("binds.A + binds.labs(-4)", "app"), "5");
+        assert_eq!(image.waiting(), ["B", "late"]);
+        assert_eq!(ok("binds.twice()", "app"), "42");
+        // A waiting name is listed, described and imported like any other.
+        assert_eq!(image.names("binds", "la"), ["labs", "late"]);
+        assert_eq!(image.describe("binds", "B").map(|d| d.value), Some("2".to_string()));
+        assert_eq!(image.waiting(), ["late"]);
+        assert_eq!(ok("import binds { late }\nlate", "main"), "7");
+        assert!(image.waiting().is_empty());
+        // The file changes: a name that is defined is defined again at once.
+        files.write("binds.rhom", &binds.replace("B = 2", "B = 3").replace("late = 7", "later = 8"));
+        assert_eq!(ok("reload binds\n(binds.B, binds.later)", "app"), "(3, 8)");
+        assert_eq!(ok("binds.late", "app"), "error: the module `binds` has no name `late`");
+        // A C function that is not there is reported when the file loads, not when it is first called.
+        files.write("wrong.rhom", "pub let fine = 1\npub extern fn no_such_function_xyz(x: i32) -> i32\n");
+        assert_eq!(ok("import wrong", "app"), "error: there is no C function `no_such_function_xyz` in this program or the libraries it has opened");
+    }
+
+    #[test]
+    fn a_name_mentioned_before_its_file_loads_does_not_wait() {
+        let (_turn, image) = image();
+        let files = Files::new("mentioned", &[("main.rhom", "let K = 5\nlet J = 6\n")]);
+        image.eval("fn early() { K }", "t").unwrap();
+        image.load_program(&files.0.join("main.rhom")).unwrap();
+        assert_eq!(image.waiting(), ["J"]);
+        assert_eq!(result(&image, "early() + J"), "11");
+    }
+
+    #[test]
+    fn text_of_several_lines() {
+        assert_eq!(run("let t = \"\"\"\n    one {x}\n      two \\n\n    \"\"\"\nt == \"one \\{x\\}\\n  two \\\\n\""), "true");
+        assert_eq!(run("\"\"\"a\"b\"\"\" ++ \"\"\"\n  c\n d\"\"\""), "\"a\\\"b c\\nd\"");
+        assert_eq!(report("let t = \"\"\"\n  never closed\n"), "error: this text has no closing `\"\"\"`\n  at test.rhom:1:9\n  1 | let t = \"\"\"\n    |         ^\n  hint: add `\"\"\"` on a line after the text");
+        assert_eq!(run("let p = alloc(8)\nwrite_u8(p, 0, 104)\nwrite_u8(p, 1, 105)\nwrite_u8(p, 2, 33)\nlet t = read_text(p, 2)\nfree(p)\nt"), "\"hi\"");
+        assert_eq!(report("read_text(alloc(8), -1)"), "error: `read_text` needs the number of bytes to read, but it was given a negative number\n  at test.rhom:1:1\n  1 | read_text(alloc(8), -1)\n    | ^\n  hint: C gives the length beside the ptr; for text that ends at a zero byte use `read_str(p)`");
     }
 
     /// A directory of module files for one test, removed when the test ends.

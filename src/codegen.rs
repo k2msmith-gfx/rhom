@@ -342,7 +342,14 @@ impl<'c, 'g> Codegen<'c, 'g> {
     }
 
     /// Compile a top-level form. Returns the symbol of its generic entry, to look up and call.
+    /// Compile one more form into the same LLVM module, under its own id.
+    pub fn another(&mut self, form: &Expr, form_id: u32) -> R<String> {
+        self.form_id = form_id;
+        self.form(form)
+    }
+
     pub fn form(&mut self, form: &Expr) -> R<String> {
+        self.public = false;
         let form = match &form.kind {
             ExprKind::Pub(inner) => {
                 self.public = true;

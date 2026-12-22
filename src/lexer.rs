@@ -40,6 +40,23 @@ const SYMBOLS: &[&str] = &[
     "[", "]", ",", ":", ".", "=", "<", ">", "+", "-", "*", "/", "%", "!", "@", "$", "?",
 ];
 
+/// The text between triple quotes as it is meant: without the line break
+/// after the opening quotes, without the indentation that every line
+/// shares, and without the indentation before the closing quotes.
+fn unindent(text: &str) -> String {
+    let text = text.strip_prefix("\r\n").or(text.strip_prefix('\n')).unwrap_or(text);
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    // The last piece is what stands before the closing quotes on their line.
+    if lines.len() > 1 && lines.last().is_some_and(|l| l.trim().is_empty()) {
+        lines.pop();
+        if let Some(last) = lines.last_mut() {
+            *last = last.strip_suffix('\r').unwrap_or(last);
+        }
+    }
+    let shared = lines.iter().filter(|l| !l.trim().is_empty()).map(|l| l.len() - l.trim_start_matches([' ', '\t']).len()).min().unwrap_or(0);
+    lines.iter().map(|l| if l.trim().is_empty() { l.trim_start_matches([' ', '\t']) } else { &l[shared..] }).collect::<Vec<_>>().join("\n")
+}
+
 pub fn lex(src: &str) -> Result<Lexed, Diagnostic> {
     let b: Vec<char> = src.chars().collect();
     let mut i = 0;
@@ -67,6 +84,28 @@ pub fn lex(src: &str) -> Result<Lexed, Diagnostic> {
             while i < b.len() && b[i] != '\n' {
                 i += 1;
             }
+        } else if c == '"' && b.get(i + 1) == Some(&'"') && b.get(i + 2) == Some(&'"') {
+            // Text of several lines, between `"""` and `"""`. Nothing in it
+            // has a special meaning, so a shader or a pattern goes in as written.
+            i += 3;
+            let start = i;
+            let end = loop {
+                match b.get(i) {
+                    None => {
+                        return Err(fail("this text has no closing `\"\"\"`").hint("add `\"\"\"` on a line after the text"));
+                    }
+                    Some('"') if b.get(i + 1) == Some(&'"') && b.get(i + 2) == Some(&'"') => break i,
+                    Some('\n') => {
+                        line += 1;
+                        line_start = i + 1;
+                    }
+                    _ => {}
+                }
+                i += 1;
+            };
+            i += 3;
+            let text: String = b[start..end].iter().collect();
+            out.push(Token { tok: Tok::Str(unindent(&text)), pos });
         } else if c == '"' {
             i += 1;
             let mut s = String::new();

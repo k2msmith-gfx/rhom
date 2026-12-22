@@ -792,6 +792,19 @@ unsafe extern "C" fn builtin_read_str(_: *const Closure, _: u64, argv: *const Va
     }
 }
 
+unsafe extern "C" fn builtin_read_text(_: *const Closure, _: u64, argv: *const Value) -> Value {
+    (|| {
+        let p = address("read_text", *argv)?;
+        let n = *argv.add(1);
+        if n.tag != INT || (n.bits as i64) < 0 {
+            return Err(fail(format!("`read_text` needs the number of bytes to read, but it was given {}", if n.tag == INT { "a negative number".to_string() } else { Kind::of(n).a() }), 0, Some("C gives the length beside the ptr; for text that ends at a zero byte use `read_str(p)`")));
+        }
+        let bytes = std::slice::from_raw_parts(p as *const u8, n.bits as usize);
+        Ok(Value::str(String::from_utf8_lossy(bytes).into_owned()))
+    })()
+    .unwrap_or_else(|e| e)
+}
+
 /// `.ptr` and `.bytes` of a value whose elements C can read.
 pub fn member(v: Value, name: &str) -> Option<Value> {
     let (addr, bytes) = match v.tag {
@@ -819,6 +832,7 @@ pub fn builtins() -> Vec<Entry> {
         ("read_f64", "fn read_f64(p, i)", "The i-th 64-bit float at a ptr.", 2, builtin_read_f64),
         ("read_ptr", "fn read_ptr(p, i)", "The i-th pointer at a ptr.", 2, builtin_read_ptr),
         ("read_str", "fn read_str(p)", "The text that a ptr from C points at, up to its zero byte, as a str.", 1, builtin_read_str),
+        ("read_text", "fn read_text(p, bytes)", "That many bytes of text at a ptr, as a str, for C text that comes with its length.", 2, builtin_read_text),
         ("write_u8", "fn write_u8(p, i, value)", "Store an int as the i-th byte at a ptr.", 3, builtin_write_u8),
         ("write_i32", "fn write_i32(p, i, value)", "Store an int as the i-th 32-bit int at a ptr.", 3, builtin_write_i32),
         ("write_i64", "fn write_i64(p, i, value)", "Store an int as the i-th 64-bit int at a ptr.", 3, builtin_write_i64),

@@ -1,5 +1,5 @@
 // SDL3, the C library for windows and input, as a Rhom module: the part of
-// it that examples/window.rhom uses. Another file says `import sdl` and
+// it that examples/window.rhom and examples/triangle.rhom use. Another file says `import sdl` and
 // then calls `sdl.SDL_Init(...)`.
 //
 // The names and the numbers are C's own, from SDL's headers, so SDL's
@@ -10,6 +10,8 @@
 lib sdl = "SDL3"
 
 pub let SDL_INIT_VIDEO = 32
+pub let SDL_WINDOW_HIGH_PIXEL_DENSITY = 8192        // as many pixels as the screen has
+pub let SDL_WINDOW_METAL = 536870912                // a window that Metal, and so WebGPU on a Mac, can draw in
 pub let SDL_PIXELFORMAT_RGBA128_FLOAT = 455114768   // four floats a pixel, as in a Rhom image
 pub let SDL_COLORSPACE_SRGB = 301991328             // show the numbers as they are
 pub let SDL_SCALEMODE_NEAREST = 0
@@ -28,6 +30,8 @@ pub extern fn SDL_GetError() -> cstr from sdl
 pub extern fn SDL_GetTicks() -> u64 from sdl
 
 pub extern fn SDL_CreateWindow(title: cstr, width: i32, height: i32, flags: u64) -> ptr<void> from sdl
+pub extern fn SDL_DestroyWindow(window: ptr<void>) from sdl
+pub extern fn SDL_GetWindowSizeInPixels(window: ptr<void>, width: ptr<void>, height: ptr<void>) -> bool from sdl
 pub extern fn SDL_SetWindowTitle(window: ptr<void>, title: cstr) -> bool from sdl
 pub extern fn SDL_GetWindowSurface(window: ptr<void>) -> ptr<void> from sdl
 pub extern fn SDL_UpdateWindowSurface(window: ptr<void>) -> bool from sdl
@@ -43,3 +47,8 @@ pub extern fn SDL_DestroySurface(surface: ptr<void>) from sdl
 // SDL writes an event into 128 bytes: what kind it is comes first, and the
 // key of a key event is the seventh 32-bit number.
 pub extern fn SDL_PollEvent(event: ptr<void>) -> bool from sdl
+
+// What WebGPU draws into on a Mac: a view in the window, and the view's Metal layer.
+pub extern fn SDL_Metal_CreateView(window: ptr<void>) -> ptr<void> from sdl
+pub extern fn SDL_Metal_GetLayer(view: ptr<void>) -> ptr<void> from sdl
+pub extern fn SDL_Metal_DestroyView(view: ptr<void>) from sdl

@@ -34,8 +34,8 @@
           ];
 
           # Where `lib sdl = "SDL3"` in a Rhom program finds C libraries
-          # (examples/window.rhom).
-          RHOM_LIBRARY_PATH = pkgs.lib.makeLibraryPath [ pkgs.sdl3 ];
+          # (examples/sdl.rhom and examples/wgpu.rhom).
+          RHOM_LIBRARY_PATH = pkgs.lib.makeLibraryPath [ pkgs.sdl3 pkgs.wgpu-native ];
 
           LLVM_SYS_211_PREFIX = "${llvm.llvm.dev}";
           LIBRARY_PATH = pkgs.lib.makeLibraryPath llvmLinkLibs;

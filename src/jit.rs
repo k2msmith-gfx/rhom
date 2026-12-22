@@ -77,9 +77,14 @@ impl Jit {
         if !err.is_null() {
             return Err(format!("adding a module to the JIT: {}", message(err)));
         }
+        self.lookup(symbol)
+    }
+
+    /// The address of a symbol in a module that was added.
+    pub fn lookup(&self, symbol: &str) -> Result<usize, String> {
         let name = CString::new(symbol).unwrap();
         let mut addr: u64 = 0;
-        let err = LLVMOrcLLJITLookup(self.jit, &mut addr, name.as_ptr());
+        let err = unsafe { LLVMOrcLLJITLookup(self.jit, &mut addr, name.as_ptr()) };
         if !err.is_null() {
             return Err(format!("looking up `{symbol}`: {}", message(err)));
         }
