@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 /// Binary operators, by the code that generated code passes to `rhom_binary`.
-pub const BINARY_OPS: &[&str] = &["+", "-", "*", "/", "%", "==", "!=", "<", "<=", ">", ">=", "++"];
+pub const BINARY_OPS: &[&str] = &["+", "-", "*", "/", "%", "==", "!=", "<", "<=", ">", ">=", "++", "&", "|", "^", "<<", ">>", ">>>"];
 pub const UNARY_OPS: &[&str] = &["-", "!"];
 
 /// A global name's cell. A definition stores a pointer to a new immutable
@@ -266,7 +266,7 @@ impl LiveLocal {
                 Ty::Any => *(slot as *const Value),
                 Ty::Bool => Value::bool(*slot & 1 != 0),
                 ty if ty.floats() > 0 => Value::floats(ty.tag(), std::slice::from_raw_parts(slot as *const f32, ty.floats() as usize)),
-                ty => ty.from_bits(*(slot as *const u64)),
+                ty => ty.value_from(*(slot as *const u64)),
             }
         }
     }
@@ -458,6 +458,10 @@ pub fn no_binary(op: &str, a: Kind, b: Kind) -> (String, Option<String>) {
         "`++` joins two arrays; to add one value to an array use `push(array, value)`".into()
     } else if op == "++" {
         "`++` joins two strings; turn the other value into text with `str(...)`".into()
+    } else if BITWISE.contains(&op) && a.tag == BOOL && b.tag == BOOL {
+        "for bools use `&&` and `||`; `^` of two bools is `a != b`".into()
+    } else if BITWISE.contains(&op) {
+        "bit operators work on ints; `int(...)` makes an int from a float, dropping the part after the point".into()
     } else if either(NONE) {
         "one side is `none`: perhaps a function ended without giving a value, or an `if` has no `else`".into()
     } else if either(ARRAY) {
@@ -550,7 +554,16 @@ pub extern "C" fn rhom_binary(op_at: u64, a: Value, b: Value) -> Value {
         if matches!(op, "/" | "%") && y == 0 {
             return rhom_division_by_zero(op_at);
         }
+        if matches!(op, "<<" | ">>" | ">>>") && !(0..64).contains(&y) {
+            return rhom_bad_shift(y as u64, op_at);
+        }
         return match op {
+            "&" => Value::int(x & y),
+            "|" => Value::int(x | y),
+            "^" => Value::int(x ^ y),
+            "<<" => Value::int(x << y),
+            ">>" => Value::int(x >> y),
+            ">>>" => Value::int(((x as u64) >> y) as i64),
             "+" => Value::int(x.wrapping_add(y)),
             "-" => Value::int(x.wrapping_sub(y)),
             "*" => Value::int(x.wrapping_mul(y)),
@@ -562,8 +575,8 @@ pub extern "C" fn rhom_binary(op_at: u64, a: Value, b: Value) -> Value {
             _ => Value::bool(x >= y),
         };
     }
-    // An int meeting a float is converted to float.
-    let Some((x, y)) = numbers(a, b) else { return undefined() };
+    // An int meeting a float is converted to float. Bits are an int's only.
+    let Some((x, y)) = numbers(a, b).filter(|_| !BITWISE.contains(&op)) else { return undefined() };
     match op {
         "+" => Value::float(x + y),
         "-" => Value::float(x - y),
@@ -575,6 +588,17 @@ pub extern "C" fn rhom_binary(op_at: u64, a: Value, b: Value) -> Value {
         ">" => Value::bool(x > y),
         _ => Value::bool(x >= y),
     }
+}
+
+/// The operators on the bits of ints.
+pub const BITWISE: [&str; 6] = ["&", "|", "^", "<<", ">>", ">>>"];
+
+pub extern "C" fn rhom_bad_shift(by: u64, at: u64) -> Value {
+    fail(
+        format!("an int has 64 bits, so it can be shifted by 0 to 63 places, but this is {}", by as i64),
+        at,
+        Some("check the number on the right of the shift"),
+    )
 }
 
 pub extern "C" fn rhom_division_by_zero(at: u64) -> Value {
@@ -1493,6 +1517,7 @@ pub fn builtins() -> Vec<Builtin> {
         .chain(crate::ffi::builtins())
         .chain(crate::cstruct::builtins())
         .chain(crate::model::builtins())
+        .chain(crate::random::builtins())
         .map(|(name, heading, doc, arity, code)| {
             let inner = Value { tag: NONE, bits: code as *const () as u64 };
             Builtin { name, heading, doc, arity, value: Value::function(checked, arity, Some(name), vec![inner]) }

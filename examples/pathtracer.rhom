@@ -42,19 +42,6 @@ pub fn scene() -> [Shape] {
     ]
 }
 
-// Random numbers. Rhom has none built in, so each path has its own stream:
-// the Park-Miller generator, started from a hash of the pixel and sample.
-
-fn next(s: int) -> int { s * 48271 % 2147483647 }
-
-fn unit(s: int) -> float { float(s) / 2147483647.0 }
-
-fn seed(x: int, y: int, k: int) -> int {
-    let v = sin(float(x) * 12.9898 + float(y) * 78.233 + float(k) * 37.719) * 43758.5453
-    let mixed = int((v - floor(v)) * 2147483000.0) + x * 7919 + y * 104729 + k * 1299709
-    next(next(mixed % 2147483646 + 1))
-}
-
 // Where a ray meets each kind of shape: how far along it, or -1.
 
 fn hit_plane(s: Shape, o: vec3, d: vec3) -> float {
@@ -221,11 +208,10 @@ fn from_lamp(shapes: [Shape], which: int, p: vec3, n: vec3, u1: float, u2: float
     lamp.emit * (facing * 2 * (1 - edge))
 }
 
-fn radiance(shapes: [Shape], lights: [int], start: vec3, toward: vec3, seed0: int, depth: int) -> vec3 {
+fn radiance(shapes: [Shape], lights: [int], start: vec3, toward: vec3, depth: int) -> vec3 {
     "The light that comes back along one path."
     var o = start
     var d = toward
-    var s = seed0
     var light = vec3(0)
     var through = vec3(1)      // the share of light the surfaces so far let through
     var direct = true          // a lamp seen straight on, or in a mirror, counts in full
@@ -245,25 +231,19 @@ fn radiance(shapes: [Shape], lights: [int], start: vec3, toward: vec3, seed0: in
             break
         }
         o = p + n * 0.001
-        s = next(s)
-        if unit(s) < shape.mirror {
+        if random() < shape.mirror {
             d = reflect(d, n)
             through = through * shape.color
             direct = true
         } else {
             if lights.len > 0 {
-                s = next(s)
-                let pick = min(int(unit(s) * float(lights.len)), lights.len - 1)
-                s = next(s)
-                let u1 = unit(s)
-                s = next(s)
-                let u2 = unit(s)
+                let pick = random(0, lights.len - 1)
+                let u1 = random()
+                let u2 = random()
                 light = light + through * shape.color * from_lamp(shapes, lights[pick], o, n, u1, u2) * float(lights.len)
             }
-            s = next(s)
-            let u1 = unit(s)
-            s = next(s)
-            let u2 = unit(s)
+            let u1 = random()
+            let u2 = random()
             d = bounce(n, u1, u2)
             through = through * shape.color
             direct = false
@@ -271,8 +251,7 @@ fn radiance(shapes: [Shape], lights: [int], start: vec3, toward: vec3, seed0: in
         // After a few bounces a path ends by chance, and those that go on carry more.
         if step >= 3 {
             let keep = clamp(max(max(through.x, through.y), through.z), 0.05, 0.95)
-            s = next(s)
-            if unit(s) > keep { break }
+            if random() > keep { break }
             through = through / keep
         }
     }
@@ -300,13 +279,10 @@ pub fn render(shapes: [Shape], img: image, samples: int, depth: int) {
         for x in 0..w {
             var sum = vec3(0)
             for k in 0..samples {
-                var s = seed(x, y, k)
                 // A random point in the pixel, so that edges come out smooth.
-                s = next(s)
-                let u = ((float(x) + unit(s)) / float(w) * 2 - 1) * view * aspect
-                s = next(s)
-                let v = (1 - (float(y) + unit(s)) / float(h) * 2) * view
-                sum = sum + radiance(shapes, lights, eye, normalize(ahead + right * u + up * v), next(s), depth)
+                let u = ((float(x) + random()) / float(w) * 2 - 1) * view * aspect
+                let v = (1 - (float(y) + random()) / float(h) * 2) * view
+                sum = sum + radiance(shapes, lights, eye, normalize(ahead + right * u + up * v), depth)
             }
             img[x, y] = tonemap(sum / float(samples))
         }

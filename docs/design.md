@@ -116,6 +116,8 @@ Typing is gradual: code with no annotations is fully dynamic, and annotations bu
 - **Numbers at a boundary:** an `int` given where a `float` is declared is converted, so `area(2)` works for `fn area(r: float)`. No other conversion is implicit.
 - **Errors before running:** where the types on both sides of an operator are known and no definition fits, as in `1 + "a"`, the form is rejected when it is compiled.
 - **Scalar types:** `i8` to `i64`, `u8` to `u64`, `f32`, `f64`, `bool`, plus `int` (i64) and `float` (f64) as the everyday names.
+- **Bits:** `&`, `|`, `^`, `<<`, `>>` and `>>>` work on ints. They bind tighter than comparisons and looser than `+`, with `|` loosest and the shifts tightest, as in Python and Rust. An int is signed, so `>>` keeps the sign and `>>>` shifts in zeros, as in Java. A shift is by 0 to 63 places; another amount is an error. `>>` is two `>` written together, so `ptr<ptr<u8>>` still closes two types.
+- **Random numbers:** `random()` is a float from 0 up to 1; `random(a, b)` of two ints is a whole number from a to b, both included, and of floats a float between them. Each thread has its own generator (xoshiro256++), so threads never wait for each other. `seed(n)` starts every thread's generator again from n, so a program on one thread gives the same numbers on every run.
 
 ## Arrays, strings and maps
 

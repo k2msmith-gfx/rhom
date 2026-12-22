@@ -15,6 +15,12 @@ const LEVELS: &[&[&str]] = &[
     &["<", "<=", ">", ">="],
     &["..", "..="],
     &["++"],
+    // Bit operators on ints, tighter than comparisons, as in Python and Rust.
+    &["|"],
+    &["^"],
+    &["&"],
+    // `>>` and `>>>` are `>`s written together, so that `ptr<ptr<u8>>` still closes two types.
+    &["<<", ">>", ">>>"],
     &["+", "-"],
     &["*", "/", "%"],
 ];
@@ -381,12 +387,19 @@ impl Parser {
         }
         let mut left = self.binary(level + 1)?;
         loop {
-            let op = match self.peek() {
-                Tok::Sym(s) if LEVELS[level].contains(s) => *s,
+            let (op, width) = match self.peek() {
+                Tok::Sym(">") if LEVELS[level].contains(&">>") => match self.joined_greater() {
+                    3 => (">>>", 3),
+                    2 => (">>", 2),
+                    _ => return Ok(left),
+                },
+                Tok::Sym(s) if LEVELS[level].contains(s) => (*s, 1),
                 _ => return Ok(left),
             };
             let pos = self.pos();
-            self.next();
+            for _ in 0..width {
+                self.next();
+            }
             self.skip_newlines(); // an operator at the end of a line continues it
             let right = self.binary(level + 1)?;
             left = Expr {
@@ -644,6 +657,19 @@ impl Parser {
             t = Type::Optional(Box::new(t));
         }
         Ok(t)
+    }
+
+    /// How many `>` are written together here, with nothing between them: 2 for `>>`.
+    fn joined_greater(&self) -> usize {
+        let mut n = 0;
+        while let Some(t) = self.toks.get(self.i + n) {
+            let next_to = n == 0 || self.toks.get(self.i + n - 1).is_some_and(|p| p.pos.line == t.pos.line && p.pos.col + 1 == t.pos.col);
+            if t.tok != Tok::Sym(">") || !next_to || n == 3 {
+                break;
+            }
+            n += 1;
+        }
+        n
     }
 
     fn pattern(&mut self) -> R<Pattern> {

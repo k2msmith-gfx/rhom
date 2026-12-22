@@ -65,7 +65,7 @@ impl ArrayObj {
                 Ty::Any => *(at as *const Value),
                 Ty::Bool => Value::bool(*at != 0),
                 ty if ty.floats() > 0 => Value::floats(ty.tag(), std::slice::from_raw_parts(at as *const f32, ty.floats() as usize)),
-                ty => ty.from_bits(*(at as *const u64)),
+                ty => ty.value_from(*(at as *const u64)),
             }
         }
     }
@@ -1293,6 +1293,9 @@ pub fn result_type(name: &str, args: &[Ty]) -> Option<Ty> {
         ("image", _) => Ty::Image,
         ("str", _) => Ty::Str,
         ("clock", _) => Ty::Float,
+        ("random", []) => Ty::Float,
+        ("random", [Ty::Int, Ty::Int]) => Ty::Int,
+        ("random", [a, b]) if number(a) && number(b) => Ty::Float,
         ("float", [t]) if number(t) => Ty::Float,
         ("int", [t]) if number(t) => Ty::Int,
         _ => return None,

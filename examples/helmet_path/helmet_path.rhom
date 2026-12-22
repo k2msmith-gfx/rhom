@@ -66,18 +66,6 @@ fn load(path: str, turn: float) -> Scene {
           lowest - 0.002, lamps, radii, lights)
 }
 
-// Random numbers: a Park-Miller stream for each path.
-
-fn next(s: int) -> int { s * 48271 % 2147483647 }
-
-fn unit(s: int) -> float { float(s) / 2147483647.0 }
-
-fn seed(x: int, y: int, k: int) -> int {
-    let v = sin(float(x) * 12.9898 + float(y) * 78.233 + float(k) * 37.719) * 43758.5453
-    let mixed = int((v - floor(v)) * 2147483000.0) + x * 7919 + y * 104729 + k * 1299709
-    next(next(mixed % 2147483646 + 1))
-}
-
 // Textures
 
 fn sample(img: image, uv: vec2) -> vec3 {
@@ -142,11 +130,10 @@ fn from_lamp(scene: Scene, which: int, p: vec3, n: vec3, u1: float, u2: float, v
     scene.lights[which] * (facing * 2 * (1 - edge))
 }
 
-fn radiance(scene: Scene, start: vec3, toward: vec3, seed0: int, depth: int, var stack: [int], var found: [float]) -> vec3 {
+fn radiance(scene: Scene, start: vec3, toward: vec3, depth: int, var stack: [int], var found: [float]) -> vec3 {
     "The light that comes back along one path."
     var o = start
     var d = toward
-    var s = seed0
     var light = vec3(0)
     var through = vec3(1)
     var direct = true
@@ -203,24 +190,18 @@ fn radiance(scene: Scene, start: vec3, toward: vec3, seed0: int, depth: int, var
         }
         if dot(n, d) > 0 { n = -n }
         o = p + n * 0.0005
-        s = next(s)
-        let pick = min(int(unit(s) * float(scene.lamps.len)), scene.lamps.len - 1)
-        s = next(s)
-        let l1 = unit(s)
-        s = next(s)
-        let l2 = unit(s)
+        let pick = random(0, scene.lamps.len - 1)
+        let l1 = random()
+        let l2 = random()
         light = light + through * albedo * from_lamp(scene, pick, o, n, l1, l2, stack) * float(scene.lamps.len)
-        s = next(s)
-        let u1 = unit(s)
-        s = next(s)
-        let u2 = unit(s)
+        let u1 = random()
+        let u2 = random()
         d = bounce(n, u1, u2)
         through = through * albedo
         direct = false
         if step >= 2 {
             let keep = clamp(max(max(through.x, through.y), through.z), 0.05, 0.95)
-            s = next(s)
-            if unit(s) > keep { break }
+            if random() > keep { break }
             through = through / keep
         }
     }
@@ -248,12 +229,9 @@ pub fn render(scene: Scene, img: image, samples: int, depth: int) {
         for x in 0..w {
             var sum = vec3(0)
             for k in 0..samples {
-                var s = seed(x, y, k)
-                s = next(s)
-                let u = ((float(x) + unit(s)) / float(w) * 2 - 1) * view * aspect
-                s = next(s)
-                let v = (1 - (float(y) + unit(s)) / float(h) * 2) * view
-                sum = sum + radiance(scene, eye, normalize(ahead + right * u + up * v), next(s), depth, stack, found)
+                let u = ((float(x) + random()) / float(w) * 2 - 1) * view * aspect
+                let v = (1 - (float(y) + random()) / float(h) * 2) * view
+                sum = sum + radiance(scene, eye, normalize(ahead + right * u + up * v), depth, stack, found)
             }
             img[x, y] = tonemap(sum / float(samples))
         }

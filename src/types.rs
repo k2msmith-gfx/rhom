@@ -101,7 +101,7 @@ impl Ty {
     }
 
     /// The value an array element or a local of this type holds, from its 8 bytes.
-    pub fn from_bits(self, bits: u64) -> Value {
+    pub fn value_from(self, bits: u64) -> Value {
         match self {
             Ty::Maybe(_) if bits == 0 => Value::NONE,
             ty => Value { tag: ty.tag(), bits },

@@ -23,6 +23,9 @@ still callable from untyped code.
 - Arrays: `[1.0, 2.0]`, `[vec3](n, value)`, `a[i]`, `a.len`, `push`, `pop`,
   `map`, `filter`, `fold`, `++`; `for x in a` and `for i in 0..n step 2`.
 - `image(w, h)`, `img[x, y] = colour`, `img.save("out.png")`.
+- `random()` is a float from 0 up to 1, `random(1, 6)` a whole number from 1
+  to 6, and `seed(42)` makes them come out the same on every run. Ints have
+  the bit operators `&`, `|`, `^`, `<<`, `>>` and `>>>`.
 - `struct Point { x: float, y: float }`, built with `Point(1, 2)`. A struct is a
   value: `p.x = 3` changes the variable `p` and no other copy.
 - A field may have a default, `struct Rect { x: i32 = 0, y: i32 = 0, w: i32, h: i32 }`,

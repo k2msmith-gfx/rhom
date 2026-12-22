@@ -258,6 +258,15 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 return a_float(self.b.build_float_mul(float(self, 0)?, self.f64t.const_float(k), name)?.into());
             }
             ("float", [_]) if numbers => return a_float(float(self, 0)?.into()),
+            ("random", []) => {
+                let r = self.rt(crate::random::rhom_random as *const () as usize, &[])?;
+                return a_float(self.b.build_bit_cast(self.bits(r)?, self.f64t, "random")?);
+            }
+            ("random", [Ty::Int, Ty::Int]) => {
+                self.mark(_pos)?;
+                let r = self.rt(crate::random::rhom_random_int as *const () as usize, &[args[0].v.into_int_value(), args[1].v.into_int_value()])?;
+                Some(TV { ty: Ty::Int, v: self.bits(self.check(r)?)?.into() })
+            }
             ("int", [Ty::Int]) => Some(args[0]),
             // A str never changes, so `str` of one may give the same object.
             ("str", [Ty::Str]) => Some(args[0]),

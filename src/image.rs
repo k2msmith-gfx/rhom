@@ -1131,6 +1131,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn bits_and_random_numbers() {
+        // `&`, `|`, `^` and shifts on ints, typed and not; tighter than comparisons, looser than `+`.
+        assert_eq!(run("(6 & 3, 6 | 3, 6 ^ 3, 1 << 10, -16 >> 2, -16 >>> 60, 1 + 2 << 3, 5 & 3 == 1, 2 | 4 ^ 6 & 3)"), "(2, 7, 5, 1024, -4, 15, 24, true, 6)");
+        assert_eq!(run("fn g(x, y) { (x & y, x | y, x ^ y, x << y, x >> y, x >>> y) }\nfn t(x: int, y: int) -> int { x ^ (x >>> y) }\n(g(-8, 1), t(-1, 60))"), "((0, -7, -7, -16, -4, 9223372036854775804), -16)");
+        // `>>` is two `>` together, so a type can still close two others at once.
+        assert_eq!(run("fn f(a: [[int]]) -> int { a[0][0] >> 1 }\nf([[8]])"), "4");
+        assert!(report("fn f(a: int, b: int) -> int { a << b }\nf(1, 64)").contains("error: an int has 64 bits, so it can be shifted by 0 to 63 places, but this is 64"));
+        assert!(report("1.5 & 2").contains("hint: bit operators work on ints"));
+        assert!(report("true | false").contains("hint: for bools use `&&` and `||`"));
+        // The same seed gives the same numbers; they stay in their range.
+        assert_eq!(run("seed(7)\nlet a = (random(), random(1, 6), random(0.5, 1.5))\nseed(7)\na == (random(), random(1, 6), random(0.5, 1.5))"), "true");
+        assert_eq!(run("fn ok(n: int) -> bool {\n for i in 0..n {\n  let d = random(1, 6)\n  let x = random()\n  if d < 1 || d > 6 || x < 0 || x >= 1 { return false }\n }\n true\n}\nok(10000)"), "true");
+        assert!(report("random(6, 1)").contains("hint: write the smaller one first: `random(1, 6)`"));
+        assert!(report("random(3)").contains("error: `random` takes no values or two, but it was given 1"));
+    }
+
+    #[test]
     fn structs_of_their_own_type() {
         // A field may be of the struct's own type; `Node?` may also be none.
         let tree = "struct Node { value: int, left: Node? = none, right: Node? = none }\n\

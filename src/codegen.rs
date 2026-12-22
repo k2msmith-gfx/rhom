@@ -2085,6 +2085,25 @@ impl<'c, 'g> Codegen<'c, 'g> {
         // Both ints: machine integer arithmetic. It wraps on overflow, as the runtime's does.
         if a.ty == Ty::Int && b.ty == Ty::Int && op != "++" {
             let (x, y) = (a.v.into_int_value(), b.v.into_int_value());
+            match op {
+                "&" => return Ok(TV { ty: Ty::Int, v: self.b.build_and(x, y, "and")?.into() }),
+                "|" => return Ok(TV { ty: Ty::Int, v: self.b.build_or(x, y, "or")?.into() }),
+                "^" => return Ok(TV { ty: Ty::Int, v: self.b.build_xor(x, y, "xor")?.into() }),
+                "<<" | ">>" | ">>>" => {
+                    // 0 to 63 places, as an unsigned comparison also catches a negative number.
+                    let fine = self.b.build_int_compare(IntPredicate::ULT, y, self.int(64), "in_range")?;
+                    let v = self.raise_or(fine, rt::rhom_bad_shift as *const () as usize, &[y, self.loc(pos)], Ty::Int, |cg| {
+                        Ok(match op {
+                            "<<" => cg.b.build_left_shift(x, y, "shl")?,
+                            ">>" => cg.b.build_right_shift(x, y, true, "ashr")?,
+                            _ => cg.b.build_right_shift(x, y, false, "lshr")?,
+                        }
+                        .into())
+                    })?;
+                    return Ok(TV { ty: Ty::Int, v });
+                }
+                _ => {}
+            }
             if arithmetic {
                 let v = match op {
                     "+" => self.b.build_int_add(x, y, "add")?,
@@ -2121,7 +2140,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
         }
 
         // Two numbers, at least one a float: machine float arithmetic.
-        if number(a.ty) && number(b.ty) && op != "++" {
+        if number(a.ty) && number(b.ty) && op != "++" && !rt::BITWISE.contains(&op) {
             let x = self.coerce(a, Ty::Float, "", pos)?.into_float_value();
             let y = self.coerce(b, Ty::Float, "", pos)?.into_float_value();
             if arithmetic {
@@ -2177,7 +2196,8 @@ impl<'c, 'g> Codegen<'c, 'g> {
             "++" if a.ty == Ty::Str || b.ty == Ty::Str => TV { ty: Ty::Str, v: self.recover(v, Ty::Str, "the result of `++`")? },
             "++" if arrays && a.ty == b.ty => TV { ty: a.ty, v: self.recover(v, a.ty, "the result of `++`")? },
             "++" => any(self.check(v)?),
-            _ if arithmetic => any(self.check(v)?),
+            // A struct may define `&` to give anything.
+            _ if arithmetic || rt::BITWISE.contains(&op) => any(self.check(v)?),
             _ => TV { ty: Ty::Bool, v: self.recover(v, Ty::Bool, &format!("the result of `{op}`"))? },
         })
     }
