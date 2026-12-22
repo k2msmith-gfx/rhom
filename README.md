@@ -45,7 +45,9 @@ still callable from untyped code.
 - A field may have a default, `struct Rect { x: i32 = 0, y: i32 = 0, w: i32, h: i32 }`,
   and values may be named: `Rect(w: 3, h: 4)`, `Rect(1, 2, w: 3, h: 4)`.
 - A field may be of its own struct's type. `Node?` is a Node or `none`, so a
-  tree is `struct Node { value: int, left: Node? = none, right: Node? = none }`.
+  tree is `struct Node { value: int, left: Node?, right: Node? }`: a field
+  that may be none is none unless it is given, so `Node(1)` is a leaf. Any
+  other field without a default must be given; an empty array is `= []`.
   Reading a field of a `Node?` that is none, or giving it where a `Node` is
   wanted, is an error that says so; `if n != none` checks first, and inside it
   `n` is a Node. Two structs may name each other: `struct Person { pet: Pet? }`

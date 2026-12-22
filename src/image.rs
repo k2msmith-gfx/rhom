@@ -1725,6 +1725,9 @@ let t = Node(1, Node(2, Node(3)), Node(4))
         // Structs in structs, fields without types, fields on separate lines.
         assert_eq!(ok("struct Line {\n a: Point\n b: Point\n}\nvar l = Line(p, p)\nl.b.x = 9\n(l, l.b.x)"), "(Line(Point(1.0, 2.0), Point(9.0, 2.0)), 9.0)");
         assert_eq!(ok("struct Pair { first, second }\nPair(1, \"two\").second"), "\"two\"");
+        // A field that may be none is none unless it is given; any other must be given.
+        assert_eq!(ok("struct Link { value: int, next: Link?, items: [int] = [] }\n(Link(1), Link(2, Link(3)).next, Link(4, items: [5]))"), "(Link(1, none, []), Link(3, none, []), Link(4, none, [5]))");
+        assert_eq!(ok("Link()"), "error: `Link` needs a value for `value`");
         assert_eq!(ok("fn make(f, a, b) { f(a, b) }\nmake(Point, 1, 2)"), "Point(1.0, 2.0)");
         // The same fields again change nothing; other fields make a new type.
         assert_eq!(ok("struct Point { x: float, y: float }\nlen2(p)"), "5.0");

@@ -471,6 +471,8 @@ impl Parser {
             let field = self.ident()?;
             let ty = if self.eat(":") { Some(self.ty()?) } else { None };
             let default = if self.eat("=") { Some(self.expr()?) } else { None };
+            // A field that may be none is none unless it is given.
+            let default = default.or_else(|| matches!(ty, Some(Type::Optional(_))).then(|| Expr { kind: ExprKind::None, pos }));
             fields.push(Param { name: field, pos, mutable: false, ty, default, doc });
             if !self.eat(",") && !self.at(close) && *self.peek() != Tok::Newline {
                 return self.unexpected(&format!("`,` or `{close}`"));
