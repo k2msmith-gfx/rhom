@@ -29,7 +29,8 @@ still callable from untyped code.
   and values may be named: `Rect(w: 3, h: 4)`, `Rect(1, 2, w: 3, h: 4)`.
 - A function with one definition takes named arguments and defaults too:
   `fn sphere(radius, colour = white)`, called as `sphere(2.0)` or
-  `sphere(colour: red, radius: 1.0)`.
+  `sphere(colour: red, radius: 1.0)`. Built-in functions take names as well:
+  `image(width: 480, height: 320)`.
 - A function may have several definitions that differ in the number or types of
   their parameters; a call takes the most specific. `x.f(y)` means `f(x, y)`.
 - Operators and indexing are functions: `fn +(a: Point, b: Point) -> Point`.

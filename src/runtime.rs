@@ -881,7 +881,7 @@ pub extern "C" fn rhom_define(case: *const Case, f: Value, defaults: *const Valu
     // A default is kept for as long as the image lives.
     thunks.iter().filter(|v| v.tag == FN).for_each(|v| crate::gc::pin(*v));
     *case.thunks.lock().unwrap_or_else(|e| e.into_inner()) = thunks;
-    DEFINED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(f.bits, case as *const Case as usize);
+    named(f, case);
     let generic = case.owner;
     let mut state = generic.state();
     case.cell.set(f);
@@ -905,6 +905,11 @@ pub extern "C" fn rhom_define(case: *const Case, f: Value, defaults: *const Valu
 
 /// The definition behind each function value that a `fn name(...)` made, by the value's address.
 static DEFINED: Mutex<Option<HashMap<u64, usize>>> = Mutex::new(None);
+
+/// Record the definition behind a function value, so that a call can name its values.
+pub fn named(f: Value, case: &'static Case) {
+    DEFINED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(f.bits, case as *const Case as usize);
+}
 
 /// The definition of a function value, if the value is a function with one
 /// definition, made with `fn name(...)`. Only such a function has
@@ -958,7 +963,9 @@ fn call_named(case: &'static Case, f: Value, args: &[Value], names: &[Option<Str
     if let [first @ .., last] = &missing[..] {
         let list = if first.is_empty() { last.clone() } else { format!("{} and {last}", first.join(", ")) };
         let param = missing[0].trim_matches('`');
-        return wrong(format!("`{name}` needs a value for {list}"), Some(format!("give it, in its place or by name as in `{name}({param}: ...)`, or give the parameter a default where the function is defined: `{param} = ...`")));
+        // A built-in is not the program's to give defaults to.
+        let or_default = if case.source == 0 { String::new() } else { format!(", or give the parameter a default where the function is defined: `{param} = ...`") };
+        return wrong(format!("`{name}` needs a value for {list}"), Some(format!("give it, in its place or by name as in `{name}({param}: ...)`{or_default}")));
     }
     let mut full = Vec::with_capacity(n);
     for (i, v) in given.into_iter().enumerate() {
@@ -1126,7 +1133,7 @@ pub extern "C" fn rhom_make_named(f: Value, names: *const Vec<Option<String>>, a
         return if f.tag == FN { call(f, args) } else { rhom_not_callable(f, at) };
     }
     let (msg, hint) = match f.tag {
-        FN => (format!("{} does not take named values", if f.as_closure().name.is_null() { "this function".to_string() } else { format!("`{}`", unsafe { &*f.as_closure().name }) }), "names are for a struct, and for a function with one definition that was made with `fn name(...)`; give the values in order, without names"),
+        FN => (format!("{} does not take named values", if f.as_closure().name.is_null() { "this function".to_string() } else { format!("`{}`", unsafe { &*f.as_closure().name }) }), "names are for a struct, and for a function that has one definition and a fixed number of parameters; give the values in order, without names"),
         _ => (format!("named values are for a struct or a function, but this is {}", Kind::of(f).a()), "check the name before the brackets"),
     };
     fail(msg, at, Some(hint))

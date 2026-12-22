@@ -150,7 +150,12 @@ impl Image {
             let variadic = b.arity == VARIADIC;
             let cell = runtime::Global::new(b.name);
             cell.set(b.value);
-            generic.state().cases.push(leak(Case {
+            // A built-in's parameters are named in its heading: `fn image(width, height)`.
+            let inside = b.heading.split_once('(').and_then(|(_, rest)| rest.rsplit_once(')')).map_or("", |(inside, _)| inside);
+            let names: Vec<String> = inside.split(',').map(|p| p.split(':').next().unwrap_or("").trim().to_string()).filter(|p| !p.is_empty()).collect();
+            let names = if !variadic && names.len() == b.arity as usize { names } else { Vec::new() };
+            let named = !names.is_empty();
+            let case = leak(Case {
                 owner: generic,
                 params: vec![Ty::Any; if variadic { 0 } else { b.arity as usize }],
                 variadic,
@@ -162,10 +167,14 @@ impl Image {
                 predicted: (1, 0),
                 source: 0,
                 replaces: false,
-                names: Vec::new(),
-                defaults: Vec::new(),
+                defaults: vec![None; names.len()],
+                names,
                 thunks: Default::default(),
-            }));
+            });
+            if named {
+                runtime::named(b.value, case);
+            }
+            generic.state().cases.push(case);
             info.generic = Some(generic);
         }
         // An operator has no cases until a program defines one for a struct.
@@ -1140,11 +1149,11 @@ pub(crate) mod tests {
             ("Rect(1, 2, 3, 4, 5)", "error: `Rect` has 4 fields (x, y, w, h), but this gives it 5 values\n  at test.rhom:2:1\n  2 | Rect(1, 2, 3, 4, 5)\n    | ^\n  note: `Rect` is defined as `struct Rect { x: i32 = 0, y: i32 = 0, w: i32, h: i32 }`"),
             ("let m = Rect\nm(w: 1)", "error: `Rect` needs a value for `h`\n  at test.rhom:3:1\n  3 | m(w: 1)\n    | ^\n  note: `Rect` is defined as `struct Rect { x: i32 = 0, y: i32 = 0, w: i32, h: i32 }`\n  hint: give it by name, as in `Rect(h: ...)`, or give the field a default where the struct is defined: `h = ...`"),
             ("let m = Rect\nm(1, w: 2, h: 3, x: 4)", "error: the field `x` of `Rect` is given twice\n  at test.rhom:3:1\n  3 | m(1, w: 2, h: 3, x: 4)\n    | ^\n  note: `Rect` is defined as `struct Rect { x: i32 = 0, y: i32 = 0, w: i32, h: i32 }`\n  hint: give each field one value; a value without a name goes to the fields in order, from the first"),
-            ("print(w: 1)", "error: `print` does not take named values\n  at test.rhom:2:1\n  2 | print(w: 1)\n    | ^\n  hint: names are for a struct, and for a function with one definition that was made with `fn name(...)`; give the values in order, without names"),
+            ("print(w: 1)", "error: `print` does not take named values\n  at test.rhom:2:1\n  2 | print(w: 1)\n    | ^\n  hint: names are for a struct, and for a function that has one definition and a fixed number of parameters; give the values in order, without names"),
             ("Rect(w: \"wide\", h: 1)", "error: field `w` of `Rect` must be an int, but this is a str\n  at test.rhom:2:9\n  2 | Rect(w: \"wide\", h: 1)\n    |         ^\n  hint: to read a number from text use `int(...)` or `float(...)`"),
             ("struct P { a = 1 / 0, b }\nP(b: 2)", "error: an int cannot be divided by zero\n  at test.rhom:2:18\n  2 | struct P { a = 1 / 0, b }\n    |                  ^\n  hint: check that the number on the right is not 0 before dividing\n  backtrace:\n    [0] this function  at test.rhom:2:18\n    [1] top level      at test.rhom:3:1"),
             ("let q = (x: 1)", "error: expected `,` or `)`, found `:`\n  at test.rhom:2:11\n  2 | let q = (x: 1)\n    |           ^"),
-            ("let f = fn(n) { n }\nf(n: 1)", "error: this function does not take named values\n  at test.rhom:3:1\n  3 | f(n: 1)\n    | ^\n  hint: names are for a struct, and for a function with one definition that was made with `fn name(...)`; give the values in order, without names"),
+            ("let f = fn(n) { n }\nf(n: 1)", "error: this function does not take named values\n  at test.rhom:3:1\n  3 | f(n: 1)\n    | ^\n  hint: names are for a struct, and for a function that has one definition and a fixed number of parameters; give the values in order, without names"),
         ];
         let mut wrong = Vec::new();
         for (src, expected) in cases {
@@ -1196,7 +1205,7 @@ pub(crate) mod tests {
             ("sphere(\"big\")", "error: parameter `radius` of `sphere` must be a float, but this is a str\n  at test.rhom:3:1\n  3 | sphere(\"big\")\n    | ^\n  note: `sphere` is defined as `fn sphere(radius: float, colour = \"white\", shiny = false)`\n  hint: to read a number from text use `int(...)` or `float(...)`"),
             ("sphere(\"big\", shiny: true)", "error: parameter `radius` of `sphere` must be a float, but this is a str\n  at test.rhom:3:1\n  3 | sphere(\"big\", shiny: true)\n    | ^\n  note: `sphere` is defined as `fn sphere(radius: float, colour = \"white\", shiny = false)`\n  hint: to read a number from text use `int(...)` or `float(...)`"),
             ("fn sphere(a, b) { a }", "error: `sphere` is already defined with defaults, as `fn sphere(radius: float, colour = \"white\", shiny = false)`, so it cannot have a second definition\n  at test.rhom:3:1\n  3 | fn sphere(a, b) { a }\n    | ^\n  hint: give this function a name of its own, or take the defaults away from the other definition"),
-            ("fn area(w, h) { w }\nfn area(w) { w }\narea(w: 1)", "error: `area` does not take named values\n  at test.rhom:5:1\n  5 | area(w: 1)\n    | ^\n  hint: names are for a struct, and for a function with one definition that was made with `fn name(...)`; give the values in order, without names"),
+            ("fn area(w, h) { w }\nfn area(w) { w }\narea(w: 1)", "error: `area` does not take named values\n  at test.rhom:5:1\n  5 | area(w: 1)\n    | ^\n  hint: names are for a struct, and for a function that has one definition and a fixed number of parameters; give the values in order, without names"),
             ("fn area(w, h) { w }\nfn area(w = 2) { w }", "error: `area` has another definition, so its parameters cannot have defaults\n  at test.rhom:4:9\n  4 | fn area(w = 2) { w }\n    |         ^\n  hint: take `= ...` away from `w`, or give this function a name of its own"),
             ("let f = fn(a, b = 2) { a }", "error: the parameter `b` has a default, which only a function with a name can give\n  at test.rhom:3:15\n  3 | let f = fn(a, b = 2) { a }\n    |               ^\n  hint: define the function at the top level, as `fn name(...) { ... }`, or take the default away"),
             ("let n = 5\nn(w: 1)", "error: named values are for a struct or a function, but this is an int\n  at test.rhom:4:1\n  4 | n(w: 1)\n    | ^\n  hint: check the name before the brackets"),
@@ -1208,6 +1217,20 @@ pub(crate) mod tests {
             reports(&mut wrong, &format!("{start}{src}"), expected);
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+    }
+
+    #[test]
+    fn built_in_functions_take_named_arguments() {
+        let (_turn, image) = image();
+        let is = |src: &str, expected: &str| assert_eq!(result(&image, src), expected, "for {src}");
+        is("let img = image(height: 4, width: 8)\n(img.width, img.height, max(b: 2, a: 9), clamp(5, high: 3, low: 0), sqrt(x: 16.0), 9.max(b: 20))", "(8, 4, 9, 3.0, 4.0, 20)");
+        is("let p = alloc(bytes: 8)\nwrite_i32(p, value: 7, i: 0)\nlet got = read_i32(p, i: 0)\nfree(p)\ngot", "7");
+        // One that takes any number of values has no names, and neither has one that a program added a definition to.
+        is("vec3(x: 1, y: 2, z: 3)", "error: `vec3` does not take named values");
+        is("struct P { x }\nfn max(a: P, b: P) { a }\nmax(a: 1, b: 2)", "error: `max` does not take named values");
+        let whole = |src: &str| image.render(&image.eval(src, "test.rhom").expect_err("the source should fail"));
+        assert_eq!(whole("image(width: 4)"), "error: `image` needs a value for `height`\n  at test.rhom:1:1\n  1 | image(width: 4)\n    | ^\n  note: `image` is defined as `fn image(width, height)`\n  hint: give it, in its place or by name as in `image(height: ...)`");
+        assert_eq!(whole("image(wide: 4, height: 2)"), "error: `image` has no parameter `wide`\n  at test.rhom:1:1\n  1 | image(wide: 4, height: 2)\n    | ^\n  note: `image` is defined as `fn image(width, height)`\n  hint: the parameters of `image` are: width, height");
     }
 
     /// A directory of module files for one test, removed when the test ends.
