@@ -654,6 +654,16 @@ The compiler is proposed in Rust on LLVM’s ORC JIT, built in stages that each 
    - A struct waits to be compiled like a constant or a C function, and a waiting declaration brings with it the ones it mentions. So the types of an `extern fn` are checked when it is first used; only that the C function exists is checked when the file loads.
    - Tested on macOS on ARM64 only.
 7. **Live-image depth.** Dependency tracking, struct migration, background optimisation tier, the resumable debugger, macros, `seal`.
+8. **Bundles for students, Windows included.** Not started; to do when the language is ready to hand out. A student gets one download per system and needs no Nix, Rust or LLVM: `bin/rhom`, the C libraries beside it (SDL3, wgpu-native), and the bundled packages in `lib/rhom`.
+   - For every system: `rhom` looks for C libraries in its own `lib` directory as well as in `RHOM_LIBRARY_PATH`, and a build step produces the bundle.
+   - For Windows, a native `rhom.exe` and not WSL, since wgpu reaches DirectX 12 directly there:
+     - struct passing by the Windows x64 rules (1, 2, 4 or 8 bytes in a register, anything else by pointer);
+     - `LoadLibrary` and `GetProcAddress` in place of `dlopen` and `dlsym`, and `SDL3.dll` as the file name;
+     - `;` between the directories of `RHOM_PATH` and `RHOM_LIBRARY_PATH`;
+     - a console handler for Ctrl-C;
+     - the surface from `SDL.window.win32.hwnd` and `WGPUSurfaceSourceWindowsHWND` in the triangle example;
+     - a Windows form of the test that compiles a C library.
+   - Set up a Windows build job (GitHub Actions) first, so that each piece is compiled and tested on a real Windows machine.
 
 ## Open decisions
 
