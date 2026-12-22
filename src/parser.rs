@@ -38,7 +38,20 @@ pub fn parse(src: &str) -> R<Vec<Expr>> {
         }
         p.skip_newlines();
     }
+    unused_negation(&forms)?;
     Ok(forms)
+}
+
+/// A line that starts with `-` is a value of its own. Before another line its
+/// value is lost, which is almost always a subtraction meant to continue the
+/// line above: `let b = a` then `- 2` on the next line.
+fn unused_negation(statements: &[Expr]) -> R<()> {
+    let Some((_, before_last)) = statements.split_last() else { return Ok(()) };
+    match before_last.iter().find(|s| matches!(s.kind, ExprKind::Unary { op: "-", .. })) {
+        Some(s) => Err(Diagnostic::new("this line starts with `-`, so it is a value of its own, and nothing uses it", s.pos)
+            .hint("to subtract from the line above, end that line with `-` instead, or put both on one line")),
+        None => Ok(()),
+    }
 }
 
 /// A string with `{...}` in it, as the text and the values joined with `++`:
@@ -203,6 +216,9 @@ impl Parser {
             (Tok::Sym("{"), "end of line" | "end of line or `}`") => {
                 Some("a `{` starts a block only after `fn`, `if`, `else`, `match`, `while`, `loop` or `for`".into())
             }
+            (Tok::Sym(op @ ("|>" | "." | "+" | "*" | "/" | "%" | "++" | "&&" | "||" | "==" | "!=" | "<=" | ">=" | "<" | ">")), "an expression") => Some(format!(
+                "`{op}` goes between two values; in a file a line that starts with it carries on the line before, but at the prompt each line runs when it is whole, so end the line before with `{op}` instead"
+            )),
             (Tok::Sym(")" | "]" | "}"), "an expression") => Some(format!("a value is missing before this {}", describe(found))),
             (Tok::Sym(")" | "]" | "}"), _) => Some(format!("there is no opening bracket for this {}; remove it, or add the opening one", describe(found))),
             _ => previous.and_then(word).or_else(|| word(found)).map(str::to_string),
@@ -452,6 +468,7 @@ impl Parser {
                 return self.unexpected("end of line or `}`");
             }
         }
+        unused_negation(&body)?;
         Ok(Expr { kind: ExprKind::Block(body), pos })
     }
 

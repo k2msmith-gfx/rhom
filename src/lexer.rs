@@ -46,6 +46,9 @@ const KEYWORDS: &[&str] = &[
     "return", "true", "false", "none", "struct", "import", "pub",
 ];
 
+/// The operators that, at the start of a line, continue the line before.
+const CONTINUES: &[&str] = &["|>", ".", "+", "*", "/", "%", "++", "&&", "||", "==", "!=", "<", "<=", ">", ">=", "..", "..=", "&", "|", "^", "<<"];
+
 /// Longest first, so that `..=` is not read as `..` then `=`.
 const SYMBOLS: &[&str] = &[
     "..=", "->", "=>", "==", "!=", "<=", ">=", "&&", "||", "|>", "++", "..", "<<", "(", ")", "{", "}",
@@ -293,6 +296,12 @@ pub fn lex(src: &str) -> Result<Lexed, Diagnostic> {
                 _ => {}
             }
             i += sym.chars().count();
+            // A line that starts with an operator that only goes between two
+            // values carries on the line before, so a pipeline can be written
+            // one step to a line. `-` is not one: it can start a value.
+            if CONTINUES.contains(sym) && matches!(out.last(), Some(Token { tok: Tok::Newline, .. })) {
+                out.pop();
+            }
             out.push(Token { tok: Tok::Sym(sym), pos });
         }
     }

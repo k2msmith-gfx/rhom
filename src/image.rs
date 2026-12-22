@@ -1183,6 +1183,14 @@ let t = Node(1, Node(2, Node(3)), Node(4))
     }
 
     #[test]
+    fn a_line_that_starts_with_an_operator() {
+        assert_eq!(run("let xs = [3, 1, 2]\nlet ys = xs\n    |> sort\n    |> reverse\nlet zs = xs\n    .sort()\nlet n = 1\n    + 2\n    * 3\n(ys, zs, n)"), "([3, 2, 1], [1, 2, 3], 7)");
+        // `-` starts a value, so it does not carry on; a value lost that way is a mistake.
+        assert_eq!(run("fn f(t) {\n let u = t\n -u\n}\nf(2)"), "-2");
+        assert!(report("let a = 10\nlet b = a\n  - 2\nb").contains("error: this line starts with `-`, so it is a value of its own, and nothing uses it\n  at test.rhom:3:3"));
+    }
+
+    #[test]
     fn text_and_sorting() {
         // `{expr}` in a string, with a format after a colon; `\{` is a brace itself.
         assert_eq!(run("let n = 3\nlet ms = 2.34567\n(\"frame {n}: {ms:.2} ms\", \"{\"a\" ++ \"!\"} {[1, 2][1]}\", \"a \\{b\\}\", \"{n * 2}{n}\", str(1.0 / 3, \".3\"))"), "(\"frame 3: 2.35 ms\", \"a! 2\", \"a {b}\", \"63\", \"0.333\")");

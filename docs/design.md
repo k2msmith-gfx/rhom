@@ -53,6 +53,7 @@ let brighten = fn(k) { fn(c) { c * k } }
 let out = pixels |> map(brighten(1.2)) |> filter(visible)
 ```
 
+- **Line ends:** a statement ends at the end of its line, except inside `( )` and `[ ]`, after an operator, and before a line that starts with an operator that only goes between two values (`|>`, `.`, `+`, `*`, `&&`, `==` and the like), so a pipeline can have one step to a line. `-` is not one of these, since it can start a value; a line that starts with `-` and whose value nothing uses is an error, because it is nearly always a subtraction meant for the line above. At the prompt each line runs when it is whole, so there the operator goes at the end of the line before.
 - **Bindings:** `let` is immutable; `var` is the opt-in for mutation.
 - **Functions:** `fn` with a name defines a global function; `fn` without a name is a closure value. Functions are ordinary values that can be stored, passed and returned.
 - **Pipelines:** `a |> f(b)` means `f(a, b)`.
