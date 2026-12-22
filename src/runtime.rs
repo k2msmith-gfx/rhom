@@ -1253,6 +1253,48 @@ unsafe extern "C" fn builtin_str(_: *const Closure, _: u64, argv: *const Value) 
     Value::str((*argv).display())
 }
 
+// Strings in typed code. The compiler calls these where it knows the types,
+// so they skip `rhom_binary`'s search for the operator and the boxing of a
+// generic call. Each gives what the general path gives for the same values.
+
+/// `a ++ b` for two strs: the addresses of their objects.
+pub unsafe extern "C" fn rhom_str_concat(a: u64, b: u64) -> Value {
+    let (a, b) = (Value { tag: STR, bits: a }.as_str(), Value { tag: STR, bits: b }.as_str());
+    let mut joined = String::with_capacity(a.len() + b.len());
+    joined.push_str(a);
+    joined.push_str(b);
+    Value::str(joined)
+}
+
+/// `str(n)` for an int.
+pub extern "C" fn rhom_int_str(n: u64) -> Value {
+    // The digits are written from the end of a buffer that holds the longest
+    // int, -9223372036854775808, which is 20 bytes.
+    let n = n as i64;
+    let mut buf = [0u8; 20];
+    let mut at = buf.len();
+    let mut rest = n.unsigned_abs();
+    loop {
+        at -= 1;
+        buf[at] = b'0' + (rest % 10) as u8;
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    if n < 0 {
+        at -= 1;
+        buf[at] = b'-';
+    }
+    // Only ASCII digits and a sign were written.
+    Value::str(unsafe { std::str::from_utf8_unchecked(&buf[at..]) }.to_string())
+}
+
+/// `str(x)` for a float, given as its bits.
+pub extern "C" fn rhom_float_str(bits: u64) -> Value {
+    Value::str(Value::float(f64::from_bits(bits)).display())
+}
+
 unsafe extern "C" fn builtin_int(_: *const Closure, _: u64, argv: *const Value) -> Value {
     let v = *argv;
     match v.tag {

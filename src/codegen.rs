@@ -2059,6 +2059,12 @@ impl<'c, 'g> Codegen<'c, 'g> {
             return Ok(TV { ty: Ty::Bool, v: self.b.build_int_compare(predicate, a.v.into_int_value(), b.v.into_int_value(), "cmp")?.into() });
         }
 
+        // Two strs: joined by a helper of their own, which cannot fail.
+        if a.ty == Ty::Str && b.ty == Ty::Str && op == "++" {
+            let joined = self.rt(rt::rhom_str_concat as *const () as usize, &[a.v.into_int_value(), b.v.into_int_value()])?;
+            return Ok(TV { ty: Ty::Str, v: self.bits(joined)?.into() });
+        }
+
         // The rest is decided when the code runs, unless the types are known and no definition can fit.
         let dynamic = a.ty == Ty::Any || b.ty == Ty::Any || structs;
         let strings = a.ty == Ty::Str && b.ty == Ty::Str && !arithmetic;

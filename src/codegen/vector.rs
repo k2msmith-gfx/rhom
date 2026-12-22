@@ -259,6 +259,17 @@ impl<'c, 'g> Codegen<'c, 'g> {
             }
             ("float", [_]) if numbers => return a_float(float(self, 0)?.into()),
             ("int", [Ty::Int]) => Some(args[0]),
+            // A str never changes, so `str` of one may give the same object.
+            ("str", [Ty::Str]) => Some(args[0]),
+            ("str", [Ty::Int]) => {
+                let text = self.rt(rt::rhom_int_str as *const () as usize, &[args[0].v.into_int_value()])?;
+                Some(TV { ty: Ty::Str, v: self.bits(text)?.into() })
+            }
+            ("str", [Ty::Float]) => {
+                let bits = self.b.build_bit_cast(args[0].v, self.i64t, "bits")?.into_int_value();
+                let text = self.rt(rt::rhom_float_str as *const () as usize, &[bits])?;
+                Some(TV { ty: Ty::Str, v: self.bits(text)?.into() })
+            }
             ("abs", [Ty::Int]) => {
                 let x = args[0].v.into_int_value();
                 let negative = self.b.build_int_compare(IntPredicate::SLT, x, self.int(0), "negative")?;

@@ -36,8 +36,10 @@ use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 pub const COLLECT: u32 = 2;
 
 /// A collection is asked for when this much has been allocated since the
-/// last, or as much as was in use after the last if that is more.
-const MINIMUM: usize = 32 << 20;
+/// last, or as much as was in use after the last if that is more. Kept small
+/// enough that the table of fresh objects, and the memory they free, stay in
+/// the cache: at 32 MB a program that makes many short strings ran twice as slowly.
+const MINIMUM: usize = 4 << 20;
 
 /// `RHOM_GC_EVERY` (bytes) asks for a collection each time that much has
 /// been allocated, however much is in use. A small number collects at almost

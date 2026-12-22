@@ -1053,6 +1053,11 @@ pub(crate) mod tests {
         assert_eq!(run("1 == 1.0 && \"a\" < \"b\" && (1, 2) == (1, 2) && !(1 != 1)"), "true");
         assert_eq!(run("none"), "");
         assert_eq!(run("str(12) ++ str(1.5) ++ str(\"x\")"), "\"121.5x\"");
+        // Typed `str` and `++` have helpers of their own: they give what the untyped ones give.
+        assert_eq!(
+            run("fn i(n: int) -> str { str(n) }\nfn f(x: float) -> str { str(x) }\nfn j(a: str, b: str) -> str { a ++ str(b) }\nlet m = -9223372036854775807 - 1\n(i(0), i(-7), i(m) == str(m), f(-0.0), f(1e300) == str(1e300), f(0.1), j(\"é\", \"\"), j(\"\", \"ü\"))"),
+            "(\"0\", \"-7\", true, \"-0.0\", true, \"0.1\", \"é\", \"ü\")"
+        );
         assert_eq!(run("1 == \"one\""), "false");
         // The smallest int divided by -1 does not fit; it wraps, typed or not.
         assert_eq!(run("let m = -9223372036854775807 - 1\n(m / -1 == m, m % -1)"), "(true, 0)");
