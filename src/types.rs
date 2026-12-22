@@ -202,6 +202,10 @@ impl Kind {
             (value::STR, _) => "a str".into(),
             (value::FN, _) => "a function".into(),
             (value::TUPLE, _) => "a tuple".into(),
+            (value::PTR, _) => "a ptr".into(),
+            (value::THREAD, _) => "a thread".into(),
+            (value::CHANNEL, _) => "a channel".into(),
+            (value::MUTEX, _) => "a mutex".into(),
             (value::STRUCT, Some(def)) => {
                 let article = if def.name.starts_with(['A', 'E', 'I', 'O', 'U']) { "an" } else { "a" };
                 if def.current.load(std::sync::atomic::Ordering::Acquire) {

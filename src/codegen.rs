@@ -29,6 +29,14 @@
 //!   returns a value given at the break prompt, and the code goes on with it.
 //! - The typed entry links a frame record into its thread's list, so that
 //!   the runtime can list the running functions and their locals.
+//! - The record also holds the function's root slots, where the collector
+//!   finds the heap values the function may still need. Each result of a
+//!   call into the runtime and each expression whose value may be on the
+//!   heap is stored in a slot of its own, and stays there until the
+//!   function returns. So a caller keeps the arguments of every call it
+//!   makes, and a function needs no slots for its parameters. Nothing is
+//!   collected except at a safe point, so a value needs no slot before the
+//!   next call.
 
 use crate::ast::*;
 use crate::diag::{nearest, Diagnostic, Pos};
@@ -43,6 +51,7 @@ use inkwell::module::Module;
 use inkwell::types::{BasicMetadataTypeEnum, BasicType, BasicTypeEnum, FloatType, FunctionType, IntType, PointerType, StructType};
 use inkwell::values::{BasicMetadataValueEnum, BasicValue, BasicValueEnum, FunctionValue, IntValue, PointerValue, StructValue};
 use inkwell::{AddressSpace, AtomicOrdering, FloatPredicate, IntPredicate};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -56,6 +65,7 @@ impl From<BuilderError> for Diagnostic {
 
 type R<T> = Result<T, Diagnostic>;
 
+mod foreign;
 mod vector;
 
 // The image's names
@@ -255,6 +265,10 @@ struct Frame<'c> {
     shown: String,
     /// A typed entry has a frame record; a generic entry does not.
     record: Option<Record<'c>>,
+    /// How many root slots the function uses so far, and a stand-in for
+    /// their array, which is made when the count is known.
+    roots: Cell<u64>,
+    roots_at: Option<PointerValue<'c>>,
 }
 
 pub struct Codegen<'c, 'g> {
@@ -429,11 +443,15 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 }
             }
         }
+        if matches!(ty, Type::Name(name, _) if name == "ptr") || matches!(ty, Type::Fn(..)) || text == "cstr" {
+            return Err(Diagnostic::new(format!("`{text}` is a type for an `extern fn` only"), pos)
+                .hint("in a Rhom function leave the parameter without a type: a ptr or a function is passed as it is"));
+        }
         let visible = self.globals.visible(&self.home);
         let structs = visible.iter().filter(|n| self.struct_named(n, pos).is_ok_and(|s| s.is_some())).map(String::as_str);
         let other = match text.as_str() {
             "string" | "String" | "text" | "char" => Some("str"),
-            "integer" | "Int" | "long" | "i64" | "number" => Some("int"),
+            "integer" | "Int" | "long" | "i64" | "number" | "i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "u64" => Some("int"),
             "double" | "Float" | "f64" | "f32" | "real" => Some("float"),
             "boolean" | "Bool" => Some("bool"),
             "vec" | "vector" | "Vec3" | "vec3d" | "color" | "colour" | "point" => Some("vec3"),
@@ -606,7 +624,36 @@ impl<'c, 'g> Codegen<'c, 'g> {
         let args: Vec<BasicMetadataValueEnum> = args.iter().map(|a| (*a).into()).collect();
         let f = self.to_ptr(self.int(addr as u64))?;
         let call = self.b.build_indirect_call(self.value_ty.fn_type(&params, false), f, &args, "rt")?;
-        Ok(call.try_as_basic_value().unwrap_basic().into_struct_value())
+        let result = call.try_as_basic_value().unwrap_basic().into_struct_value();
+        // It may be a new heap object.
+        if addr != rt::rhom_safepoint as *const () as usize && addr != rt::rhom_frames as *const () as usize {
+            self.keep(result)?;
+        }
+        Ok(result)
+    }
+
+    // Roots
+
+    /// Store a value in a root slot of its own, where the collector will find it.
+    fn keep(&self, v: Any<'c>) -> R<()> {
+        let frame = self.frames.last().unwrap();
+        let Some(roots) = frame.roots_at else { return Ok(()) };
+        let i = frame.roots.get();
+        frame.roots.set(i + 1);
+        self.b.build_store(self.item(roots, i as usize)?, v)?;
+        Ok(())
+    }
+
+    /// Keep a compiled value, if its type is one that lives on the heap.
+    fn root(&self, tv: TV<'c>) -> R<()> {
+        match tv.ty {
+            // A constant, such as the `none` that a statement gives, is not on the heap.
+            Ty::Any if tv.v.into_struct_value().is_const() => Ok(()),
+            Ty::Str if tv.v.into_int_value().is_const() => Ok(()),
+            Ty::Any => self.keep(tv.v.into_struct_value()),
+            Ty::Str | Ty::Struct(_) | Ty::Array(_) | Ty::Image => self.keep(self.make(self.int(tv.ty.tag()), tv.v.into_int_value())?),
+            _ => Ok(()),
+        }
     }
 
     // Frame records
@@ -614,7 +661,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
     /// At the start of a typed entry: put its record at the head of the thread's list.
     fn link(&mut self, name: &str) -> R<()> {
         let info: &'static FrameInfo = Box::leak(Box::new(FrameInfo { name: name.to_string(), module: self.home.clone(), locals: Mutex::new(Vec::new()) }));
-        let record = self.alloca(self.i64t.array_type(4), "frame")?;
+        let record = self.alloca(self.i64t.array_type(6), "frame")?;
         let head = self.to_ptr(self.bits(self.rt(rt::rhom_frames as *const () as usize, &[])?)?)?;
         let prev = self.load_ptr(head)?;
         self.b.build_store(self.word(record, 0)?, prev)?;
@@ -622,6 +669,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
         self.b.build_store(self.word(record, 2)?, self.int(0))?;
         self.b.build_store(head, record)?;
         self.frame().record = Some(Record { record, head, prev, info });
+        self.frame().roots_at = Some(self.alloca(self.value_ty, "roots_standin")?);
         Ok(())
     }
 
@@ -953,6 +1001,8 @@ impl<'c, 'g> Codegen<'c, 'g> {
             ret,
             shown: shown.to_string(),
             record: None,
+            roots: Cell::new(0),
+            roots_at: None,
         });
         self.at(start);
     }
@@ -975,6 +1025,16 @@ impl<'c, 'g> Codegen<'c, 'g> {
             };
             let field = unsafe { frame.allocas.build_in_bounds_gep(self.i64t, r.record, &[self.int(3)], "slots_field")? };
             frame.allocas.build_store(field, slots)?;
+            // The same for the root slots. They start out as whatever is on the stack.
+            let n = frame.roots.get();
+            let roots = frame.allocas.build_array_alloca(self.value_ty, self.int(n.max(1)), "roots")?;
+            let standin = frame.roots_at.unwrap();
+            standin.replace_all_uses_with(roots);
+            standin.as_instruction().unwrap().erase_from_basic_block();
+            let field = unsafe { frame.allocas.build_in_bounds_gep(self.i64t, r.record, &[self.int(4)], "nroots_field")? };
+            frame.allocas.build_store(field, self.int(n))?;
+            let field = unsafe { frame.allocas.build_in_bounds_gep(self.i64t, r.record, &[self.int(5)], "roots_field")? };
+            frame.allocas.build_store(field, roots)?;
         }
         frame.allocas.build_unconditional_branch(frame.start)?;
         Ok(())
@@ -1000,7 +1060,12 @@ impl<'c, 'g> Codegen<'c, 'g> {
         let typed = self.module.add_function(&format!("{symbol}_typed"), self.typed_entry(ptys, rty), None);
         self.enter(typed, Some(rty), shown, captured_names(body), top);
         self.link(if top { "top level" } else { shown.trim_matches('`') })?;
-        self.safepoint()?;
+        // The parameters need no root slots: whoever calls a function keeps its arguments.
+        // Its captures do, if the name it was called by is redefined meanwhile, so
+        // a closure reads them before it lets a collection run.
+        if captures.is_empty() {
+            self.safepoint()?;
+        }
         if top {
             // At the break prompt, the locals of the stopped frame are in scope, where they live.
             for local in std::mem::take(&mut self.frame_locals) {
@@ -1014,6 +1079,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
             let base = self.load_ptr(self.word(closure, 2)?)?;
             for (i, (name, outer)) in captures.iter().enumerate() {
                 let v = self.load_any(self.item(base, i)?)?;
+                self.keep(v)?;
                 let local = if outer.boxed {
                     // The capture is the pointer to the shared heap cell.
                     let slot = self.alloca(self.ptr_t, name)?;
@@ -1027,6 +1093,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 self.frame().scopes[0].insert(name.clone(), local);
                 self.register(name, local)?;
             }
+            self.safepoint()?;
         }
         for (i, p) in params.iter().enumerate() {
             let v = typed.get_nth_param(i as u32 + 1).unwrap();
@@ -1422,6 +1489,12 @@ impl<'c, 'g> Codegen<'c, 'g> {
 
     /// `object.name`
     fn field(&mut self, object: TV<'c>, name: &str, pos: Pos) -> R<TV<'c>> {
+        // `.ptr` and `.bytes`, for C: the runtime knows where the elements are.
+        // A vector or matrix in a local is first copied to the heap, where it has an address.
+        let object = match object.ty {
+            Ty::Array(_) | Ty::Image | Ty::Vec(_) | Ty::Quat | Ty::Mat(_) if matches!(name, "ptr" | "bytes") => any(self.boxed(object)?),
+            _ => object,
+        };
         match object.ty {
             Ty::Struct(def) => {
                 let Some(index) = def.field(name) else {
@@ -1818,6 +1891,15 @@ impl<'c, 'g> Codegen<'c, 'g> {
     // Expressions
 
     fn expr(&mut self, e: &Expr) -> R<TV<'c>> {
+        let tv = self.expression(e)?;
+        // A constant is never freed, and what a block or an `if` gives has its slot already.
+        if !matches!(e.kind, ExprKind::Str(_) | ExprKind::Block(_) | ExprKind::If { .. }) {
+            self.root(tv)?;
+        }
+        Ok(tv)
+    }
+
+    fn expression(&mut self, e: &Expr) -> R<TV<'c>> {
         let pos = e.pos;
         let not_yet = |what: &str| Err(Diagnostic::new(format!("{what} not part of Rhom yet"), pos));
         let top_only = |what: &str, hint: &str| Err(Diagnostic::new(format!("{what} can only be at the top level of a file, not inside a function or a block"), pos).hint(hint));
@@ -2091,6 +2173,9 @@ impl<'c, 'g> Codegen<'c, 'g> {
             ExprKind::Pub(_) => return top_only("`pub`", "only a definition at the top level of a file can be used by other modules"),
             ExprKind::Import { .. } => return top_only("an `import`", "put the imports at the top of the file"),
             ExprKind::In(_) | ExprKind::Reload(_) | ExprKind::Reset(_) => return top_only("this", "type it at the prompt on a line of its own"),
+            ExprKind::Lib { .. } => return top_only("a `lib`", "open the library at the top of the file"),
+            ExprKind::Extern(_) => return top_only("an `extern fn`", "declare the C function at the top of the file"),
+            ExprKind::CCall(c) => self.ccall(c, pos)?,
         })
     }
 }
@@ -2127,6 +2212,9 @@ fn children(e: &Expr) -> Vec<&Expr> {
         | ExprKind::Import { .. }
         | ExprKind::In(_)
         | ExprKind::Reload(_)
+        | ExprKind::Lib { .. }
+        | ExprKind::Extern(_)
+        | ExprKind::CCall(_)
         | ExprKind::Reset(_) => vec![],
         ExprKind::Pub(inner) => vec![inner],
         ExprKind::Tuple(items) | ExprKind::Array(items) | ExprKind::Block(items) => items.iter().collect(),

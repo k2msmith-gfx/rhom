@@ -127,7 +127,12 @@ pub fn break_on_errors(image: Arc<Image>) {
                 io::stdout().flush().ok();
             }
             let mut line = String::new();
-            match io::stdin().lock().read_line(&mut line) {
+            // While the programmer thinks, the collector need not wait for this thread.
+            let read = {
+                let _waiting = crate::gc::waiting();
+                io::stdin().lock().read_line(&mut line)
+            };
+            match read {
                 Ok(0) | Err(_) => None,
                 Ok(_) => Some(line),
             }

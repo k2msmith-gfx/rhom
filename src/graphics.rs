@@ -8,10 +8,11 @@
 //! array and an image are references: a pointer to an object that changes in
 //! place. Neither is safe to change from two threads at once.
 
+use crate::gc;
 use crate::runtime::{call, fail, raise, unusable, Raised};
 use crate::types::{array_of, Kind, Ty};
 use crate::value::*;
-use std::alloc::{alloc_zeroed, realloc, Layout};
+use std::alloc::{alloc_zeroed, dealloc, realloc, Layout};
 
 // Arrays
 
@@ -35,7 +36,7 @@ impl ArrayObj {
         self.elem.stride()
     }
 
-    fn reserve(&mut self, total: u64) {
+    pub(crate) fn reserve(&mut self, total: u64) {
         if total <= self.cap {
             return;
         }
@@ -44,7 +45,16 @@ impl ArrayObj {
         unsafe {
             self.data = if self.data.is_null() { alloc_zeroed(layout(cap)) } else { realloc(self.data, layout(self.cap), layout(cap).size()) };
         }
+        gc::grew((cap - self.cap) as usize * self.stride());
         self.cap = cap;
+    }
+
+    /// Give the elements' memory back. Only the collector calls this.
+    pub fn release(&mut self) {
+        if !self.data.is_null() {
+            unsafe { dealloc(self.data, Layout::from_size_align(self.cap as usize * self.stride(), 16).unwrap()) };
+            self.data = std::ptr::null_mut();
+        }
     }
 
     pub fn get(&self, i: usize) -> Value {
@@ -91,14 +101,15 @@ impl ArrayObj {
         self.put(self.len as usize - 1, v);
     }
 
-    fn values(&self) -> Vec<Value> {
+    pub(crate) fn values(&self) -> Vec<Value> {
         (0..self.len as usize).map(|i| self.get(i)).collect()
     }
 }
 
 impl Value {
     pub fn array(a: ArrayObj) -> Value {
-        Value { tag: ARRAY, bits: leak(a) as u64 }
+        let bytes = 32 + a.cap as usize * a.stride();
+        gc::register(Value { tag: ARRAY, bits: leak(a) as u64 }, bytes)
     }
 
     fn array_ref(a: &ArrayObj) -> Value {
@@ -107,7 +118,7 @@ impl Value {
 }
 
 /// The element type for an array of these values, where the program did not say.
-fn infer(values: &[Value]) -> Ty {
+pub(crate) fn infer(values: &[Value]) -> Ty {
     let Some(first) = values.first().map(|v| Ty::of(*v)) else { return Ty::Any };
     if values.iter().all(|v| Ty::of(*v) == first) {
         first
@@ -118,7 +129,7 @@ fn infer(values: &[Value]) -> Ty {
     }
 }
 
-fn array_from(elem: Ty, values: &[Value]) -> Result<Value, Value> {
+pub(crate) fn array_from(elem: Ty, values: &[Value]) -> Result<Value, Value> {
     let mut a = ArrayObj::new(elem);
     a.reserve(values.len() as u64);
     for v in values {
@@ -418,8 +429,9 @@ unsafe extern "C" fn builtin_map(_: *const Closure, _: u64, argv: *const Value) 
         let a = array_arg("map", argv)?;
         let f = function_arg("map", *argv.add(1))?;
         let mut out = Vec::with_capacity(a.len as usize);
+        let held = gc::Temp::new();
         for v in a.values() {
-            let r = call(f, &[v]);
+            let r = held.keep(call(f, &[held.keep(v)]));
             if r.tag == ERROR {
                 return Err(r);
             }
@@ -435,8 +447,9 @@ unsafe extern "C" fn builtin_filter(_: *const Closure, _: u64, argv: *const Valu
         let a = array_arg("filter", argv)?;
         let f = function_arg("filter", *argv.add(1))?;
         let mut out = Vec::new();
+        let held = gc::Temp::new();
         for v in a.values() {
-            let keep = call(f, &[v]);
+            let keep = call(f, &[held.keep(v)]);
             match keep.tag {
                 ERROR => return Err(keep),
                 BOOL => {
@@ -457,8 +470,11 @@ unsafe extern "C" fn builtin_fold(_: *const Closure, _: u64, argv: *const Value)
         let a = array_arg("fold", argv)?;
         let f = function_arg("fold", *argv.add(2))?;
         let mut acc = *argv.add(1);
+        let held = gc::Temp::new();
+        held.keep(acc);
         for v in a.values() {
-            acc = call(f, &[acc, v]);
+            held.keep(v);
+            acc = held.keep(call(f, &[acc, v]));
             if acc.tag == ERROR {
                 return Err(acc);
             }
@@ -525,6 +541,10 @@ pub fn no_swizzle(kind: Kind, n: usize, name: &str) -> (String, String) {
 
 /// `v.name` for a value that is not a struct: `Ok(None)` if this kind of value has nothing after a dot.
 pub fn field(v: Value, name: &str) -> Result<Option<Value>, (String, String)> {
+    // `.ptr` and `.bytes`, for C.
+    if let Some(found) = crate::ffi::member(v, name) {
+        return Ok(Some(found));
+    }
     match v.tag {
         VEC2..=QUAT => {
             let xs = v.as_floats();
@@ -1083,7 +1103,7 @@ unsafe extern "C" fn builtin_image(_: *const Closure, _: u64, argv: *const Value
     // Black, and opaque.
     let mut pixels = vec![0.0f32; (width * height * 4) as usize];
     pixels.chunks_exact_mut(4).for_each(|p| p[3] = 1.0);
-    Value { tag: IMAGE, bits: leak(ImageObj { width, height, data: pixels.leak().as_mut_ptr() }) as u64 }
+    gc::register(Value { tag: IMAGE, bits: leak(ImageObj { width, height, data: leak_slice(pixels) }) as u64 }, (width * height * 16) as usize)
 }
 
 /// Compiled code reads a pixel into `out` (four floats).

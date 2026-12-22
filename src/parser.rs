@@ -236,6 +236,48 @@ impl Parser {
         } else if self.at_kw("in") {
             self.next();
             ExprKind::In(self.module_path()?)
+        } else if matches!((self.peek(), &next), (Tok::Ident(word), Some(Tok::Kw("fn"))) if word == "extern") {
+            self.next();
+            self.next();
+            const SHAPE: &str = "a C function is declared with its types: `extern fn name(x: i32, text: cstr) -> f64 from library`";
+            let name = self.ident().map_err(|d| d.hint(SHAPE))?;
+            self.expect("(")?;
+            let params = self.list(")", |p| {
+                p.skip_newlines();
+                let pos = p.pos();
+                let name = p.ident()?;
+                if !p.eat(":") {
+                    return Err(Diagnostic::new(format!("parameter `{name}` of a C function needs a type"), pos).hint(format!("write `{name}: i32`; the types C takes are {}", crate::ffi::C_TYPES)));
+                }
+                let ty = Some(p.ty()?);
+                p.skip_newlines();
+                Ok(Param { name, pos, mutable: false, ty })
+            })?;
+            let ret = if self.eat("->") { Some(self.ty()?) } else { None };
+            let lib = if matches!(self.peek(), Tok::Ident(s) if s == "from") {
+                self.next();
+                let pos = self.pos();
+                Some((self.ident()?, pos))
+            } else {
+                None
+            };
+            if self.at("{") {
+                return self.unexpected::<Option<Expr>>("the end of the line").map_err(|d| d.hint("an `extern fn` has no body: the function is in the C library"));
+            }
+            ExprKind::Extern(Box::new(ExternDecl { name, params, ret, lib }))
+        } else if matches!((self.peek(), &next), (Tok::Ident(word), Some(Tok::Ident(_))) if word == "lib") {
+            self.next();
+            let name = self.ident()?;
+            const SHAPE: &str = "a library is opened with `lib sdl = \"SDL3\"`: a name for it, then the library's name or path";
+            self.expect("=").map_err(|d| d.hint(SHAPE))?;
+            let path = match self.next() {
+                Tok::Str(s) => s,
+                _ => {
+                    self.i -= 1;
+                    return self.unexpected::<Option<Expr>>("the library's name in quotes").map_err(|d| d.hint(SHAPE));
+                }
+            };
+            ExprKind::Lib { name, path }
         } else if let (Tok::Ident(word), Some(Tok::Ident(_))) = (self.peek().clone(), next) {
             // `reload` and `reset` are words only here: before a module name.
             match word.as_str() {
@@ -548,6 +590,18 @@ impl Parser {
             t
         } else if self.eat("(") {
             Type::Tuple(self.list(")", Self::ty)?)
+        } else if self.eat_kw("fn") {
+            self.expect("(")?;
+            // A parameter may have a name, which says what it is: `fn(key: i32)`.
+            let params = self.list(")", |p| {
+                if matches!((p.peek(), p.toks.get(p.i + 1).map(|t| &t.tok)), (Tok::Ident(_), Some(Tok::Sym(":")))) {
+                    p.next();
+                    p.next();
+                }
+                p.ty()
+            })?;
+            let ret = if self.eat("->") { Some(Box::new(self.ty()?)) } else { None };
+            Type::Fn(params, ret)
         } else {
             // A type of another module is written with the module's name: `geo.Ray`.
             let name = self.module_path()?;

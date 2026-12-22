@@ -12,7 +12,7 @@
 
 struct Sphere { center: vec3, radius: float, color: vec3, mirror: float }
 
-fn scene() -> [Sphere] {
+pub fn scene() -> [Sphere] {
     [
         Sphere(vec3(0, -1000, 0), 1000, vec3(0.75, 0.75, 0.7), 0.1),
         Sphere(vec3(0, 1, 0), 1, vec3(0.9, 0.2, 0.2), 0.3),
@@ -71,12 +71,13 @@ fn trace(spheres: [Sphere], origin: vec3, dir: vec3, light: vec3, depth: int) ->
     }
 }
 
-fn render(spheres: [Sphere], img: image, time: float) {
+pub fn render(spheres: [Sphere], img: image, time: float) {
     let w = img.width
     let h = img.height
     let eye = vec3(0, 1.4, 5)
     let light = normalize(vec3(cos(time), 1.2, sin(time)))
-    for y in 0..h {
+    // The rows are shared out among the processor's cores.
+    parallel_for(0, h, fn(y: int) {
         for x in 0..w {
             let u = ((x + 0.5) / w * 2 - 1) * w / h
             let v = 1 - (y + 0.5) / h * 2
@@ -84,7 +85,7 @@ fn render(spheres: [Sphere], img: image, time: float) {
             // The square root makes the dark parts lighter, as a screen expects.
             img[x, y] = sqrt(clamp(trace(spheres, eye, dir, light, 3), 0, 1))
         }
-    }
+    })
 }
 
 fn animate(frames: int) {

@@ -4,10 +4,11 @@ Rhom is a brace-syntax, expression-oriented functional language for graphics
 work. It is compiled to native code with LLVM and runs as a live image, so code
 can be redefined while the program runs.
 
-Status: early. Stages 1 to 4 of the plan in the design doc are done: the core
-language is compiled with LLVM's ORC JIT, one top-level form at a time, with
-optional types, structs, functions with several definitions, modules, and the
-graphics types. The list at the end is the design, not what runs today.
+Status: early. Stages 1 to 6 of the plan in the design doc are done, except
+parts of the C FFI: the core language is compiled with LLVM's ORC JIT, one
+top-level form at a time, with optional types, structs, functions with several
+definitions, modules, the graphics types, a garbage collector, threads, and
+calls to and from C. The list at the end is the design, not what runs today.
 
 What runs: ints, floats, bools, strings, tuples, `let`/`var`, functions,
 closures, `if`, `match`, `while`, `loop`, `for`, and redefinition of a function
@@ -35,12 +36,26 @@ still callable from untyped code.
   `,return EXPR` to go on with a value, `,abort`.
 - The REPL protocol is served over TCP in scm's wire format.
 
-[examples/raytracer.rhom](examples/raytracer.rhom) draws spheres with shadows
-and mirrors, 480 by 320 in about 20 ms, and can be edited while it draws.
+- Memory is garbage collected.
+- Threads: `spawn` and `join`, `channel`/`send`/`recv`, `mutex`/`lock`, and
+  `parallel_for(0, n, fn(i) { ... })` and `pmap(array, f)`, which use every core.
 
-Not yet: maps, slices, string operations, a garbage collector (memory is never
-freed, so untyped vector code in a long loop grows), reading image files, a
-window, the standard library modules, `,restart`, a break prompt for editor
+- C libraries: `lib sdl = "SDL3"`, then
+  `extern fn SDL_Init(flags: u32) -> bool from sdl`. A Rhom function can be given to C
+  as a callback. `alloc`, `read_i32`, `write_f32` and so on reach C's memory.
+
+[examples/window.rhom](examples/window.rhom) opens an SDL3 window and draws the
+ray tracer in it at 60 frames a second, the rate of the screen; functions redefined from an
+editor change the picture in the open window.
+
+[examples/raytracer.rhom](examples/raytracer.rhom) draws spheres with shadows
+and mirrors, 480 by 320 in about 4 ms on eight cores, and can be edited while
+it draws.
+
+Not yet: maps, slices, string operations, protection against two threads
+changing the same array (use a `mutex`), structs passed to C by value, C
+functions such as `printf` that take any number of arguments, bindings
+generated from header files, reading image files, the standard library modules, `,restart`, a break prompt for editor
 sessions, and line editing and history at the prompt.
 
 ```
@@ -50,6 +65,7 @@ cargo run                # the REPL; ,help lists its commands
 cargo run -- file.rhom   # load a file and call main()
 cargo run -- -e '1 + 2'
 cargo run --release -- examples/raytracer.rhom   # writes raytracer.png
+cargo run --release -- examples/window.rhom      # opens a window; Esc closes it
 cargo run -- --break file.rhom   # break prompt on an error, also without a terminal
 cargo run -- -O file.rhom        # no record of locals for the break prompt
 cargo run -- run file.rhom --serve 127.0.0.1:4005   # and take requests while it runs

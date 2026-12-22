@@ -467,11 +467,10 @@ main> ,quit
 A C function is declared with `extern fn` and called like any other function. Because typed code is already unboxed, a typed caller compiles to a direct C call.
 
 ```
-lib glfw = "glfw"                      // dlopen at load time, in the live image
+lib sdl = "SDL3"                       // dlopen at load time, in the live image
 
-extern fn glfwInit() -> i32 from glfw
-extern fn glfwCreateWindow(w: i32, h: i32, title: cstr,
-                           mon: ptr<void>, share: ptr<void>) -> ptr<Window> from glfw
+extern fn SDL_Init(flags: u32) -> bool from sdl
+extern fn SDL_CreateWindow(title: cstr, w: i32, h: i32, flags: u64) -> ptr<Window> from sdl
 extern fn glUniformMatrix4fv(loc: i32, n: i32, transpose: bool, m: ptr<f32>)
 
 struct Vertex { pos: vec3, uv: vec2 }  // fully typed struct = C layout
@@ -480,7 +479,7 @@ glUniformMatrix4fv(loc, 1, false, view.ptr)
 glBufferData(GL_ARRAY_BUFFER, verts.bytes, verts.ptr, GL_STATIC_DRAW)
 
 // A Rhom function passed as a C callback
-glfwSetKeyCallback(win, fn(w, key, scan, action, mods) { on_key(key, action) })
+SDL_AddEventWatch(fn(data, event) { on_event(event) }, none)
 ```
 
 - **Declarations:** `extern fn` requires full types. An untyped caller goes through the generic entry, which checks and unboxes the arguments first.
@@ -488,7 +487,7 @@ glfwSetKeyCallback(win, fn(w, key, scan, action, mods) { on_key(key, action) })
 - **Graphics types:** `vec3` is 12 packed bytes and `mat4` is 16 `f32` in column-major order, which is what OpenGL, Vulkan and image libraries expect.
 - **Callbacks:** a function handed to C becomes a trampoline that calls through the function’s cell. Redefining the function changes what C calls.
 - **Garbage collector:** buffers and anything passed as `ptr` are pinned for the duration of the call. Memory that C keeps must come from `alloc` and `free`, or be pinned explicitly.
-- **Bindings from headers:** `rhom bind glfw3.h` generates the `extern` declarations using libclang.
+- **Bindings from headers:** `rhom bind SDL3/SDL.h` generates the `extern` declarations using libclang.
 
 Three costs come with the FFI.
 
@@ -574,15 +573,15 @@ The compiler is proposed in Rust on LLVM’s ORC JIT, built in stages that each 
 4. **Graphics types.** Scalar maths compiled as intrinsics in typed code. Vectors, matrices, quaternions, swizzles, the built-in maths, packed arrays, `image`. Ends with: a small ray tracer edited live.
    What stage 3 left for later:
    - A named `fn` is only allowed at the top level; inside a function, write `let f = fn(...) { ... }`.
-   - A struct is always a heap object with its fields behind a pointer; packed C layout comes with the collector in stage 5, which has to know the layout. Field assignment copies the struct.
+   - A struct is always a heap object with its fields behind a pointer; packed C layout comes with the C FFI in stage 6, which is what needs it. Field assignment copies the struct.
    - When a struct is defined again with other fields, functions compiled for the old one are not recompiled. They reject new instances with a message that says to send the function again. Dependency tracking is stage 7.
    - A function of another module or of the prelude accepts a new definition only if a parameter has the type of a struct of the defining module.
    - The break prompt has `,frames`, `,frame`, `,locals`, `,return` and `,abort`. `,restart` and `,debug` are stage 7. Sessions over `--serve` report the error with its backtrace and do not break.
    - `std.*` modules do not exist yet; importing one says so.
    - A removed `pub` is reported when an importer is next compiled, not at once.
-   Stages 1 to 4 are built. How stage 4 was built, and what it left for later:
+   How stage 4 was built, and what it left for later:
    - In typed code a vector, quaternion or matrix is an LLVM vector of `f32`, and the operators, swizzles, constructors and the common functions (`dot`, `cross`, `length`, `normalize`, `mix`, `clamp`, `reflect`, `refract`, `min`, `max`, `abs`, `sqrt`) are inline. The scalar maths functions are LLVM intrinsics. The rest (`inverse`, `look_at`, `perspective` and so on) are calls whose result type the compiler knows.
-   - As an `any`, a vector is a pointer to its floats on the heap, so untyped vector code allocates on every operation. Until the collector exists that memory is not freed: code that runs per pixel should be typed. A `var` with no annotation is `any`, so a vector that changes in a loop needs `var c: vec3 = ...`.
+   - As an `any`, a vector is a pointer to its floats on the heap, so untyped vector code allocates on every operation. The collector frees it, but code that runs per pixel should be typed. A `var` with no annotation is `any`, so a vector that changes in a loop needs `var c: vec3 = ...`.
    - A top-level `let` or `var` is read as an `any` even when it has a type annotation. Pass the scene to typed functions as a parameter.
    - The `f64` types (`vec3d`, `mat4d`) and the sized scalars (`f32`, `i32`, `u8`) are not built.
    - The transforms return a matrix and take no matrix: `translate(v)`, `rotate(angle, axis)`, `scale(k)`; combine them with `*`. Quaternions come from `quat(x, y, z, w)` and `axis_angle(axis, angle)`.
@@ -592,7 +591,31 @@ The compiler is proposed in Rust on LLVM’s ORC JIT, built in stages that each 
    - `image` is in the prelude, not in a `std.image` module: `image(w, h)`, `img[x, y]` (a `vec4`; assigning a `vec3` sets alpha to 1), `.width`, `.height`, and `save(img, path)` for `.png` (not compressed) and `.ppm`. Reading an image file and `window` are not built.
    - `v[i] = x` on a vector needs the variable's type to be known, because an array is changed in place and a vector is a value. `v.x = x` works everywhere.
 5. **Garbage collector.** A precise collector with pinning, replacing the simple one used in stages 1 to 4. Then the thread library: spawn, channels, locks and the parallel pool.
-6. **C FFI.** `lib`, `extern fn`, pointers, callbacks through trampolines, then struct-by-value per platform, then `rhom bind`. Ends with: a GLFW window driven from the image.
+   How stage 5 was built, and what it left for later:
+   - The collector is precise and does not move objects: mark and sweep, with every thread stopped at a safe point (a function entry or a loop back-edge). Allocating never collects; it counts, and asks for a collection at the next safe point once 32 MB has been allocated, or as much as was in use after the last collection if that is more.
+   - Roots are the cells of the global names, the root slots of every running function, and pinned objects. A compiled function stores each value that may be on the heap in a slot of its frame record, and the slot keeps it until the function returns or the same expression runs again. So a large value made early in a long-running function stays until that function returns, even if nothing uses it.
+   - Because objects do not move, an address stays good while its object is reachable. Pinning is therefore only keeping an object reachable from outside the program; the runtime has it, and the language gets it with `ptr` in stage 6.
+   - `gc()` collects at once and gives the number of objects in use. `RHOM_GC_EVERY=3000` in the environment collects each time that many bytes have been allocated, which is how the collector is tested.
+   - The cost: the ray tracer is 8% slower than without a collector, and a loop that only allocates is about twice as slow.
+   - Threads as built: `spawn(f)` and `join(t)`; `channel()`, `send(ch, v)`, `recv(ch)`; `mutex()` and `lock(m, f)`, which runs `f` while holding the lock; `parallel_for(from, to, f)`; `pmap(array, f)`; `sleep(seconds)`. A thread that waits does not hold up the collector, and Ctrl-C stops it.
+   - `parallel_for` and `pmap` start their threads at each call and share the work out in small pieces. A pool that lives between calls, with work stealing, is not built.
+   - An error on another thread is not stopped at a break prompt there. It is reported, with the place and the functions of that thread, by the `join`, `parallel_for` or `pmap` that waited for it.
+   - Nothing yet stops two threads changing the same thing. A global `var` is shared by all threads, not thread-local with `shared` as designed; `atomic<T>` is not built. Two threads that change the same array or the same captured `var` without a lock can crash the image, not merely give a wrong answer. Writing different pixels of an image, or different elements of an array that does not grow, is safe.
+   - What a worker thread prints goes to the terminal, not to the editor session that started the work.
+6. **C FFI.** `lib`, `extern fn`, pointers, callbacks through trampolines, then struct-by-value per platform, then `rhom bind`. Ends with: a window driven from the image.
+   Stages 1 to 6 are built, except the parts of stage 6 listed here as not built. How it was built:
+   - `lib sdl = "SDL3"` opens a library: a path, or a name looked for as `libSDL3.dylib` or `libSDL3.so` in the directories of `RHOM_LIBRARY_PATH`, then where the system looks, then among the macOS frameworks. `extern fn` with no `from` finds the function in the process and everything it has loaded, which includes the C library.
+   - An `extern fn` becomes a Rhom function whose body is the C call, so it has typed and generic entries, takes part in `map` and `x.f()`, and reports a wrong argument like any function. The C types are `i8` to `i64`, `u8` to `u64`, `f32`, `f64`, `bool`, `cstr`, `ptr<T>` and `fn(...) -> ...`. An int wider than the C type is cut to it without an error.
+   - A pointer is a value of its own kind, `ptr`, shown as `<ptr 0x...>`. The `T` of `ptr<T>` is not checked. Where C wants a pointer it may be given a ptr, `none` for null, or an array, image, vector or matrix, which give the address of their elements. The null pointer equals `none`. In a Rhom function a ptr parameter is written without a type.
+   - `x.ptr` and `x.bytes` work on arrays, images, vectors and matrices. A vector or matrix in a typed local is copied to give it an address, so C cannot write into it.
+   - Memory for C: `alloc(bytes)`, `free(p)`, `offset(p, bytes)`, and `read_i32(p, i)`, `write_i32(p, i, x)` and the same for `u8`, `i64`, `f32`, `f64` and `ptr`; `read_str(p)`. An array is packed by its element type, but there are only `[int]` (64-bit) and `[float]` (64-bit) arrays of numbers, so a buffer of `i32` or `f32` is made with `alloc`.
+   - A Rhom function given where C wants a function becomes a trampoline compiled for that C signature. The trampoline holds the function value and not a name's cell: to have a redefinition take effect, give a small function that calls the real one by name, as `examples/window.rhom` does. A trampoline and its function are kept for the life of the image.
+   - A callback may arrive on a thread that C made; it is entered as an evaluation of its own. This path has not been run.
+   - While a thread is inside a C call the collector waits for it, so a C call that blocks for long holds up collections in other threads.
+   - Not built: a struct passed to or returned from C by value, and packed C layout for structs (so no `ptr<Vertex>` to an array of structs); C functions with a variable number of arguments, such as `printf`; `rhom bind`; `pub extern fn`.
+   - On macOS a window must be made and driven on the main thread, which is the one that runs a file's `main`. Evaluations from an editor run on other threads: they may redefine functions, and must not call the window library themselves.
+   - The one window library used is SDL3, the same as deck and the ray modeller. `examples/window.rhom` gives SDL the image's own floats as a surface and copies it to the window's surface; no OpenGL. The first version used GLFW and OpenGL, and its key callback is how callbacks from a window library were run; the SDL version reads events with `SDL_PollEvent` and uses no callback. Drawing with the GPU (wgpu) waits for C struct layout and structs by value, which wgpu's C interface needs throughout.
+   - Tested on macOS on ARM64 only.
 7. **Live-image depth.** Dependency tracking, struct migration, background optimisation tier, the resumable debugger, macros, `seal`.
 
 ## Open decisions

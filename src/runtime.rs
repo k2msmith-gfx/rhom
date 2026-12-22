@@ -10,6 +10,7 @@
 //! messages" in docs/design.md.
 
 use crate::diag::{nearest, Pos};
+use crate::gc;
 use crate::graphics;
 use crate::types::{choose, Case, Choice, Fit, Generic, Kind, StructDef, Ty};
 use crate::value::*;
@@ -33,7 +34,10 @@ pub struct Global {
 
 impl Global {
     pub fn new(name: &str) -> &'static Global {
-        Box::leak(Box::new(Global { cell: AtomicPtr::new(std::ptr::null_mut()), name: name.to_string() }))
+        let global: &'static Global = Box::leak(Box::new(Global { cell: AtomicPtr::new(std::ptr::null_mut()), name: name.to_string() }));
+        // Whatever a name holds is reachable.
+        gc::add_global(global);
+        global
     }
 
     pub fn set(&self, v: Value) {
@@ -67,7 +71,7 @@ const POSITION: u64 = !(0xff << 56);
 // Errors
 
 /// An error raised while code runs.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Raised {
     pub msg: String,
     /// Packed source and position, or 0 when not yet known.
@@ -84,6 +88,9 @@ pub struct Raised {
     pub fatal: bool,
     /// The break prompt has already shown this error.
     pub broke: bool,
+    /// The error happened on another thread, whose functions these were. It
+    /// is reported again on the thread that waited for it.
+    pub elsewhere: Option<Vec<(String, u64)>>,
 }
 
 /// What the break prompt answers: a value to continue with, or `None` to abort.
@@ -110,7 +117,12 @@ thread_local! {
 /// break prompt gave to continue with.
 pub fn raise(mut error: Raised) -> Value {
     let mut frames = live_frames();
-    if !error.interrupted {
+    // The function that an `extern fn` becomes has no place of its own: an
+    // error in what it was given is at the call.
+    if unpack(error.at).1.line == 0 && frames.len() > 1 && unpack(frames[0].at).1.line == 0 {
+        frames.remove(0);
+    }
+    if !error.interrupted && error.elsewhere.is_none() {
         match frames.first_mut() {
             // An error found by code that does not know where it is, such as a
             // built-in, happened at the call its caller was making.
@@ -120,7 +132,8 @@ pub fn raise(mut error: Raised) -> Value {
         }
     }
     if !error.interrupted {
-        error.trace = frames.iter().map(|f| (f.info.name.clone(), f.at)).collect();
+        error.trace = error.elsewhere.take().unwrap_or_default();
+        error.trace.extend(frames.iter().map(|f| (f.info.name.clone(), f.at)));
         // The handler is taken while it runs, so an error at the break prompt does not break again.
         if let Some(mut handler) = BREAK.with(|b| b.borrow_mut().take()) {
             let answer = handler(&error, &frames);
@@ -169,6 +182,26 @@ pub struct FrameRecord {
     at: u64,
     /// The address of each local's stack slot, or null before the local is declared.
     slots: *const *mut u8,
+    /// The values the function may still need, for the collector. A slot that
+    /// has not been written yet holds whatever was on the stack.
+    nroots: u64,
+    roots: *const Value,
+}
+
+/// The address of this thread's list head, for the collector.
+pub fn frames_head() -> *const Cell<*mut FrameRecord> {
+    FRAMES.with(|f| f as *const Cell<*mut FrameRecord>)
+}
+
+/// Every root slot of a list of frames. The thread that owns them must be stopped.
+pub fn frame_roots(mut record: *mut FrameRecord, mut f: impl FnMut(Value)) {
+    while !record.is_null() {
+        let r = unsafe { &*record };
+        for i in 0..r.nroots as usize {
+            f(unsafe { std::ptr::read_unaligned(r.roots.add(i)) });
+        }
+        record = r.prev;
+    }
 }
 
 /// The address of this thread's list head, for a function to link its record.
@@ -250,9 +283,10 @@ pub fn take_error() -> Raised {
 // Safe points and interrupts
 
 /// Non-zero asks every thread to call `rhom_safepoint` at its next safe
-/// point: a function entry or a loop back-edge. Today the only request is an
-/// interrupt; the collector and redefinition will use the same points.
+/// point: a function entry or a loop back-edge. Bit 0 is an interrupt and
+/// bit 1 (`gc::COLLECT`) a collection.
 pub static SAFEPOINT: AtomicU32 = AtomicU32::new(0);
+const INTERRUPT: u32 = 1;
 
 // An interrupt stops every evaluation that is running when it is requested,
 // and no later one. Each interrupt starts a new epoch; an evaluation that
@@ -269,7 +303,7 @@ pub fn interrupt() {
     if running > 0 {
         EPOCH.fetch_add(1, Ordering::AcqRel);
         UNNOTICED.store(running, Ordering::Release);
-        SAFEPOINT.store(1, Ordering::Release);
+        SAFEPOINT.fetch_or(INTERRUPT, Ordering::AcqRel);
     }
 }
 
@@ -282,7 +316,7 @@ fn interrupted() -> bool {
     BEGAN.set(now);
     let left = UNNOTICED.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| Some(n.saturating_sub(1)));
     if left.is_ok_and(|before| before <= 1) {
-        SAFEPOINT.store(0, Ordering::Release);
+        SAFEPOINT.fetch_and(!INTERRUPT, Ordering::AcqRel);
     }
     true
 }
@@ -293,12 +327,17 @@ pub type Operators = HashMap<String, &'static Generic>;
 pub struct Evaluation {
     frames: *mut FrameRecord,
     operators: *const Operators,
+    /// This evaluation made the thread one that the collector waits for.
+    activated: bool,
 }
 
 /// Called around the run of each top-level form. An evaluation may be nested
 /// in another, at a break prompt; it then starts with no frames of its own.
 pub fn enter_eval(operators: *const Operators) -> Evaluation {
-    let saved = Evaluation { frames: FRAMES.replace(std::ptr::null_mut()), operators: OPERATORS.replace(operators) };
+    let activated = gc::activate();
+    let saved = Evaluation { frames: FRAMES.replace(std::ptr::null_mut()), operators: OPERATORS.replace(operators), activated };
+    // The frames of the evaluation around this one still hold values.
+    gc::suspend(saved.frames);
     if DEPTH.get() == 0 {
         BEGAN.set(EPOCH.load(Ordering::Acquire));
         RUNNING.fetch_add(1, Ordering::AcqRel);
@@ -309,16 +348,37 @@ pub fn enter_eval(operators: *const Operators) -> Evaluation {
 
 pub fn leave_eval(saved: Evaluation) {
     FRAMES.set(saved.frames);
+    gc::resume();
     OPERATORS.set(saved.operators);
     DEPTH.set(DEPTH.get() - 1);
     if DEPTH.get() == 0 {
         RUNNING.fetch_sub(1, Ordering::AcqRel);
         interrupted();
     }
+    if saved.activated {
+        gc::deactivate();
+    }
+}
+
+/// Whether this thread is inside an evaluation.
+pub fn evaluating() -> bool {
+    DEPTH.get() > 0
+}
+
+/// The operators of the image this thread is evaluating in, for a thread it starts.
+pub fn operators() -> *const Operators {
+    OPERATORS.get()
+}
+
+/// Whether this thread's evaluation has been interrupted; a blocked operation asks while it waits.
+pub fn stop_requested() -> Option<Value> {
+    (SAFEPOINT.load(Ordering::Acquire) & INTERRUPT != 0 && interrupted())
+        .then(|| raise(Raised { msg: "interrupted".into(), interrupted: true, fatal: true, ..Raised::default() }))
 }
 
 pub extern "C" fn rhom_safepoint() -> Value {
-    if interrupted() {
+    gc::safepoint();
+    if SAFEPOINT.load(Ordering::Acquire) & INTERRUPT != 0 && interrupted() {
         raise(Raised { msg: "interrupted".into(), interrupted: true, fatal: true, ..Raised::default() })
     } else {
         Value::NONE
@@ -350,6 +410,9 @@ pub fn equal(a: Value, b: Value) -> bool {
     match (a.tag, b.tag) {
         (INT, INT) | (BOOL, BOOL) | (FN, FN) => a.bits == b.bits,
         (NONE, NONE) => true,
+        (PTR, PTR) | (THREAD, THREAD) | (CHANNEL, CHANNEL) | (MUTEX, MUTEX) => a.bits == b.bits,
+        // The null pointer is C's `none`.
+        (PTR, NONE) | (NONE, PTR) => a.bits == b.bits,
         (STR, STR) => a.as_str() == b.as_str(),
         (TUPLE, TUPLE) => {
             let (x, y) = (a.as_tuple(), b.as_tuple());
@@ -695,17 +758,18 @@ pub extern "C" fn rhom_closure(code: u64, arity: u64, name: *const String, ncapt
     let closure = Closure {
         code: unsafe { std::mem::transmute::<u64, Code>(code) },
         arity,
-        captures: captures.leak().as_ptr(),
+        captures: std::ptr::null(),
         name,
         typed: typed as *const (),
         signature,
+        ncaptures: 0,
     };
-    Value { tag: FN, bits: leak(closure) as u64 }
+    Value::closure(closure, captures)
 }
 
 /// Move a captured `var` to the heap; `bits` is the pointer.
 pub extern "C" fn rhom_box(v: Value) -> Value {
-    Value { tag: BOX, bits: leak(v) as u64 }
+    Value::boxed(v)
 }
 
 /// An id for a typed signature, such as "int,float->any". Two functions with
@@ -788,12 +852,13 @@ pub fn dispatcher(generic: &'static Generic, cases: Vec<&'static Case>, stamp: u
     let closure = Closure {
         code: dispatch,
         arity: VARIADIC,
-        captures: captures.leak().as_ptr(),
+        captures: std::ptr::null(),
         name: leak(generic.name.clone()),
         typed: std::ptr::null(),
         signature: stamp,
+        ncaptures: 0,
     };
-    Value { tag: FN, bits: leak(closure) as u64 }
+    Value::closure(closure, captures)
 }
 
 /// A stamp for a new set of definitions. These never collide with a `signature_id`.
@@ -1152,6 +1217,8 @@ pub fn builtins() -> Vec<Builtin> {
     table
         .into_iter()
         .chain(graphics::builtins())
+        .chain(crate::threads::builtins())
+        .chain(crate::ffi::builtins())
         .map(|(name, heading, doc, arity, code)| {
             let inner = Value { tag: NONE, bits: code as *const () as u64 };
             Builtin { name, heading, doc, arity, value: Value::function(checked, arity, Some(name), vec![inner]) }

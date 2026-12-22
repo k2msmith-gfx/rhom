@@ -658,6 +658,8 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 any(self.rt(gfx::rhom_for_item as *const () as usize, &[tag, bits, i])?)
             }
         };
+        // The array may lose the item while the body still uses it.
+        self.root(item)?;
         self.bind(pattern, item, false, false, None, pos)?;
         self.frame().loops.push(Loop { continue_to: next, break_to: end, result: None });
         self.expr(body)?;

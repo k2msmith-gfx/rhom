@@ -1,6 +1,7 @@
 //! Syntax tree for the core language.
 
 use crate::diag::Pos;
+use crate::ffi::CType;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Expr {
@@ -50,6 +51,29 @@ pub enum ExprKind {
     Reload(String),
     /// `reset a.b`: give every `var` of the module its starting value again.
     Reset(String),
+    /// `lib sdl = "SDL3"`: open a shared library.
+    Lib { name: String, path: String },
+    /// `extern fn f(x: i32) -> i32 from sdl`: a C function.
+    Extern(Box<ExternDecl>),
+    /// The body of the function that an `extern fn` becomes: call the C
+    /// function at `address` with the function's parameters.
+    CCall(Box<CCall>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExternDecl {
+    pub name: String,
+    pub params: Vec<Param>,
+    pub ret: Option<Type>,
+    pub lib: Option<(String, Pos)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CCall {
+    pub name: String,
+    pub address: u64,
+    pub params: Vec<(String, CType)>,
+    pub ret: CType,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -82,6 +106,8 @@ pub enum Type {
     Map(Box<Type>, Box<Type>),
     Tuple(Vec<Type>),
     Optional(Box<Type>),
+    /// `fn(i32, i32) -> bool`: a function that C calls.
+    Fn(Vec<Type>, Option<Box<Type>>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -103,6 +129,8 @@ impl std::fmt::Display for Type {
             Type::Map(key, value) => write!(f, "[{key}: {value}]"),
             Type::Tuple(items) => write!(f, "({})", list(items)),
             Type::Optional(inner) => write!(f, "{inner}?"),
+            Type::Fn(params, None) => write!(f, "fn({})", list(params)),
+            Type::Fn(params, Some(ret)) => write!(f, "fn({}) -> {ret}", list(params)),
         }
     }
 }

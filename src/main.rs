@@ -1,6 +1,8 @@
 mod ast;
 mod codegen;
 mod diag;
+mod ffi;
+mod gc;
 mod graphics;
 mod image;
 mod jit;
@@ -10,6 +12,7 @@ mod repl;
 mod runtime;
 mod serve;
 mod session;
+mod threads;
 mod types;
 mod value;
 

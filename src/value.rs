@@ -1,8 +1,9 @@
 //! The run-time representation of an `any` value: a tag and 64 bits.
 //!
 //! Ints and floats are held in full, with no allocation. Strings, tuples and
-//! functions are pointers to heap objects. There is no collector yet: heap
-//! objects are leaked (the precise collector is stage 5 of the plan).
+//! functions are pointers to heap objects, which the collector (`gc`) frees
+//! when the program can no longer reach them. Every constructor here enters
+//! its object in the collector's books.
 
 pub const NONE: u64 = 0;
 pub const BOOL: u64 = 1;
@@ -31,6 +32,12 @@ pub const MAT4: u64 = 16;
 pub const ARRAY: u64 = 17;
 /// A pointer to a `graphics::ImageObj`.
 pub const IMAGE: u64 = 18;
+/// Pointers to the objects of `threads`.
+pub const THREAD: u64 = 19;
+pub const CHANNEL: u64 = 20;
+pub const MUTEX: u64 = 21;
+/// An address in C's memory, or of something given to C. Not a heap object.
+pub const PTR: u64 = 22;
 
 /// How many `f32`s a value with this tag holds.
 pub fn float_count(tag: u64) -> usize {
@@ -74,16 +81,25 @@ pub struct Closure {
     /// 0 if no parameter or result is typed. A typed caller checks this before
     /// using `typed`, so it stays correct when the function is redefined.
     pub signature: u64,
+    /// How many values `captures` points to.
+    pub ncaptures: u64,
 }
 
 /// `Closure::arity` of a built-in that takes any number of arguments.
 pub const VARIADIC: u64 = u64::MAX;
 
+use crate::gc;
 use crate::graphics::{ArrayObj, ImageObj};
 use crate::types::{StructDef, StructObj};
 
+/// Put something on the heap for good, or until the collector frees the object it belongs to.
 pub fn leak<T>(x: T) -> *const T {
     Box::leak(Box::new(x))
+}
+
+/// Values on the heap, in exactly the space they need (so that they can be freed as a boxed slice).
+pub fn leak_slice<T>(xs: Vec<T>) -> *mut T {
+    Box::leak(xs.into_boxed_slice()).as_mut_ptr()
 }
 
 impl Value {
@@ -102,32 +118,41 @@ impl Value {
     }
 
     pub fn str(s: String) -> Value {
-        Value { tag: STR, bits: leak(s) as u64 }
+        let bytes = 24 + s.len();
+        gc::register(Value { tag: STR, bits: leak(s) as u64 }, bytes)
     }
 
     pub fn tuple(items: Vec<Value>) -> Value {
-        Value { tag: TUPLE, bits: leak(items) as u64 }
+        let bytes = 24 + items.len() * 16;
+        gc::register(Value { tag: TUPLE, bits: leak(items) as u64 }, bytes)
     }
 
     pub fn function(code: Code, arity: u64, name: Option<&str>, captures: Vec<Value>) -> Value {
-        let closure = Closure {
-            code,
-            arity,
-            captures: captures.leak().as_ptr(),
-            name: name.map_or(std::ptr::null(), |n| leak(n.to_string())),
-            typed: std::ptr::null(),
-            signature: 0,
-        };
-        Value { tag: FN, bits: leak(closure) as u64 }
+        let name = name.map_or(std::ptr::null(), |n| leak(n.to_string()));
+        Value::closure(Closure { code, arity, captures: std::ptr::null(), name, typed: std::ptr::null(), signature: 0, ncaptures: 0 }, captures)
+    }
+
+    /// A function value with these captures. The name is not freed with it.
+    pub fn closure(mut closure: Closure, captures: Vec<Value>) -> Value {
+        let bytes = 64 + captures.len() * 16;
+        closure.ncaptures = captures.len() as u64;
+        closure.captures = leak_slice(captures);
+        gc::register(Value { tag: FN, bits: leak(closure) as u64 }, bytes)
+    }
+
+    /// A captured `var`'s place on the heap.
+    pub fn boxed(v: Value) -> Value {
+        gc::register(Value { tag: BOX, bits: leak(v) as u64 }, 16)
     }
 
     pub fn structure(def: &'static StructDef, fields: Vec<Value>) -> Value {
         debug_assert_eq!(fields.len(), def.fields.len());
-        Value { tag: STRUCT, bits: leak(StructObj { def, fields: fields.leak().as_ptr() }) as u64 }
+        let bytes = 16 + fields.len() * 16;
+        gc::register(Value { tag: STRUCT, bits: leak(StructObj { def, fields: leak_slice(fields) }) as u64 }, bytes)
     }
 
-    // The accessors below trust the tag: heap objects are never freed, so a
-    // pointer taken from a correctly tagged value is always valid.
+    // The accessors below trust the tag. The references they give are good
+    // for as long as the value is reachable, not for good as their type says.
 
     pub fn as_str(&self) -> &'static str {
         debug_assert_eq!(self.tag, STR);
@@ -152,7 +177,7 @@ impl Value {
     /// A vector, quaternion or matrix with the given tag.
     pub fn floats(tag: u64, xs: &[f32]) -> Value {
         debug_assert_eq!(xs.len(), float_count(tag));
-        Value { tag, bits: xs.to_vec().leak().as_ptr() as u64 }
+        gc::register(Value { tag, bits: leak_slice(xs.to_vec()) as u64 }, xs.len() * 4)
     }
 
     pub fn as_floats(&self) -> &'static [f32] {
@@ -198,6 +223,10 @@ impl Value {
             MAT4 => "mat4",
             ARRAY => "array",
             IMAGE => "image",
+            THREAD => "thread",
+            CHANNEL => "channel",
+            MUTEX => "mutex",
+            PTR => "ptr",
             _ => "internal",
         }
     }
@@ -245,6 +274,11 @@ impl Value {
                 if name.is_null() { "<fn>".into() } else { format!("<fn {}>", unsafe { &*name }) }
             }
             TUPLE | STRUCT | VEC2..=IMAGE => self.repr(),
+            THREAD => "<thread>".into(),
+            CHANNEL => "<channel>".into(),
+            MUTEX => "<mutex>".into(),
+            PTR if self.bits == 0 => "<ptr null>".into(),
+            PTR => format!("<ptr {:#x}>", self.bits),
             _ => "<internal>".into(),
         }
     }

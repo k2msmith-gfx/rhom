@@ -4,8 +4,10 @@
 //! lock; running it does not, so a form can be compiled and a function
 //! redefined while another thread is inside a long-running call.
 
-use crate::ast::{Expr, ExprKind, Pattern};
+use crate::ast::{CCall, Expr, ExprKind, FnDef, Param, Pattern, Type};
+use crate::ffi::{self, CType};
 use crate::codegen::{is_operator, Codegen, Globals, PRELUDE};
+use crate::gc;
 use crate::diag::{from_another_language, nearest, Diagnostic, Pos};
 use crate::jit::Jit;
 use crate::parser::parse;
@@ -14,7 +16,7 @@ use crate::types::{Case, Generic, GenericState, Ty};
 use crate::value::{Code, Value, ERROR, NONE, VARIADIC};
 use inkwell::context::{Context, ContextRef};
 use llvm_sys::orc2::{LLVMOrcCreateNewThreadSafeContextFromLLVMContext, LLVMOrcDisposeThreadSafeContext};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -36,6 +38,8 @@ struct State {
     sources: Vec<(String, String)>,
     /// The directory in which the file of a module is looked for.
     root: PathBuf,
+    /// The libraries opened with `lib`, by module and name.
+    libs: HashMap<(String, String), usize>,
 }
 
 /// What `describe` reports about a name.
@@ -130,7 +134,7 @@ impl Image {
             info.global.set(Value::float(*value));
         }
         let root = std::env::current_dir().unwrap_or_default();
-        let state = State { globals, next_form: 0, sources: Vec::new(), root };
+        let state = State { globals, next_form: 0, sources: Vec::new(), root, libs: HashMap::new() };
         Ok(Image { jit: Jit::new()?, state: Mutex::new(state), operators: leak(operators), locals })
     }
 
@@ -158,6 +162,7 @@ impl Image {
     }
 
     pub fn describe(&self, module: &str, name: &str) -> Option<Description> {
+        let _evaluating = gc::active();
         let v = self.global(module, name)?;
         let state = self.state();
         let home = state.globals.home_of(module, name);
@@ -260,6 +265,8 @@ impl Image {
     /// a stopped function, for a form typed at the break prompt.
     fn run(&self, form: &Expr, source: u32, module: &str, frame: Vec<LiveLocal>) -> Result<Value, Diagnostic> {
         let entry = unsafe {
+            // What the compiler makes (constants, definitions) is kept for good.
+            let _constants = gc::permanent();
             let mut state = self.state();
             let id = state.next_form;
             state.next_form += 1;
@@ -287,12 +294,49 @@ impl Image {
 
         let code: Code = unsafe { std::mem::transmute(entry) };
         let evaluation = runtime::enter_eval(self.operators);
+        let jit = ffi::enter(&self.jit);
         let v = unsafe { code(std::ptr::null(), 0, std::ptr::null()) };
+        ffi::enter(jit);
         runtime::leave_eval(evaluation);
         if v.tag == ERROR {
             return Err(self.diagnose(take_error(), module));
         }
         Ok(v)
+    }
+
+    /// The function that an `extern fn` declares: its body is the call to the C function.
+    fn foreign(&self, decl: &crate::ast::ExternDecl, module: &str, pos: Pos) -> Result<Expr, Diagnostic> {
+        let library = match &decl.lib {
+            Some((lib, lib_pos)) => Some(*self.state().libs.get(&(module.to_string(), lib.clone())).ok_or_else(|| {
+                Diagnostic::new(format!("no library is called `{lib}` here"), *lib_pos).hint(format!("open it first, on a line above: `lib {lib} = \"{lib}\"`"))
+            })?),
+            None => None,
+        };
+        let Some(address) = ffi::symbol(library, &decl.name) else {
+            let (place, hint) = match &decl.lib {
+                Some((lib, _)) => (format!("the library `{lib}`"), "check the spelling against the library's header file; C names are exact, capitals included".to_string()),
+                None => ("this program or the libraries it has opened".to_string(), "name the library that has it: `extern fn name(...) from library`, after `lib library = \"...\"`".to_string()),
+            };
+            return Err(Diagnostic::new(format!("there is no C function `{}` in {place}", decl.name), pos).hint(hint));
+        };
+        let c_type = |ty: &Type, pos: Pos| CType::from_type(ty).map_err(|msg| Diagnostic::new(msg, pos).hint(format!("the types C takes are {}", ffi::C_TYPES)));
+        let mut params = Vec::new();
+        let mut c_params = Vec::new();
+        for p in &decl.params {
+            let ty = c_type(p.ty.as_ref().expect("the parser requires a type"), p.pos)?;
+            if ty == CType::Void {
+                return Err(Diagnostic::new(format!("parameter `{}` cannot be void", p.name), p.pos).hint("for a pointer to anything write `ptr<void>`; a function with no parameters is `f()`"));
+            }
+            params.push(Param { name: p.name.clone(), pos: p.pos, mutable: false, ty: ty.rhom().map(|name| Type::Name(name.to_string(), Vec::new())) });
+            c_params.push((p.name.clone(), ty));
+        }
+        let ret = decl.ret.as_ref().map_or(Ok(CType::Void), |ty| c_type(ty, pos))?;
+        if matches!(ret, CType::Callback(_)) {
+            return Err(Diagnostic::new("a C function that returns a function cannot be called yet", pos).hint("declare the result as `ptr<void>` to pass it on to other C functions"));
+        }
+        let body = Expr { kind: ExprKind::CCall(Box::new(CCall { name: decl.name.clone(), address: address as u64, params: c_params, ret: ret.clone() })), pos };
+        let def = FnDef { name: Some(decl.name.clone()), params, ret: ret.rhom().map(|name| Type::Name(name.to_string(), Vec::new())), body };
+        Ok(Expr { kind: ExprKind::Fn(Box::new(def)), pos })
     }
 
     /// Evaluate one top-level form and return what a REPL prints for it: its
@@ -322,6 +366,14 @@ impl Image {
                 self.load(wanted, &file).map_err(|d| if d.source == 0 { at(d) } else { d })?;
                 return Ok(None);
             }
+            ExprKind::Lib { name, path } => {
+                let handle = ffi::open(path).map_err(|tried| {
+                    at(Diagnostic::new(format!("the library \"{path}\" was not found"), form.pos)
+                        .hint(format!("{tried}; give a full path, or add the library's directory to RHOM_LIBRARY_PATH")))
+                })?;
+                self.state().libs.insert((module.clone(), name.clone()), handle);
+                return Ok(None);
+            }
             ExprKind::Reset(wanted) => {
                 let vars = self.state().globals.modules.get(wanted).map(|m| m.vars.clone()).unwrap_or_default();
                 for (var, var_source) in &vars {
@@ -341,6 +393,17 @@ impl Image {
             }
             _ => {}
         }
+        // A C function becomes a function whose body is the call.
+        let foreign;
+        let form = match &bare(form).kind {
+            ExprKind::Extern(decl) => {
+                foreign = self.foreign(decl, module, form.pos).map_err(at)?;
+                &foreign
+            }
+            _ => form,
+        };
+        // The value must stay until it has been shown.
+        let _evaluating = gc::active();
         let v = self.run(form, source, module, Vec::new())?;
         Ok(match &bare(form).kind {
             ExprKind::Fn(def) if def.name.is_some() => def.name.clone(),
@@ -1253,6 +1316,134 @@ pub(crate) mod tests {
             image.eval("going = false", "t").unwrap();
             looping.join().unwrap().unwrap();
         });
+    }
+
+    const LISTS: &str = "struct Node { value: int, next: any }\nfn build(n) {\n var list = none\n for i in 0..n { list = Node(i, list) }\n list\n}\nfn total(list) {\n var sum = 0\n var at = list\n while at != none {\n  sum = sum + at.value\n  at = at.next\n }\n sum\n}";
+
+    #[test]
+    fn the_collector_frees_what_the_program_cannot_reach() {
+        let (_turn, image) = image();
+        image.eval(LISTS, "t").unwrap();
+        // What a name holds is kept, through every kind of object.
+        image.eval("let kept = build(1000)\nvar words = []\nfor i in 0..100 { push(words, \"w\" ++ str(i)) }\nlet adders = map([1, 2, 3], fn(k) { fn(x) { x + k } })\nlet shapes = [(vec3(1, 2, 3), \"a\"), (vec3(4, 5, 6), \"b\")]", "t").unwrap();
+        // A list that nothing holds is freed: far fewer objects are left than it had.
+        assert_eq!(result(&image, "fn waste() {\n total(build(200000))\n}\nwaste()"), "19999900000");
+        assert_eq!(result(&image, "gc() < 100000"), "true");
+        assert_eq!(result(&image, "(total(kept), words[99], words.len, adders[2](10), shapes[1])"), "(499500, \"w99\", 100, 13, (vec3(4.0, 5.0, 6.0), \"b\"))");
+        // Untyped vector maths makes a new vector at every step; the last is still right.
+        assert_eq!(result(&image, "fn churn(n) {\n var v = vec3(0, 0, 0)\n for i in 0..n { v = v + vec3(1, 2, 3) * 0.5 }\n v\n}\nchurn(200000)"), "vec3(100000.0, 200000.0, 300000.0)");
+        // A value is kept while the function that made it runs, whatever else is collected.
+        assert_eq!(
+            result(&image, "fn busy() {\n let mine = build(50)\n let label = \"sum \" ++ str(7)\n var i = 0\n while i < 20 {\n  build(1000)\n  gc()\n  i = i + 1\n }\n (total(mine), label)\n}\nbusy()"),
+            "(1225, \"sum 7\")"
+        );
+        // A captured variable, and an item that its array lets go of while the loop still has it.
+        assert_eq!(result(&image, "fn counter() {\n var n = 0\n fn() {\n  n = n + 1\n  gc()\n  \"count \" ++ str(n)\n }\n}\nlet next = counter()\nnext()\nnext()"), "\"count 2\"");
+        assert_eq!(result(&image, "fn swap(xs) {\n var seen = \"\"\n for x in xs {\n  xs[0] = \"gone\"\n  gc()\n  seen = seen ++ x\n }\n seen ++ xs[0]\n}\nswap([\"a\" ++ \"b\"])"), "\"abgone\"");
+        // Redefining a name lets go of what it held.
+        image.eval("var big = build(150000)", "t").unwrap();
+        assert_eq!(result(&image, "gc() > 150000"), "true");
+        image.eval("big = none", "t").unwrap();
+        assert_eq!(result(&image, "gc() < 100000"), "true");
+        assert_eq!(result(&image, "total(kept)"), "499500");
+    }
+
+    #[test]
+    fn threads_channels_and_locks() {
+        let (_turn, image) = image();
+        image.eval("fn fib(n: int) -> int { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }", "t").unwrap();
+        assert_eq!(result(&image, "let worker = spawn(fn() { fib(20) })\n(join(worker), join(worker), str(worker))"), "(6765, 6765, \"<thread>\")");
+        // A channel carries values, in order, from one thread to another.
+        let relay = "let ch = channel()\nlet producer = spawn(fn() {\n for i in 0..5 { send(ch, \"job \" ++ str(i)) }\n send(ch, none)\n})\nvar got = []\nloop {\n let item = recv(ch)\n if item == none { break }\n push(got, item)\n}\njoin(producer)\ngot";
+        assert_eq!(result(&image, relay), "[\"job 0\", \"job 1\", \"job 2\", \"job 3\", \"job 4\"]");
+        // A lock makes a change that several threads want to make happen one at a time.
+        assert_eq!(result(&image, "fn count(n) {\n let m = mutex()\n var hits = 0\n parallel_for(0, n, fn(i) { lock(m, fn() { hits = hits + 1 }) })\n hits\n}\ncount(2000)"), "2000");
+        assert_eq!(result(&image, "let m2 = mutex()\nlock(m2, fn() { \"held\" })"), "\"held\"");
+        // The parallel loops: every index once, and results in the order of the array.
+        assert_eq!(result(&image, "let img = image(32, 16)\nparallel_for(0, 16, fn(y) { for x in 0..32 { img[x, y] = vec3(x, y, 0) } })\n(img[31, 15], img[0, 7])"), "(vec4(31.0, 15.0, 0.0, 1.0), vec4(0.0, 7.0, 0.0, 1.0))");
+        assert_eq!(result(&image, "parallel_for(5, 5, fn(i) { missing(i) })"), "");
+        assert_eq!(result(&image, "pmap([10, 11, 12, 13, 14, 15, 16, 17, 18, 19], fib) == map([10, 11, 12, 13, 14, 15, 16, 17, 18, 19], fib)"), "true");
+        assert_eq!(result(&image, "(pmap([1, 2, 3], fn(x) { vec2(x, x) * 2 }), pmap([], fib), pmap([\"a\", \"b\"], fn(s) { s ++ \"!\" }))"), "([vec2(2.0, 2.0), vec2(4.0, 4.0), vec2(6.0, 6.0)], [], [\"a!\", \"b!\"])");
+        // Threads that make garbage while another collects.
+        image.eval(LISTS, "t").unwrap();
+        assert_eq!(result(&image, "let sums = pmap([1, 2, 3, 4, 5, 6, 7, 8], fn(k) {\n var sum = 0\n for round in 0..20 {\n  sum = sum + total(build(500 * k))\n  if round % 5 == 0 { gc() }\n }\n sum\n})\nsums[0] * 64 > 0 && sums[7] == 20 * (4000 * 3999 / 2)"), "true");
+        assert_eq!(result(&image, "let t0 = clock()\nsleep(0.02)\nclock() - t0 >= 0.02"), "true");
+    }
+
+    #[test]
+    fn reports_for_threads() {
+        let mut wrong = Vec::new();
+        for (src, expected) in [
+            ("spawn(5)", "error: `spawn` needs a function to run, but it was given an int\n  at test.rhom:1:1\n  1 | spawn(5)\n    | ^\n  hint: give the work as a function: `spawn(fn() { render(scene) })`"),
+            ("join(\"x\")", "error: `join` needs a thread, which `spawn` gives, but it was given a str\n  at test.rhom:1:1\n  1 | join(\"x\")\n    | ^\n  hint: keep what `spawn` gives: `let worker = spawn(f)`, then `join(worker)`"),
+            ("send(1, 2)", "error: `send` needs a channel, but it was given an int\n  at test.rhom:1:1\n  1 | send(1, 2)\n    | ^\n  hint: make one with `let ch = channel()`; then `send(ch, value)` in one thread and `recv(ch)` in another"),
+            ("let m = mutex()\nlock(m, 5)", "error: `lock` needs a function to run while it holds the mutex, but it was given an int\n  at test.rhom:2:1\n  2 | lock(m, 5)\n    | ^\n  hint: make a lock with `let m = mutex()`, then `lock(m, fn() { ... })` runs the function while no other thread holds `m`"),
+            ("let m = mutex()\nlock(m, fn() { lock(m, fn() { 1 }) })", "error: this thread already holds the mutex, so it would wait for itself for ever\n  at test.rhom:2:16\n  2 | lock(m, fn() { lock(m, fn() { 1 }) })\n    |                ^\n  hint: a function run by `lock` must not lock the same mutex again\n  backtrace:\n    [0] this function  at test.rhom:2:16\n    [1] top level      at test.rhom:2:1"),
+            ("parallel_for(0, 2.5, fn(i) { i })", "error: `parallel_for` needs two ints, where to start and where to stop, but it was given a float\n  at test.rhom:1:1\n  1 | parallel_for(0, 2.5, fn(i) { i })\n    | ^\n  hint: `parallel_for(0, n, fn(i) { ... })` calls the function with each int from 0 up to but not including n"),
+            ("fn work(i) {\n    if i == 7 { [1, 2][i] } else { i }\n}\nfn main() { parallel_for(0, 100, work) }\nmain()", "error: index 7 is out of range for an array of length 2\n  at test.rhom:2:17\n  2 |     if i == 7 { [1, 2][i] } else { i }\n    |                 ^\n  hint: the indices of this array go from 0 to 1\n  backtrace:\n    [0] work       at test.rhom:2:17\n    [1] main       at test.rhom:4:13\n    [2] top level  at test.rhom:5:1"),
+            ("fn half(x) { 10 / x }\nlet t = spawn(fn() { half(0) })\nprint(join(t))", "error: the thread stopped with an error: an int cannot be divided by zero\n  at test.rhom:1:17\n  1 | fn half(x) { 10 / x }\n    |                 ^\n  hint: check that the number on the right is not 0 before dividing\n  backtrace:\n    [0] half           at test.rhom:1:17\n    [1] this function  at test.rhom:2:22\n    [2] top level      at test.rhom:3:7"),
+            ("pmap(3, fn(x) { x })", "error: `pmap` needs an array, but it was given an int\n  at test.rhom:1:1\n  1 | pmap(3, fn(x) { x })\n    | ^"),
+        ] {
+            reports(&mut wrong, src, expected);
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    const C: &str = "extern fn strlen(s: cstr) -> u64\nextern fn abs(n: i32) -> i32\nextern fn sqrt(x: f64) -> f64\nextern fn powf(x: f32, y: f32) -> f32\nextern fn toupper(c: i32) -> i32\nextern fn isalpha(c: i32) -> bool\nextern fn getenv(name: cstr) -> cstr\nextern fn memset(p: ptr<void>, byte: i32, n: u64) -> ptr<void>\nextern fn qsort(base: ptr<void>, count: u64, size: u64,\n                compare: fn(a: ptr<i32>, b: ptr<i32>) -> i32)";
+
+    #[test]
+    fn c_functions_pointers_and_callbacks() {
+        let (_turn, image) = image();
+        assert_eq!(result(&image, C), "qsort");
+        // Each C type is converted on the way in and on the way out.
+        assert_eq!(result(&image, "(strlen(\"hello\"), abs(-7), sqrt(16.0), powf(2, 10), toupper(97), isalpha(65), isalpha(49))"), "(5, 7, 4.0, 1024.0, 65, true, false)");
+        // An int wider than the C type is cut to it, as C would.
+        assert_eq!(result(&image, "abs(4294967295)"), "1");
+        assert_eq!(result(&image, "(getenv(\"PATH\") != none, getenv(\"RHOM_NO_SUCH_VARIABLE\"))"), "(true, none)");
+        // A C function is a function like any other.
+        assert_eq!(result(&image, "(map([-1, -2], abs), str(abs), 3.abs())"), "([1, 2], \"<fn abs>\", 3)");
+        assert_eq!(image.describe("main", "abs").unwrap().signature.as_deref(), Some("fn abs(n: int) -> int"));
+        // Memory that C and Rhom share.
+        assert_eq!(result(&image, "let p = alloc(16)\nwrite_i32(p, 0, 7)\nwrite_i32(p, 1, -2)\nwrite_f32(offset(p, 8), 0, 1.5)\nwrite_u8(p, 15, 255)\n(read_i32(p, 0), read_i32(p, 1), read_f32(p, 2), read_u8(p, 15), read_i64(p, 0), p == none, p != none)"), "(7, -2, 1.5, 255, -8589934585, false, true)");
+        assert_eq!(result(&image, "memset(p, 65, 3)\nwrite_u8(p, 3, 0)\nlet text = read_str(p)\nfree(p)\ntext"), "\"AAA\"");
+        // C calls a Rhom function: here to compare the ints that it sorts.
+        let sort = "fn sorted(values) {\n let n = values.len\n let p = alloc(n * 4)\n for i in 0..n { write_i32(p, i, values[i]) }\n var calls = 0\n qsort(p, n, 4, fn(a, b) {\n  calls = calls + 1\n  gc()\n  read_i32(a, 0) - read_i32(b, 0)\n })\n var out = []\n for i in 0..n { push(out, read_i32(p, i)) }\n free(p)\n (out, calls > 0)\n}\nsorted([5, -3, 9, 0, 2, -8])";
+        assert_eq!(result(&image, sort), "([-8, -3, 0, 2, 5, 9], true)");
+        // The elements of an array, an image, a vector or a matrix have an address.
+        assert_eq!(result(&image, "let fs = [1.5, 2.5]\n(fs.ptr != none, fs.bytes, read_f64(fs, 1), read_f64(fs.ptr, 0))"), "(true, 16, 2.5, 1.5)");
+        assert_eq!(result(&image, "fn third(v: vec3) -> float { read_f32(v.ptr, 2) }\n(third(vec3(1, 2, 3)), vec3(1, 2, 3).bytes, mat4().bytes, read_f32(mat4(), 5))"), "(3.0, 12, 64, 1.0)");
+        assert_eq!(result(&image, "let img = image(2, 2)\nmemset(img, 0, img.bytes)\n(img[1, 1], img.bytes)"), "(vec4(0.0, 0.0, 0.0, 0.0), 64)");
+        assert_eq!(result(&image, "(str(alloc(0)) != \"<ptr null>\", read_ptr(alloc(8), 0), read_ptr(alloc(8), 0) == none)"), "(true, <ptr null>, true)");
+    }
+
+    #[test]
+    fn reports_for_c() {
+        let mut wrong = Vec::new();
+        // Where a library was looked for depends on the machine, so only the start is checked.
+        let missing = report("lib nothing = \"no_such_library\"");
+        assert!(missing.starts_with("error: the library \"no_such_library\" was not found\n  at test.rhom:1:1\n") && missing.contains("hint: looked for ") && missing.contains("RHOM_LIBRARY_PATH"), "{missing}");
+        for (src, expected) in [
+            ("lib m \"libm\"", "error: expected `=`, found a string\n  at test.rhom:1:7\n  1 | lib m \"libm\"\n    |       ^\n  hint: a library is opened with `lib sdl = \"SDL3\"`: a name for it, then the library's name or path"),
+            ("extern fn no_such_function_xyz(a: i32) -> i32", "error: there is no C function `no_such_function_xyz` in this program or the libraries it has opened\n  at test.rhom:1:1\n  1 | extern fn no_such_function_xyz(a: i32) -> i32\n    | ^\n  hint: name the library that has it: `extern fn name(...) from library`, after `lib library = \"...\"`"),
+            ("extern fn abs(n) -> i32", "error: parameter `n` of a C function needs a type\n  at test.rhom:1:15\n  1 | extern fn abs(n) -> i32\n    |               ^\n  hint: write `n: i32`; the types C takes are i8, i16, i32, i64, u8, u16, u32, u64, f32, f64, int (i64), float (f64), bool, cstr, ptr<T>, and `fn(...) -> ...` for a function that C calls"),
+            ("extern fn abs(n: vec3) -> i32", "error: `vec3` cannot be passed to C yet\n  at test.rhom:1:15\n  1 | extern fn abs(n: vec3) -> i32\n    |               ^\n  hint: the types C takes are i8, i16, i32, i64, u8, u16, u32, u64, f32, f64, int (i64), float (f64), bool, cstr, ptr<T>, and `fn(...) -> ...` for a function that C calls"),
+            ("extern fn abs(n: i32) -> i32 from m", "error: no library is called `m` here\n  at test.rhom:1:35\n  1 | extern fn abs(n: i32) -> i32 from m\n    |                                   ^\n  hint: open it first, on a line above: `lib m = \"m\"`"),
+            ("extern fn abs(n: i32) -> i32 { n }", "error: expected the end of the line, found `{`\n  at test.rhom:1:30\n  1 | extern fn abs(n: i32) -> i32 { n }\n    |                              ^\n  hint: an `extern fn` has no body: the function is in the C library"),
+            ("extern fn abs(n: i32) -> i32\nfn main() { abs(\"seven\") }\nmain()", "error: argument 1 of `abs` must be an int, but this is a str\n  at test.rhom:2:17\n  2 | fn main() { abs(\"seven\") }\n    |                 ^\n  hint: to read a number from text use `int(...)` or `float(...)`"),
+            ("extern fn strlen(s: cstr) -> u64\nfn main() { strlen(5) }\nmain()", "error: parameter `s` of `strlen` must be a str, but this is an int\n  at test.rhom:2:13\n  2 | fn main() { strlen(5) }\n    |             ^\n  hint: C reads the text up to its end; `none` gives it a null pointer\n  backtrace:\n    [0] main       at test.rhom:2:13\n    [1] top level  at test.rhom:3:1"),
+            ("extern fn memset(p: ptr<void>, byte: i32, n: u64) -> ptr<void>\nmemset(\"text\", 0, 1)", "error: parameter `p` of `memset` must be a ptr, but this is a str\n  at test.rhom:2:1\n  2 | memset(\"text\", 0, 1)\n    | ^\n  hint: a ptr comes from a C function, from `alloc`, or from an array, image, vector or matrix, which give the address of their elements; `none` is the null pointer"),
+            ("extern fn qsort(base: ptr<void>, count: u64, size: u64, compare: fn(ptr<i32>, ptr<i32>) -> i32)\nqsort(alloc(8), 2, 4, fn(a) { 0 })", "error: C calls parameter `compare` of `qsort` with 2 arguments, but this function takes 1\n  at test.rhom:2:1\n  2 | qsort(alloc(8), 2, 4, fn(a) { 0 })\n    | ^\n  hint: give a function with one parameter for each argument that C passes"),
+            ("extern fn qsort(base: ptr<void>, count: u64, size: u64, compare: fn(ptr<i32>, ptr<i32>) -> i32)\nqsort(alloc(8), 2, 4, 7)", "error: parameter `compare` of `qsort` must be a function for C to call, but this is an int\n  at test.rhom:2:1\n  2 | qsort(alloc(8), 2, 4, 7)\n    | ^\n  hint: give a function, as in `fn(window, key) { ... }`, or `none` for no function"),
+            ("read_i32(none, 0)", "error: `read_i32` needs a ptr, but it was given none\n  at test.rhom:1:1\n  1 | read_i32(none, 0)\n    | ^\n  hint: a ptr comes from a C function or from `alloc`"),
+            ("read_i32(read_ptr(alloc(8), 0), 0)", "error: `read_i32` was given the null pointer, which points at nothing\n  at test.rhom:1:1\n  1 | read_i32(read_ptr(alloc(8), 0), 0)\n    | ^\n  hint: a C function gives the null pointer when it fails; check for it with `p == none`"),
+            ("write_i32(alloc(4), 0, 1.5)", "error: `write_i32` cannot store a float as i32\n  at test.rhom:1:1\n  1 | write_i32(alloc(4), 0, 1.5)\n    | ^"),
+            ("free(3)", "error: `free` needs a ptr that `alloc` gave, but it was given an int\n  at test.rhom:1:1\n  1 | free(3)\n    | ^\n  hint: only memory from `alloc` is freed by hand; Rhom frees its own values by itself"),
+            ("fn f() { extern fn abs(n: i32) -> i32 }", "error: an `extern fn` can only be at the top level of a file, not inside a function or a block\n  at test.rhom:1:10\n  1 | fn f() { extern fn abs(n: i32) -> i32 }\n    |          ^\n  hint: declare the C function at the top of the file"),
+            ("fn f(p: ptr<void>) { p }", "error: `ptr<void>` is a type for an `extern fn` only\n  at test.rhom:1:6\n  1 | fn f(p: ptr<void>) { p }\n    |      ^\n  hint: in a Rhom function leave the parameter without a type: a ptr or a function is passed as it is"),
+        ] {
+            reports(&mut wrong, src, expected);
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[test]
