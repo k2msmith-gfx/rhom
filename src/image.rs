@@ -1435,7 +1435,25 @@ pub(crate) mod tests {
         files.write("orbit/orbit.rhom", "import sdl\n");
         let d = image.load_program(&files.0.join("orbit")).expect_err("sdl is not among the needs");
         assert_eq!((d.msg.as_str(), d.hint.as_deref()), ("there is no module `sdl`", Some("`sdl` is a package that comes with Rhom: add \"sdl\" to `needs` in package.rhom")));
-        assert_eq!(package::bundled_names(), ["sdl", "wgpu"]);
+        assert_eq!(package::bundled_names(), ["gltf", "sdl", "wgpu"]);
+    }
+
+    /// tests/models holds one scene as .gltf and as .glb (tools/make_test_models.py):
+    /// a cube with a texture, used by a node under a moved parent and by a mirrored one.
+    #[test]
+    fn gltf_models() {
+        for file in ["tests/models/box.gltf", "tests/models/box.glb"] {
+            let src = format!("let parts = load_gltf(\"{file}\")\nlet (name, ps, ns, uvs, ix, color, metal, rough, emit, tex, glow) = parts[0]\nlet (n2, ps2, ns2, uvs2, ix2, c2, m2, r2, e2, tex2, g2) = parts[1]\n(parts.len, name, ps.len, ix.len, ps[0], ns[0], uvs[0], color, metal, rough, emit, tex.width, tex[1, 0], glow, ps2[0], ns2[0], (ix2[0], ix2[1], ix2[2]), tex == tex2)");
+            assert_eq!(
+                run(&src),
+                "(2, \"box\", 24, 36, vec3(3.0, -1.0, 1.0), vec3(1.0, 0.0, 0.0), vec2(0.0, 1.0), vec4(1.0, 0.5, 0.25, 1.0), 0.25, 0.75, vec3(0.0, 0.0, 0.5), 4, vec4(1.0, 0.0, 0.0, 1.0), none, vec3(-0.5, -0.5, 0.5), vec3(-1.0, 0.0, 0.0), (0, 2, 1), true)",
+                "{file}"
+            );
+        }
+        let wrong = report("load_gltf(\"tests/models/nothere.glb\")");
+        assert!(wrong.contains("there is no file tests/models/nothere.glb") && wrong.contains("hint: a name that does not start with `/`"), "{wrong}");
+        let wrong = report("load_gltf(\"Cargo.toml\")");
+        assert!(wrong.contains("Cargo.toml is not a glTF 2.0 model that can be read"), "{wrong}");
     }
 
     /// A directory of module files for one test, removed when the test ends.

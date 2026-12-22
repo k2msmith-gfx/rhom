@@ -1,0 +1,4 @@
+// glTF 2.0 models: their triangles, materials and textures.
+package(
+    name: "gltf",
+    version: "0.1.0")

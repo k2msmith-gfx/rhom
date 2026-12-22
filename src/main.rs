@@ -8,6 +8,7 @@ mod graphics;
 mod image;
 mod jit;
 mod lexer;
+mod model;
 mod package;
 mod parser;
 mod repl;

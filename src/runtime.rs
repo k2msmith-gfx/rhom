@@ -1468,6 +1468,7 @@ pub fn builtins() -> Vec<Builtin> {
         .chain(crate::threads::builtins())
         .chain(crate::ffi::builtins())
         .chain(crate::cstruct::builtins())
+        .chain(crate::model::builtins())
         .map(|(name, heading, doc, arity, code)| {
             let inner = Value { tag: NONE, bits: code as *const () as u64 };
             Builtin { name, heading, doc, arity, value: Value::function(checked, arity, Some(name), vec![inner]) }

@@ -1,0 +1,57 @@
+// glTF 2.0 models, as parts with names: `import gltf`, then
+//
+//     let parts = gltf.load("duck.glb")
+//     for part in parts { print(part.name, part.indices.len / 3, "triangles") }
+//
+// A model is a list of parts, one for each piece of a mesh that is drawn
+// with triangles. The tree of nodes in the file is already applied: the
+// positions and normals are where the scene puts them, so the parts can be
+// drawn as they are. `gpu.model` puts them on the graphics card.
+//
+// Both kinds of file are read: .gltf (with its .bin and textures beside it,
+// or with them inside) and .glb. A name that does not start with `/` is
+// looked for in the folder `rhom` was started in.
+
+pub struct Part {
+    name: str,
+    positions: [vec3],
+    normals: [vec3],        // one for each position, of length 1
+    uvs: [vec2],            // where each position is on the texture; all 0 without one
+    indices: [int],         // each three name the positions of a triangle, which faces you when they go anticlockwise
+    color: vec4,            // the base colour, red, green, blue and alpha, from 0 to 1
+    metallic: float,        // 0 for plastic, wood or stone; 1 for metal
+    roughness: float,       // 0 for a mirror, 1 for chalk
+    emissive: vec3,         // light the part gives off
+    texture: any,           // the base colour's image, or none; it multiplies `color`
+    glow: any,              // the image of the light given off, or none; it multiplies `emissive`
+}
+
+pub fn load(path: str) -> [Part] {
+    "The parts of the glTF model in a file."
+    var parts = [Part]()
+    for found in load_gltf(path) {
+        let (name, positions, normals, uvs, indices, color, metallic, roughness, emissive, texture, glow) = found
+        push(parts, Part(name, positions, normals, uvs, indices, color, metallic, roughness, emissive, texture, glow))
+    }
+    parts
+}
+
+pub fn triangles(parts: [Part]) -> int {
+    "How many triangles the parts have in all."
+    var n = 0
+    for part in parts { n = n + part.indices.len / 3 }
+    n
+}
+
+pub fn bounds(parts: [Part]) {
+    "The lowest and highest corners of a box around every part: to place a camera, or to scale a model to fit."
+    var low = vec3(1e30)
+    var high = vec3(-1e30)
+    for part in parts {
+        for p in part.positions {
+            low = min(low, p)
+            high = max(high, p)
+        }
+    }
+    (low, high)
+}

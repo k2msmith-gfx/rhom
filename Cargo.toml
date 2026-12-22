@@ -10,3 +10,5 @@ description = "The Rhom language: compiler, live image and REPL"
 inkwell = { version = "0.10", features = ["llvm21-1"] }
 llvm-sys = "211"
 libc = "0.2"
+# glTF models, with their buffers and textures (PNG and JPEG).
+gltf = "1.4"
