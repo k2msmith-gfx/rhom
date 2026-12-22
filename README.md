@@ -14,7 +14,8 @@ What runs: ints, floats, bools, strings, tuples, `let`/`var`, functions,
 closures, `if`, `match`, `while`, `loop`, `for`, and redefinition of a function
 while a loop that calls it is running. A struct defined again with new fields
 brings the values made before over to it: kept fields keep their values, and
-new ones take their defaults. A parameter, result or variable may be
+new ones take their defaults. The functions and structs that rely on it are
+compiled again; one that no longer compiles is named, with its error. A parameter, result or variable may be
 given a type; typed code is unboxed machine code, and a typed function is
 still callable from untyped code.
 

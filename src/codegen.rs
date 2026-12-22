@@ -52,7 +52,7 @@ use inkwell::module::Module;
 use inkwell::types::{BasicMetadataTypeEnum, BasicType, BasicTypeEnum, FloatType, FunctionType, IntType, PointerType, StructType};
 use inkwell::values::{BasicMetadataValueEnum, BasicValue, BasicValueEnum, FunctionValue, IntValue, PointerValue, StructValue};
 use inkwell::{AddressSpace, AtomicOrdering, FloatPredicate, IntPredicate};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -353,6 +353,10 @@ pub struct Codegen<'c, 'g> {
     frame_locals: Vec<LiveLocal>,
     /// The name of the function that `define` is compiling, for its frame record.
     again: Option<&'static rt::Global>,
+    /// The structs and enums that the form being compiled relies on, by
+    /// name or by layout. When one of them is defined again, the image
+    /// compiles the form again.
+    pub used: RefCell<Vec<&'static StructDef>>,
     /// The struct whose fields are being read, so that a field can be of its own type, as in `left: Node?`.
     defining: Option<&'static StructDef>,
 }
@@ -394,6 +398,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
             locals,
             frame_locals,
             again: None,
+            used: RefCell::new(Vec::new()),
             defining: None,
         }
     }
@@ -403,6 +408,26 @@ impl<'c, 'g> Codegen<'c, 'g> {
     pub fn another(&mut self, form: &Expr, form_id: u32) -> R<String> {
         self.form_id = form_id;
         self.form(form)
+    }
+
+    /// Note that the code relies on the structs in a type.
+    fn uses(&self, ty: Ty) {
+        match ty {
+            Ty::Struct(def) | Ty::Maybe(def) => {
+                let mut used = self.used.borrow_mut();
+                for def in std::iter::once(def).chain(def.owner.get().copied()) {
+                    if !used.iter().any(|d| std::ptr::eq(*d, def)) {
+                        used.push(def);
+                    }
+                }
+            }
+            Ty::Array(elem) => self.uses(*elem),
+            Ty::Map((key, value)) => {
+                self.uses(*key);
+                self.uses(*value);
+            }
+            _ => {}
+        }
     }
 
     pub fn form(&mut self, form: &Expr) -> R<String> {
@@ -482,7 +507,11 @@ impl<'c, 'g> Codegen<'c, 'g> {
         // A field may name a struct that the same text declares further on.
         let ahead = || self.defining.and_then(|_| self.globals.ahead.get(&(self.home.clone(), name.to_string())).copied());
         // While a declaration is read, a name it declares means the new definition.
-        Ok(ahead().or(found))
+        let def = ahead().or(found);
+        if let Some(def) = def {
+            self.uses(Ty::Struct(def));
+        }
+        Ok(def)
     }
 
     /// The type an annotation names.
@@ -1018,6 +1047,8 @@ impl<'c, 'g> Codegen<'c, 'g> {
     /// as in "parameter `r` of `area`". An `any` is checked when the code runs; a
     /// value of a known wrong type is an error now.
     fn coerce(&self, tv: TV<'c>, to: Ty, what: &str, pos: Pos) -> R<BasicValueEnum<'c>> {
+        self.uses(tv.ty);
+        self.uses(to);
         match (tv.ty, to) {
             (from, to) if from == to => Ok(tv.v),
             (_, Ty::Any) => Ok(self.boxed(tv)?.into()),
@@ -1560,7 +1591,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
         // place, and two definitions in one text are a mistake.
         let replaces = {
             let state = generic.state();
-            let others: Vec<&&Case> = state.cases.iter().filter(|c| c.variadic || c.params != ptys).collect();
+            let others: Vec<&&Case> = state.cases.iter().filter(|c| c.variadic || !crate::types::same_params(&ptys, &c.params)).collect();
             let with_default = def.params.iter().find(|p| p.default.is_some());
             if let Some(param) = with_default.filter(|_| generic.operator) {
                 return Err(Diagnostic::new(format!("`{name}` is an operator, and the parameters of an operator cannot have defaults"), param.pos).hint(format!("take `= ...` away from `{}`", param.name)));
@@ -1940,6 +1971,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
 
     /// `Point(1, 2)` where `Point` is known to be a struct.
     fn construct(&mut self, def: &'static StructDef, args: &[TV<'c>], arg_pos: &[Pos], pos: Pos) -> R<TV<'c>> {
+        self.uses(Ty::Struct(def));
         if args.len() != def.fields.len() {
             let mut d = Diagnostic::new(rt::wrong_field_count(def, args.len()), pos);
             d.note = Some(format!("`{}` is defined as `{}`", def.name, def.heading()));
@@ -1984,6 +2016,9 @@ impl<'c, 'g> Codegen<'c, 'g> {
             },
             _ => None,
         };
+        if let Some(def) = def {
+            self.uses(Ty::Struct(def));
+        }
         // `x.f(n: 1)` is `f(x, n: 1)`, which comes here again as that.
         if def.is_none() && matches!(&callee.kind, ExprKind::Field { object, .. } if !matches!(&object.kind, ExprKind::Name(q) if self.qualifier(q).is_some())) {
             return Ok(None);
@@ -2097,6 +2132,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
         };
         match object.ty {
             Ty::Struct(def) => {
+                self.uses(object.ty);
                 let Some(index) = def.field(name) else {
                     let (msg, hint) = rt::no_field(def, name);
                     return Err(Diagnostic::new(msg, pos).hint(hint));
@@ -2170,6 +2206,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
         }
         match object.ty {
             Ty::Struct(def) => {
+                self.uses(object.ty);
                 let Some(index) = def.field(name) else {
                     let (msg, hint) = rt::no_field(def, name);
                     return Err(Diagnostic::new(msg, pos).hint(hint));
@@ -2390,12 +2427,17 @@ impl<'c, 'g> Codegen<'c, 'g> {
             return None;
         }
         let home = self.globals.home_of(&self.home, name);
-        self.globals.get(&home, name).filter(|g| g.declared).and_then(|g| g.strukt).filter(|d| d.unit())
+        let def = self.globals.get(&home, name).filter(|g| g.declared).and_then(|g| g.strukt).filter(|d| d.unit());
+        if let Some(def) = def {
+            self.uses(Ty::Struct(def));
+        }
+        def
     }
 
     /// `Circle(r)`: whether the value is a `Circle`, and then patterns for its first fields.
     #[allow(clippy::too_many_arguments)]
     fn struct_pattern(&mut self, def: &'static StructDef, parts: &[Pattern], tv: TV<'c>, fail: BasicBlock<'c>, mutable: bool, global: bool, pos: Pos) -> R<()> {
+        self.uses(Ty::Struct(def));
         if def.enumeration {
             let (_, kinds) = rt::enum_made(def);
             return Err(Diagnostic::new(format!("`{}` is the enum itself, and a pattern names one of its kinds", def.name), pos).hint(kinds.replace("make one of them", "write one of them")));

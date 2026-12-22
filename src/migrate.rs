@@ -35,6 +35,20 @@ pub fn upgradable(v: Value, want: &StructDef) -> bool {
 
 /// A value of an older definition as a value of the newest one; or why it cannot be.
 pub fn upgrade(v: Value) -> Result<Value, String> {
+    upgrade_in(v, None)
+}
+
+/// An array or map of an older struct that becomes one of the newest, once
+/// the value that holds it has been brought over: the container, its new
+/// type, and its values brought over.
+enum Retype {
+    Array(Value, &'static Ty, Vec<Value>),
+    Map(Value, &'static (Ty, Ty), Vec<Value>),
+}
+
+/// The same, during a sweep, which may change the type of an array or a map
+/// that the value holds in a typed field, if no other typed code holds it.
+fn upgrade_in(v: Value, mut sweep: Option<&mut Sweep>) -> Result<Value, String> {
     let old = v.as_struct().def;
     let new = latest(old);
     let values = v.fields();
@@ -42,17 +56,27 @@ pub fn upgrade(v: Value) -> Result<Value, String> {
     let temp = gc::Temp::new();
     temp.keep(v);
     let mut fields = Vec::with_capacity(new.fields.len());
+    let mut retypes = Vec::new();
     for (i, (name, ty)) in new.fields.iter().enumerate() {
         let kept = old.field(name).map(|j| {
             let x = values[j];
             if x.tag == STRUCT && x.as_struct().def.newer.get().is_some() { upgrade(x).unwrap_or(x) } else { x }
         });
+        let planned = match (kept, sweep.as_deref_mut()) {
+            (Some(x), Some(sweep)) if ty.fit_value(x).is_none() => sweep.plan(x, *ty).transpose()?,
+            _ => None,
+        };
         let value = match kept.map(|x| (x, ty.fit_value(x))) {
             Some((x, Some(1))) => Value::float(x.bits as i64 as f64),
             Some((x, Some(_))) => x,
+            Some((x, None)) if planned.is_some() => {
+                retypes.extend(planned);
+                x
+            }
             // A field whose type changed takes its default, if it has one.
             Some((x, None)) => match new.default_value(i) {
                 Some(d) => d,
+                None if Kind::of(x).a() == ty.kind().a() => return Err(format!("its field `{name}` holds {} made for the old definition, which code compiled for it may still be using, and the field has no default", Kind::of(x).a())),
                 None => return Err(format!("its field `{name}` holds {}, which is not {}, and the field has no default", Kind::of(x).a(), ty.kind().a())),
             },
             None => match new.default_value(i) {
@@ -64,6 +88,25 @@ pub fn upgrade(v: Value) -> Result<Value, String> {
             return Err(format!("the default of `{name}` stopped with an error"));
         }
         fields.push(temp.keep(value));
+    }
+    // Everything can be brought over: now the arrays and maps change their types.
+    for retype in retypes {
+        match retype {
+            Retype::Array(a, elem, items) => {
+                let array = a.as_array();
+                array.elem = elem;
+                for (i, item) in items.into_iter().enumerate() {
+                    array.put(i, item);
+                }
+            }
+            Retype::Map(m, types, values) => {
+                let map = m.as_map();
+                map.types = types;
+                for (entry, value) in map.entries.iter_mut().zip(values) {
+                    entry.1 = value;
+                }
+            }
+        }
     }
     Ok(Value::structure(new, fields))
 }
@@ -95,7 +138,7 @@ pub fn sweep(def: &'static StructDef) -> Sweep {
         let mut seen = HashSet::new();
         for global in &globals {
             if let Some(v) = global.get() {
-                held_by_type(v, false, &mut seen, &mut sweep.held);
+                held_by_type(v, def, false, &mut seen, &mut sweep.held);
             }
         }
     }
@@ -122,7 +165,7 @@ impl Sweep {
         // An array or a map may hold itself.
         self.seen.insert(v.bits, None);
         let new = match v.tag {
-            STRUCT if !std::ptr::eq(v.as_struct().def, def) && std::ptr::eq(latest(v.as_struct().def), def) => match upgrade(v) {
+            STRUCT if !std::ptr::eq(v.as_struct().def, def) && std::ptr::eq(latest(v.as_struct().def), def) => match upgrade_in(v, Some(self)) {
                 Ok(new) => {
                     self.brought += 1;
                     Some(self.keep(new))
@@ -228,6 +271,29 @@ impl Sweep {
         new
     }
 
+    /// How an array or map in a field becomes one of the type `want`, if it
+    /// is one made for an older struct that no other typed code holds.
+    fn plan(&mut self, x: Value, want: Ty) -> Option<Result<Retype, String>> {
+        if !self.retype || self.held.contains(&x.bits) {
+            return None;
+        }
+        let brought = |items: Vec<Value>| -> Result<Vec<Value>, String> {
+            items.into_iter().map(|item| if item.tag == STRUCT && item.as_struct().def.newer.get().is_some() { upgrade(item) } else { Ok(item) }).collect()
+        };
+        match (x.tag, want) {
+            (ARRAY, Ty::Array(elem)) if newer_type(*x.as_array().elem, *elem) => {
+                let array = x.as_array();
+                let items = (0..array.len as usize).map(|i| array.get(i)).collect();
+                Some(brought(items).map(|items| Retype::Array(x, elem, items.into_iter().map(|v| self.keep(v)).collect())))
+            }
+            (MAP, Ty::Map(types)) if x.as_map().types.0 == types.0 && newer_type(x.as_map().types.1, types.1) => {
+                let values = x.as_map().entries.iter().map(|e| e.1).collect();
+                Some(brought(values).map(|values| Retype::Map(x, types, values.into_iter().map(|v| self.keep(v)).collect())))
+            }
+            _ => None,
+        }
+    }
+
     fn keep(&self, v: Value) -> Value {
         self.temp.as_ref().map_or(v, |t| t.keep(v))
     }
@@ -267,19 +333,21 @@ fn new_type(ty: Ty, def: &'static StructDef) -> Ty {
 /// Mark the arrays and maps that typed code may hold: those reached through
 /// a typed field, a typed array or map, or a closure's captures. `typed`
 /// says whether `v` itself was reached so.
-fn held_by_type(v: Value, typed: bool, seen: &mut HashSet<(u64, bool)>, held: &mut HashSet<u64>) {
+fn held_by_type(v: Value, def: &'static StructDef, typed: bool, seen: &mut HashSet<(u64, bool)>, held: &mut HashSet<u64>) {
     if !matches!(v.tag, STRUCT | ARRAY | MAP | TUPLE | crate::value::FN) || !seen.insert((v.bits, typed)) {
         return;
     }
     match v.tag {
         STRUCT => {
+            // A value that the sweep brings over is replaced, so what it holds is not held by its old type.
+            let replaced = v.as_struct().def.newer.get().is_some_and(|_| std::ptr::eq(latest(v.as_struct().def), def));
             for (slot, (_, ty)) in v.slots().iter().zip(&v.as_struct().def.fields) {
                 if !ty.inline() {
-                    held_by_type(*slot, typed || *ty != Ty::Any, seen, held);
+                    held_by_type(*slot, def, typed || (*ty != Ty::Any && !replaced), seen, held);
                 }
             }
         }
-        TUPLE => v.as_tuple().iter().for_each(|item| held_by_type(*item, typed, seen, held)),
+        TUPLE => v.as_tuple().iter().for_each(|item| held_by_type(*item, def, typed, seen, held)),
         ARRAY => {
             if typed {
                 held.insert(v.bits);
@@ -287,7 +355,7 @@ fn held_by_type(v: Value, typed: bool, seen: &mut HashSet<(u64, bool)>, held: &m
             let array = v.as_array();
             if !array.elem.inline() && array.elem.floats() == 0 && *array.elem != Ty::Bool {
                 for i in 0..array.len as usize {
-                    held_by_type(array.get(i), typed || *array.elem != Ty::Any, seen, held);
+                    held_by_type(array.get(i), def, typed || *array.elem != Ty::Any, seen, held);
                 }
             }
         }
@@ -297,17 +365,26 @@ fn held_by_type(v: Value, typed: bool, seen: &mut HashSet<(u64, bool)>, held: &m
             }
             let map = v.as_map();
             for (key, value) in &map.entries {
-                held_by_type(*key, true, seen, held);
-                held_by_type(*value, typed || map.types.1 != Ty::Any, seen, held);
+                held_by_type(*key, def, true, seen, held);
+                held_by_type(*value, def, typed || map.types.1 != Ty::Any, seen, held);
             }
         }
         _ => {
             let c = v.as_closure();
             if c.ncaptures > 0 {
                 for capture in unsafe { std::slice::from_raw_parts(c.captures, c.ncaptures as usize) } {
-                    held_by_type(*capture, true, seen, held);
+                    held_by_type(*capture, def, true, seen, held);
                 }
             }
         }
+    }
+}
+
+/// Whether `new` is the newest definition of the older struct `old`, with
+/// the same `?` or not.
+fn newer_type(old: Ty, new: Ty) -> bool {
+    match (old, new) {
+        (Ty::Struct(o), Ty::Struct(n)) | (Ty::Maybe(o), Ty::Maybe(n)) => !std::ptr::eq(o, n) && std::ptr::eq(latest(o), n),
+        _ => false,
     }
 }

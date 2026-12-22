@@ -8,6 +8,7 @@ use crate::ast::{CCall, Expr, ExprKind, FnDef, Param, Pattern, Type};
 use crate::ffi::{self, CType};
 use crate::codegen::{is_operator, Codegen, Globals, PRELUDE};
 use crate::gc;
+use crate::types::StructDef;
 use crate::diag::{from_another_language, nearest, Diagnostic, Pos};
 use crate::jit::Jit;
 use crate::lexer::{lex, Tok};
@@ -32,6 +33,42 @@ pub struct Image {
     operators: &'static Operators,
     /// Compile functions so that the break prompt can show their locals.
     locals: bool,
+    /// Set while definitions are compiled again for structs that changed.
+    recompiling: std::sync::atomic::AtomicBool,
+}
+
+/// A definition of a function, struct or enum, kept so that it can be
+/// compiled again when a struct it relies on is defined again.
+#[derive(Clone)]
+struct Definition {
+    /// The module and the name, with the parameter types of a function: a
+    /// definition sent again with the same ones takes this one's place.
+    key: (String, String),
+    name: String,
+    form: Expr,
+    source: u32,
+    uses: Vec<&'static StructDef>,
+    /// A struct or an enum: these are compiled again first, since functions use them.
+    declares_type: bool,
+    /// If compiling it again failed: the newest definitions it was tried
+    /// with. It is tried again only once one of those changes.
+    failed: Option<Vec<&'static StructDef>>,
+}
+
+impl Definition {
+    fn stale(&self) -> impl Iterator<Item = &'static StructDef> + '_ {
+        self.uses.iter().copied().filter(|d| !d.current.load(std::sync::atomic::Ordering::Acquire))
+    }
+
+    /// The newest definitions of the structs it uses that changed.
+    fn newest(&self) -> Vec<&'static StructDef> {
+        self.stale().map(crate::migrate::latest).collect()
+    }
+
+    /// Whether it should be compiled again.
+    fn due(&self) -> bool {
+        self.stale().next().is_some() && self.failed.as_ref().is_none_or(|tried| !tried.iter().zip(self.newest()).all(|(a, b)| std::ptr::eq(*a, b)) || tried.len() != self.newest().len())
+    }
 }
 
 struct State {
@@ -57,6 +94,8 @@ struct State {
     /// Every name that code given to the image has mentioned. A declaration
     /// of one of these cannot wait: code that reads it may exist already.
     mentioned: HashSet<String>,
+    /// The definitions given to the image, in the order they were last given.
+    definitions: Vec<Definition>,
 }
 
 struct Waiting {
@@ -224,8 +263,8 @@ impl Image {
             info.global.set(Value::float(*value));
         }
         let root = std::env::current_dir().unwrap_or_default();
-        let state = State { globals, next_form: 0, sources: Vec::new(), root, libs: HashMap::new(), packages: HashMap::new(), project: None, owners: HashMap::new(), waiting: HashMap::new(), mentioned: HashSet::new() };
-        Ok(Image { jit: Jit::new()?, settling: Mutex::new(()), state: Mutex::new(state), operators: leak(operators), locals })
+        let state = State { globals, next_form: 0, sources: Vec::new(), root, libs: HashMap::new(), packages: HashMap::new(), project: None, owners: HashMap::new(), waiting: HashMap::new(), mentioned: HashSet::new(), definitions: Vec::new() };
+        Ok(Image { jit: Jit::new()?, settling: Mutex::new(()), state: Mutex::new(state), operators: leak(operators), locals, recompiling: std::sync::atomic::AtomicBool::new(false) })
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -391,6 +430,7 @@ impl Image {
     /// The value is the last form's. Many small forms cost far less this
     /// way than one at a time; if one does not compile, none has run.
     fn run_together(&self, forms: &[&Expr], source: u32, module: &str, frame: Vec<LiveLocal>) -> Result<Value, Diagnostic> {
+        let mut used = Vec::new();
         let entries = unsafe {
             // What the compiler makes (constants, definitions) is kept for good.
             let _constants = gc::permanent();
@@ -404,7 +444,12 @@ impl Image {
             let tsctx = LLVMOrcCreateNewThreadSafeContextFromLLVMContext(raw);
             let mut cg = Codegen::new(ContextRef::new(raw), &mut state.globals, id, source, module, self.locals, frame);
 
-            let compiled = forms.iter().enumerate().map(|(k, form)| cg.another(form, id + k as u32)).collect::<Result<Vec<String>, Diagnostic>>().and_then(|symbols| {
+            let compiled = forms.iter().enumerate().map(|(k, form)| {
+                cg.used.borrow_mut().clear();
+                let symbol = cg.another(form, id + k as u32);
+                used.push(std::mem::take(&mut *cg.used.borrow_mut()));
+                symbol
+            }).collect::<Result<Vec<String>, Diagnostic>>().and_then(|symbols| {
                 cg.module.verify().map_err(|e| internal(format!("the generated code is invalid: {}", e.to_string())))?;
                 self.jit.optimise(&cg.module).map_err(internal)?;
                 Ok(symbols)
@@ -438,7 +483,91 @@ impl Image {
                 return Err(self.diagnose(take_error(), module));
             }
         }
+        self.remember(forms, used, source, module);
+        if !self.recompiling.load(std::sync::atomic::Ordering::Acquire) {
+            self.recompile();
+        }
         Ok(v)
+    }
+
+    /// Keep the definitions among `forms`, with the structs each relies on.
+    fn remember(&self, forms: &[&Expr], used: Vec<Vec<&'static StructDef>>, source: u32, module: &str) {
+        let mut state = self.state();
+        for (form, uses) in forms.iter().zip(used) {
+            let (name, detail, declares_type) = match &bare(form).kind {
+                ExprKind::Fn(def) if def.name.is_some() => (def.name.clone().unwrap(), format!("{:?}", def.params.iter().map(|p| &p.ty).collect::<Vec<_>>()), false),
+                ExprKind::Struct(decl) => (decl.name.clone(), String::new(), true),
+                ExprKind::Enum(decl) => (decl.name.clone(), String::new(), true),
+                _ => continue,
+            };
+            let key = (module.to_string(), format!("{name} {detail}"));
+            state.definitions.retain(|d| d.key != key);
+            state.definitions.push(Definition { key, name, form: (*form).clone(), source, uses, declares_type, failed: None });
+        }
+    }
+
+    /// Compile again the definitions that rely on a struct or an enum that
+    /// has been defined again with other fields: structs and enums first,
+    /// which may change more, then functions. One that no longer compiles
+    /// keeps the old definition, and a note shows why.
+    fn recompile(&self) {
+        let stale = |state: &State| state.definitions.iter().any(Definition::due);
+        if !stale(&self.state()) {
+            return;
+        }
+        self.recompiling.store(true, std::sync::atomic::Ordering::Release);
+        let mut tries: HashMap<(String, String), u32> = HashMap::new();
+        let (mut again, mut failed) = (Vec::<String>::new(), Vec::<(String, Vec<String>, Diagnostic)>::new());
+        loop {
+            let pending: Vec<Definition> = {
+                let state = self.state();
+                let waiting: Vec<&Definition> = state.definitions.iter().filter(|d| d.due() && tries.get(&d.key).copied().unwrap_or(0) < 3).collect();
+                let types: Vec<&Definition> = waiting.iter().copied().filter(|d| d.declares_type).collect();
+                if types.is_empty() { waiting } else { types }.into_iter().cloned().collect()
+            };
+            if pending.is_empty() {
+                break;
+            }
+            for d in pending {
+                *tries.entry(d.key.clone()).or_insert(0) += 1;
+                // A kind of an enum is named by its enum.
+                let mut old: Vec<String> = Vec::new();
+                for s in d.stale() {
+                    let name = format!("`{}`", s.owner.get().map_or(&s.name, |o| &o.name));
+                    if !old.contains(&name) {
+                        old.push(name);
+                    }
+                }
+                match self.run(&d.form, d.source, &d.key.0, Vec::new()) {
+                    Ok(_) => {
+                        if !again.contains(&d.name) {
+                            again.push(d.name.clone());
+                        }
+                    }
+                    Err(e) => {
+                        // It is not tried again until a struct it uses changes again.
+                        tries.insert(d.key.clone(), 3);
+                        if let Some(kept) = self.state().definitions.iter_mut().find(|k| k.key == d.key) {
+                            kept.failed = Some(d.newest());
+                        }
+                        failed.push((d.name.clone(), old, e));
+                    }
+                }
+            }
+        }
+        self.recompiling.store(false, std::sync::atomic::Ordering::Release);
+        if !again.is_empty() {
+            let names: Vec<String> = again.iter().map(|n| format!("`{n}`")).collect();
+            runtime::say(&format!("note: compiled again for the new definitions: {}", names.join(", ")));
+        }
+        for (name, old, e) in failed {
+            let (list, ones) = match old.split_last() {
+                Some((last, rest)) if !rest.is_empty() => (format!("{} and {last}", rest.join(", ")), "ones"),
+                _ => (old.join(""), "one"),
+            };
+            runtime::say(&format!("note: `{name}` still uses the old {list}, because it does not compile with the new {ones}:"));
+            runtime::say(self.render(&e).trim_end());
+        }
     }
 
     /// For an `extern fn`, the function that stands for it.
@@ -1319,17 +1448,20 @@ let t = Node(1, Node(2, Node(3)), Node(4))
         image.eval("struct Point { x: float, y: float }\nlet p = Point(1, 2)\nvar pts = [Point(3, 4), Point(5, 6)]\nlet named = [\"a\": Point(7, 8)]\nlet mixed: [any] = [1, (Point(0, 1), \"t\")]\nstruct Scene { pts: [Point] }\nlet scene = Scene([Point(9, 9)])\nlet kept = scene.pts\nfn old_x(q: Point) -> float { q.x }", "test").unwrap();
         runtime::capture_output();
         image.eval("struct Point { x: float, y: float, z: float = 0.5 }", "test").unwrap();
-        assert_eq!(runtime::take_output(), "note: 5 values of `Point` brought over to its new definition\n");
+        // `Scene` and `old_x` rely on `Point`, so they are compiled again, and the scene is brought over.
+        assert_eq!(runtime::take_output(), "note: 5 values of `Point` brought over to its new definition\nnote: 1 value of `Scene` brought over to its new definition\nnote: compiled again for the new definitions: `Scene`, `old_x`\n");
         // Globals, typed arrays and maps, and what untyped arrays and tuples hold.
         assert_eq!(result(&image, "(p, pts, named, mixed)"), "(Point(1.0, 2.0, 0.5), [Point(3.0, 4.0, 0.5), Point(5.0, 6.0, 0.5)], [\"a\": Point(7.0, 8.0, 0.5)], [1, (Point(0.0, 1.0, 0.5), \"t\")])");
         assert_eq!(result(&image, "pts.push(Point(0, 0, 1))\nfn total(ps: [Point]) -> float {\n    var t = 0.0\n    for q in ps { t += q.z }\n    t\n}\ntotal(pts)"), "2.0");
-        // An array that a typed field of a struct holds is left to the code compiled for the old `Point`.
-        assert_eq!(result(&image, "(kept, scene.pts[0].x)"), "([Point(9.0, 9.0)], 9.0)");
-        // An old value is brought over where new code wants it, or a field only the new definition has is read.
-        image.eval("let old = scene.pts[0]\nfn depth(q: Point) -> float { q.z }", "test").unwrap();
-        assert_eq!(result(&image, "(depth(old), old.z, old)"), "(0.5, 0.5, Point(9.0, 9.0))");
-        // Code compiled for the old `Point` cannot take a new value.
-        assert_eq!(result(&image, "old_x(p)"), "error: argument 1 of `old_x` must be a Point as it was defined earlier, but this is a Point");
+        // `Scene` was compiled again, so the array it holds was brought over with it.
+        assert_eq!(result(&image, "(kept, scene.pts[0].z)"), "([Point(9.0, 9.0, 0.5)], 0.5)");
+        // What a closure holds is left to the code compiled for the old `Point`. Such an old value
+        // is brought over where new code wants it, or a field only the new definition has is read.
+        assert_eq!(result(&image, "let held = (fn() { let q = Point(9, 9, 0.0)\n fn() { q } })()"), "");
+        image.eval("struct Point { x: float, y: float, z: float = 0.5, t: int = 2 }\nlet old = held()\nfn depth(q: Point) -> float { q.z }", "test").unwrap();
+        assert_eq!(result(&image, "(depth(old), old.t, old)"), "(0.0, 2, Point(9.0, 9.0, 0.0))");
+        // `old_x` was compiled again, so it takes the new value.
+        assert_eq!(result(&image, "old_x(p)"), "1.0");
         // A value that cannot be brought over keeps its old definition, and the note says why.
         runtime::capture_output();
         image.eval("struct Point { x: float, y: float, w: str }", "test").unwrap();
@@ -1340,6 +1472,33 @@ let t = Node(1, Node(2, Node(3)), Node(4))
         assert_eq!(result(&image, "struct Point { x: int = 0, y: float }\np"), "Point(0, 2.0)");
         // Kinds of an enum are brought over as structs are.
         assert_eq!(result(&image, "enum Shape { Circle(r: float), Empty }\nlet shapes = [Circle(1), Empty]\nenum Shape { Circle(r: float, filled: bool = false), Empty, Square(s: float) }\nshapes"), "[Circle(1.0, false), Empty]");
+    }
+
+    #[test]
+    fn dependents_compiled_again() {
+        let (_turn, image) = image();
+        image.eval("struct Point { x: float, y: float }\nstruct Scene { pts: [Point] }\nlet scene = Scene([Point(1, 2)])\nfn origin() { Point(0, 0) }\nfn norm(q: Point) -> float { sqrt(q.x * q.x + q.y * q.y) }\nfn first(s: Scene) -> float { s.pts[0].x }", "test").unwrap();
+        runtime::capture_output();
+        image.eval("struct Point { x: float, z: float = 5.0 }", "test").unwrap();
+        let out = runtime::take_output();
+        assert!(out.contains("note: compiled again for the new definitions: `Scene`, `origin`, `first`\n"), "{out}");
+        assert!(out.contains("note: `norm` still uses the old `Point`, because it does not compile with the new one:\nerror: `Point` has no field `y`\n  at test:5:48\n"), "{out}");
+        // A function that makes a `Point` makes a new one, and a struct that holds them holds new ones.
+        assert_eq!(result(&image, "(origin(), scene, first(scene))"), "(Point(0.0, 0.0), Scene([Point(1.0, 5.0)]), 1.0)");
+        // What no longer compiles is reported once, not after every form.
+        runtime::capture_output();
+        assert_eq!(result(&image, "1 + 1"), "2");
+        assert_eq!(runtime::take_output(), "");
+        // Once `Point` has `y` again, `norm` compiles again by itself.
+        runtime::capture_output();
+        assert_eq!(result(&image, "struct Point { x: float, y: float = 4.0, z: float = 5.0 }\nnorm(Point(3))"), "5.0");
+        assert!(runtime::take_output().contains("`norm`"));
+        // A `match` on the kinds of an enum is compiled again with them.
+        image.eval("enum Shape { Circle(r: float), Empty }\nfn area(s: Shape) -> float {\n    match s {\n        Circle(r) => 3.0 * r * r\n        Empty => 0.0\n    }\n}", "test").unwrap();
+        runtime::capture_output();
+        image.eval("enum Shape { Circle(r: float), Empty, Square(s: float) }", "test").unwrap();
+        let out = runtime::take_output();
+        assert!(out.contains("note: `area` still uses the old `Shape`, because it does not compile with the new one:\nerror: this `match` does not handle every kind of `Shape`"), "{out}");
     }
 
     #[test]
@@ -1495,8 +1654,9 @@ let t = Node(1, Node(2, Node(3)), Node(4))
         assert_eq!(ok("fn make(f, a, b) { f(a, b) }\nmake(Point, 1, 2)"), "Point(1.0, 2.0)");
         // The same fields again change nothing; other fields make a new type.
         assert_eq!(ok("struct Point { x: float, y: float }\nlen2(p)"), "5.0");
-        assert_eq!(ok("struct Point { x: float, y: float, z: float }\nlen2(p)"), "5.0");
-        assert_eq!(ok("len2(Point(1, 2, 3))"), "error: argument 1 of `len2` must be a Point as it was defined earlier, but this is a Point");
+        // `len2` is compiled again for the new `Point`; `p` cannot be brought over to it, since `z` has no default.
+        assert_eq!(ok("struct Point { x: float, y: float, z: float }\nlen2(p)"), "error: argument 1 of `len2` must be a Point, but this is a `Point` made before `Point` was defined again, and it cannot be brought over: the field `z` is new and has no default");
+        assert_eq!(ok("len2(Point(1, 2, 3))"), "5.0");
         assert_eq!(ok("fn len2(p: Point) -> float { p.x + p.y + p.z }\n(len2(Point(1, 2, 3)), p.x)"), "(6.0, 1.0)");
     }
 
