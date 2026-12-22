@@ -112,6 +112,9 @@ pub struct Globals {
     /// Structs that a text declares and the image does not have yet, by
     /// module and name, so that two structs can refer to each other.
     pub ahead: HashMap<(String, String), &'static StructDef>,
+    /// Kinds that an enum had and lost when it was defined again, by module
+    /// and name, with the enum, so that a use of one can say so.
+    pub gone: HashMap<(String, String), &'static StructDef>,
 }
 
 impl Globals {
@@ -138,6 +141,14 @@ impl Globals {
                 _ => {}
             }
         }
+    }
+
+    /// The enum that had `name` as a kind, if the kind went when the enum was defined again and the name has not been defined since.
+    pub fn gone_kind(&self, module: &str, name: &str) -> Option<&'static StructDef> {
+        if self.get(module, name).is_some_and(|g| g.declared) {
+            return None;
+        }
+        self.gone.get(&(module.to_string(), name.to_string())).copied()
     }
 
     pub fn module(&mut self, name: &str) -> &mut ModuleInfo {
@@ -1419,7 +1430,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
     /// The case that a definition will add to its function, or put in place of the one with the same parameter types.
     fn prepare(&self, generic: &'static Generic, ptys: &[Ty], rty: Ty, id: u64, def: &FnDef, replaces: bool) -> &'static Case {
         let state = generic.state();
-        let existing = state.cases.iter().copied().find(|c| !replaces && !c.variadic && c.params == ptys);
+        let existing = state.cases.iter().copied().find(|c| !replaces && !c.variadic && crate::types::same_params(ptys, &c.params));
         // The same signature again: callers compiled against the old case can go on using its cell.
         let same = existing.filter(|c| c.signature == id && c.ret == rty);
         let after = if replaces { 1 } else { state.cases.len() + existing.is_none() as usize };
@@ -1661,6 +1672,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
                         info.declared = false;
                         info.strukt = None;
                         info.global.clear();
+                        self.globals.gone.insert((home.clone(), kind.name.clone()), def);
                     }
                 }
             }
@@ -1736,7 +1748,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
         let state = generic.state();
         let (mut cases, mut stamp) = (state.cases.clone(), state.stamp);
         if let Some(pending) = self.pending.filter(|p| std::ptr::eq(p.owner, generic)) {
-            match cases.iter().position(|c| !c.variadic && c.params == pending.params) {
+            match cases.iter().position(|c| !c.variadic && crate::types::same_params(&pending.params, &c.params)) {
                 _ if pending.replaces => cases = vec![pending],
                 Some(i) => cases[i] = pending,
                 None => cases.push(pending),
@@ -2226,6 +2238,9 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 let global = info.global;
                 self.write_global(global, self.boxed(checked)?)?;
             }
+            Pattern::Bind(name) if !global && self.lookup(name).is_none() && self.gone_kind(name).is_some() => {
+                return Err(self.gone_error(name, pos));
+            }
             // A kind of an enum with no fields, such as `Empty`, is a value to compare with.
             Pattern::Bind(name) if self.unit_named(name).is_some() => {
                 let def = self.unit_named(name).unwrap();
@@ -2256,6 +2271,9 @@ impl<'c, 'g> Codegen<'c, 'g> {
             }
             Pattern::Struct(name, parts) => {
                 let Some(def) = self.struct_named(name, pos)? else {
+                    if self.gone_kind(name).is_some() {
+                        return Err(self.gone_error(name, pos));
+                    }
                     let d = Diagnostic::new(format!("`{name}` is not a struct or a kind of an enum"), pos);
                     return Err(d.hint("a pattern with brackets names a struct or a kind of an enum, as in `Circle(r) => ...`"));
                 };
@@ -2277,6 +2295,20 @@ impl<'c, 'g> Codegen<'c, 'g> {
             }
         }
         Ok(())
+    }
+
+    /// The enum that had `name` as a kind before it was defined again without it.
+    fn gone_kind(&self, name: &str) -> Option<&'static StructDef> {
+        let home = self.globals.home_of(&self.home, name);
+        self.globals.gone_kind(&home, name)
+    }
+
+    /// The error for a pattern that names a kind its enum no longer has.
+    fn gone_error(&self, name: &str, pos: Pos) -> Diagnostic {
+        let def = self.gone_kind(name).unwrap();
+        let (_, kinds) = rt::enum_made(def);
+        Diagnostic::new(format!("`{name}` is no longer a kind of `{}`: the enum was defined again without it", def.name), pos)
+            .hint(format!("{}; a value made before keeps its old kind and fits none of them, so end with `_ => ...` to take it", kinds.replace("make one of them", "match the kinds it has now")))
     }
 
     /// The kind of an enum with no fields that a name in a pattern means, if it means one.

@@ -84,6 +84,23 @@ pub fn map_ty(types: &'static (Ty, Ty)) -> &'static Ty {
     kept
 }
 
+/// Whether a case with parameters `new` takes the place of one with `old`:
+/// the same types, where a struct or enum may be one defined again since,
+/// in the same module with the same name. A function sent again after its
+/// struct changed then replaces the old one rather than being added beside it.
+pub fn same_params(new: &[Ty], old: &[Ty]) -> bool {
+    fn same(new: Ty, old: Ty) -> bool {
+        let again = |n: &StructDef, o: &StructDef| std::ptr::eq(n, o) || (n.name == o.name && n.module == o.module && !o.current.load(std::sync::atomic::Ordering::Acquire));
+        match (new, old) {
+            (Ty::Struct(n), Ty::Struct(o)) | (Ty::Maybe(n), Ty::Maybe(o)) => again(n, o),
+            (Ty::Array(n), Ty::Array(o)) => same(*n, *o),
+            (Ty::Map(n), Ty::Map(o)) => same(n.0, o.0) && same(n.1, o.1),
+            (n, o) => n == o,
+        }
+    }
+    new.len() == old.len() && new.iter().zip(old).all(|(n, o)| same(*n, *o))
+}
+
 /// How well an argument suits a parameter.
 pub enum Fit {
     /// It does; a higher score is a closer fit.

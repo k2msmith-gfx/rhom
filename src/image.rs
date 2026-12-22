@@ -115,6 +115,18 @@ fn words(src: &str) -> HashSet<String> {
     tokens.into_iter().filter_map(|t| match t.tok { Tok::Ident(name) => Some(name), _ => None }).collect()
 }
 
+/// The name that the last form of a text defines, as the prompt shows it
+/// once the definition has run: a function, a struct or an enum.
+pub fn defined_name(src: &str) -> Option<String> {
+    let forms = parse(src).ok()?;
+    match &bare(forms.last()?).kind {
+        ExprKind::Fn(def) => def.name.clone(),
+        ExprKind::Struct(decl) => Some(decl.name.clone()),
+        ExprKind::Enum(decl) => Some(decl.name.clone()),
+        _ => None,
+    }
+}
+
 /// A declaration that can be compiled when it is first mentioned.
 fn can_wait(form: &Expr) -> bool {
     plain(form) || matches!(bare(form).kind, ExprKind::Struct(_))
@@ -340,7 +352,14 @@ impl Image {
         d.interrupted = raised.interrupted;
         d.trace = raised.trace;
         d.broke = raised.broke;
-        if let Some(name) = &raised.unbound {
+        let gone = raised.unbound.as_ref().and_then(|name| {
+            let globals = &self.state().globals;
+            globals.gone_kind(&globals.home_of(module, name), name)
+        });
+        if let (Some(name), Some(def)) = (&raised.unbound, gone) {
+            d.msg = format!("`{name}` is no longer a kind of `{}`: the enum was defined again without it", def.name);
+            d.hint = Some(runtime::enum_made(def).1);
+        } else if let Some(name) = &raised.unbound {
             let names = self.names(module, "");
             d.hint = Some(match (from_another_language(name), nearest(name, names.iter().map(String::as_str))) {
                 (Some(other), _) => other.to_string(),
@@ -1056,6 +1075,12 @@ pub(crate) mod tests {
         }
     }
 
+    /// The whole report for the error that `src` causes, in this image.
+    fn report_in(image: &Image, src: &str) -> String {
+        let d = image.eval(src, "test.rhom").expect_err("the source should fail");
+        image.render(&d)
+    }
+
     /// The whole report for the error that `src` causes, in a fresh image.
     fn report(src: &str) -> String {
         let (_turn, image) = image();
@@ -1259,8 +1284,14 @@ let t = Node(1, Node(2, Node(3)), Node(4))
         assert_eq!(result(&image, "area(a)"), "4.0");
         // Other kinds: values made before keep the old definition, and a kind that went is no longer a name.
         result(&image, "enum Shape { Square(side: float), Empty }");
-        assert_eq!(result(&image, "match a { Circle(r) => r\n _ => -1 }"), "error: `Circle` is not a struct or a kind of an enum");
+        assert_eq!(result(&image, "match a { Circle(r) => r\n _ => -1 }"), "error: `Circle` is no longer a kind of `Shape`: the enum was defined again without it");
+        assert_eq!(result(&image, "Circle(1)"), "error: `Circle` is no longer a kind of `Shape`: the enum was defined again without it");
+        assert!(report_in(&image, "match a { Square(x) => x\n Circle => 0 }").contains("hint: match the kinds it has now: `Square(...)` or `Empty`; a value made before keeps its old kind and fits none of them, so end with `_ => ...` to take it"));
         assert_eq!(result(&image, "fn side(s: Shape) -> float {\n    match s {\n        Square(x) => x\n        Empty => 0.0\n    }\n}\nside(Square(3))"), "3.0");
+        // `area` sent again for the new `Shape` takes the place of the old one, so an old value is not quietly given to the old code.
+        assert_eq!(result(&image, "fn area(s: Shape) -> float {\n    match s {\n        Square(x) => x * x\n        Empty => 0.0\n    }\n}\narea(Square(3))"), "9.0");
+        let d = image.eval("area(a)", "test.rhom").unwrap_err();
+        assert_eq!((d.msg.as_str(), d.hint.as_deref()), ("argument 1 of `area` must be a Shape, but this is a Circle as it was defined earlier", Some("`Circle` was defined again after this value was made; make the value again")));
     }
 
     #[test]

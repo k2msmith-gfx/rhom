@@ -982,7 +982,7 @@ pub extern "C" fn rhom_define(case: *const Case, f: Value, defaults: *const Valu
     if case.replaces {
         state.cases.clear();
     }
-    match state.cases.iter().position(|c| c.variadic == case.variadic && c.params == case.params) {
+    match state.cases.iter().position(|c| c.variadic == case.variadic && crate::types::same_params(&case.params, &c.params)) {
         Some(i) => state.cases[i] = case,
         None => state.cases.push(case),
     }

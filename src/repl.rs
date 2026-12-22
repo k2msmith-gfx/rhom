@@ -109,8 +109,15 @@ pub fn break_prompt(image: &Image, error: &Raised, frames: &[LiveFrame], out: &m
             }
             _ => {
                 if let Ok(v) = eval(line, out) {
-                    if v.tag != NONE {
-                        let _ = writeln!(out, "{}", v.repr());
+                    // A definition shows its name, as at the prompt.
+                    match crate::image::defined_name(line) {
+                        Some(name) => {
+                            let _ = writeln!(out, "{name}");
+                        }
+                        _ if v.tag != NONE => {
+                            let _ = writeln!(out, "{}", v.repr());
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -300,5 +307,16 @@ mod tests {
         let (result, text) = with_break_prompt(&image, "quit()\nfirst([0, 4]) + check(-1)", &[",return 1"]);
         assert_eq!(result, Ok(Some("3".to_string())));
         assert!(text.starts_with("break: n is negative"), "{text}");
+    }
+
+    #[test]
+    fn definitions_at_the_break_prompt() {
+        let (_turn, image) = crate::image::tests::image();
+        let image = Arc::new(image);
+        image.eval("enum Shape { Circle(r: float), Empty }\nfn size(s: Shape) {\n    var m = [\"a\": 1]\n    m[\"b\"] + 1\n}", "t.rhom").unwrap();
+        // A definition shows its name; maps and enums are shown and used in the frame.
+        let (result, text) = with_break_prompt(&image, "size(Circle(2))", &[",locals", "m[\"b\"] = 2", "enum Shape { Circle(r: float), Empty }", "fn twice(x) { x * 2 }", "twice(m[\"b\"]) + s.r", ",return 0"]);
+        assert_eq!(result, Ok(Some("0".to_string())));
+        assert!(text.ends_with("  s = Circle(2.0)\n  m = [\"a\": 1]\nShape\ntwice\n6.0\n"), "{text}");
     }
 }
