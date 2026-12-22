@@ -965,6 +965,14 @@ unsafe extern "C" fn construct(c: *const Closure, argc: u64, argv: *const Value)
     Value::structure(def, fields)
 }
 
+/// The struct that a value makes, if the value is what a struct's name holds.
+pub fn struct_def(v: Value) -> Option<&'static StructDef> {
+    if v.tag != FN || v.as_closure().code as usize != construct as *const () as usize {
+        return None;
+    }
+    Some(unsafe { &*((*v.as_closure().captures).bits as *const StructDef) })
+}
+
 /// A `struct` definition has run: its name now holds the function that makes one.
 pub extern "C" fn rhom_define_struct(def: *const StructDef, global: *const Global) -> Value {
     let def: &'static StructDef = unsafe { &*def };
@@ -1219,6 +1227,7 @@ pub fn builtins() -> Vec<Builtin> {
         .chain(graphics::builtins())
         .chain(crate::threads::builtins())
         .chain(crate::ffi::builtins())
+        .chain(crate::cstruct::builtins())
         .map(|(name, heading, doc, arity, code)| {
             let inner = Value { tag: NONE, bits: code as *const () as u64 };
             Builtin { name, heading, doc, arity, value: Value::function(checked, arity, Some(name), vec![inner]) }

@@ -412,7 +412,7 @@ fn collect_as_active() -> Stats {
 }
 
 fn is_heap(tag: u64) -> bool {
-    matches!(tag, STR | FN | TUPLE | BOX | STRUCT | VEC2..=IMAGE | THREAD | CHANNEL | MUTEX)
+    matches!(tag, STR | FN | TUPLE | BOX | STRUCT | VEC2..=IMAGE | THREAD | CHANNEL | MUTEX | PACKED)
 }
 
 /// Roughly the bytes an object takes.
@@ -494,6 +494,7 @@ unsafe fn free(tag: u64, addr: usize) {
             drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(img.data, (img.width * img.height * 4) as usize)));
         }
         THREAD | CHANNEL | MUTEX => threads::free(tag, addr),
+        PACKED => crate::cstruct::free(addr),
         _ => {}
     }
 }

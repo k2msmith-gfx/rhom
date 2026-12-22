@@ -183,8 +183,13 @@ impl Parser {
         let pos = self.pos();
         let next = self.toks.get(self.i + 1).map(|t| t.tok.clone());
         let kind = if self.eat_kw("pub") {
+            let c_function = matches!((self.peek(), &next), (Tok::Ident(word), _) if word == "extern") && matches!(self.toks.get(self.i + 1).map(|t| &t.tok), Some(Tok::Kw("fn")));
+            if c_function {
+                let inner = self.top_level()?.expect("an `extern fn` starts here");
+                return Ok(Some(Expr { kind: ExprKind::Pub(Box::new(inner)), pos }));
+            }
             if !(self.at_kw("fn") || self.at_kw("struct") || self.at_kw("let") || self.at_kw("var")) {
-                return self.unexpected::<Option<Expr>>("`fn`, `struct`, `let` or `var`").map_err(|d| d.hint("`pub` goes before a definition, to let other modules use it: `pub fn area(r) { ... }`"));
+                return self.unexpected::<Option<Expr>>("`fn`, `struct`, `let`, `var` or `extern fn`").map_err(|d| d.hint("`pub` goes before a definition, to let other modules use it: `pub fn area(r) { ... }`"));
             }
             let inner = self.statement()?;
             if matches!(&inner.kind, ExprKind::Fn(def) if def.name.is_none()) {

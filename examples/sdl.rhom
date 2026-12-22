@@ -1,0 +1,45 @@
+// SDL3, the C library for windows and input, as a Rhom module: the part of
+// it that examples/window.rhom uses. Another file says `import sdl` and
+// then calls `sdl.SDL_Init(...)`.
+//
+// The names and the numbers are C's own, from SDL's headers, so SDL's
+// documentation applies as it is written.
+//
+// `nix develop` puts SDL3 where `lib` finds it (RHOM_LIBRARY_PATH).
+
+lib sdl = "SDL3"
+
+pub let SDL_INIT_VIDEO = 32
+pub let SDL_PIXELFORMAT_RGBA128_FLOAT = 455114768   // four floats a pixel, as in a Rhom image
+pub let SDL_COLORSPACE_SRGB = 301991328             // show the numbers as they are
+pub let SDL_SCALEMODE_NEAREST = 0
+pub let SDL_EVENT_QUIT = 256
+pub let SDL_EVENT_WINDOW_CLOSE_REQUESTED = 528
+pub let SDL_EVENT_KEY_DOWN = 768
+pub let SDL_SCANCODE_ESCAPE = 41
+pub let SDL_SCANCODE_SPACE = 44
+
+// A struct whose fields have C types is laid out as C lays it out.
+pub struct SDL_Rect { x: i32, y: i32, w: i32, h: i32 }
+
+pub extern fn SDL_Init(flags: u32) -> bool from sdl
+pub extern fn SDL_Quit() from sdl
+pub extern fn SDL_GetError() -> cstr from sdl
+pub extern fn SDL_GetTicks() -> u64 from sdl
+
+pub extern fn SDL_CreateWindow(title: cstr, width: i32, height: i32, flags: u64) -> ptr<void> from sdl
+pub extern fn SDL_SetWindowTitle(window: ptr<void>, title: cstr) -> bool from sdl
+pub extern fn SDL_GetWindowSurface(window: ptr<void>) -> ptr<void> from sdl
+pub extern fn SDL_UpdateWindowSurface(window: ptr<void>) -> bool from sdl
+
+pub extern fn SDL_CreateSurfaceFrom(width: i32, height: i32, format: u32,
+                                    pixels: ptr<void>, pitch: i32) -> ptr<void> from sdl
+pub extern fn SDL_SetSurfaceColorspace(surface: ptr<void>, colorspace: u32) -> bool from sdl
+pub extern fn SDL_BlitSurfaceScaled(from: ptr<void>, from_box: ptr<SDL_Rect>,
+                                    to: ptr<void>, to_box: ptr<SDL_Rect>, scale: i32) -> bool from sdl
+pub extern fn SDL_FillSurfaceRect(surface: ptr<void>, box: ptr<SDL_Rect>, color: u32) -> bool from sdl
+pub extern fn SDL_DestroySurface(surface: ptr<void>) from sdl
+
+// SDL writes an event into 128 bytes: what kind it is comes first, and the
+// key of a key event is the seventh 32-bit number.
+pub extern fn SDL_PollEvent(event: ptr<void>) -> bool from sdl

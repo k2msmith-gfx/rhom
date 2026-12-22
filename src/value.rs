@@ -38,6 +38,8 @@ pub const CHANNEL: u64 = 20;
 pub const MUTEX: u64 = 21;
 /// An address in C's memory, or of something given to C. Not a heap object.
 pub const PTR: u64 = 22;
+/// Internal: a pointer to a `cstruct::PackedObj`, the bytes of a struct while C has them.
+pub const PACKED: u64 = 23;
 
 /// How many `f32`s a value with this tag holds.
 pub fn float_count(tag: u64) -> usize {

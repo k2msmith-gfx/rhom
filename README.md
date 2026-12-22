@@ -43,6 +43,13 @@ still callable from untyped code.
 - C libraries: `lib sdl = "SDL3"`, then
   `extern fn SDL_Init(flags: u32) -> bool from sdl`. A Rhom function can be given to C
   as a callback. `alloc`, `read_i32`, `write_f32` and so on reach C's memory.
+- C structs: `struct Rect { x: i32, y: i32, w: i32, h: i32 }` is laid out as C
+  lays it out. It is passed to and returned from C by value, or given where C
+  wants a pointer, alone or as an array of them. `size_of`, `pack`,
+  `read_struct` and `write_struct` work on C's memory.
+- Bindings as modules: `pub extern fn` in a file such as
+  [examples/sdl.rhom](examples/sdl.rhom), then `import sdl` elsewhere. A module
+  is looked for next to the program, then in the directories of `RHOM_PATH`.
 
 [examples/window.rhom](examples/window.rhom) opens an SDL3 window and draws the
 ray tracer in it at 60 frames a second, the rate of the screen; functions redefined from an

@@ -1,0 +1,41 @@
+struct Small { a: i32, b: i32 }
+struct Mid { a: i64, b: f64 }
+struct Big { a: int, b: int, c: int, d: float }
+struct V3 { x: f32, y: f32, z: f32 }
+struct D4 { a: f64, b: f64, c: f64, d: f64 }
+struct Mix { x: f32, y: f32, n: i32 }
+struct Pad { a: u8, b: i16, c: u8, d: f64 }
+struct Nest { s: Small, v: vec3, on: bool }
+struct List { name: cstr, items: ptr<Small>, count: u64 }
+struct Color { r: u8, g: u8, b: u8, a: u8 }
+
+extern fn small_sum(s: Small) -> i32 from t
+extern fn small_make(a: i32, b: i32) -> Small from t
+extern fn mid_sum(m: Mid) -> f64 from t
+extern fn mid_make(a: i64, b: f64) -> Mid from t
+extern fn big_sum(x: Big) -> f64 from t
+extern fn big_make(a: i64) -> Big from t
+extern fn v3_sum(v: V3) -> f32 from t
+extern fn v3_scale(v: V3, k: f32) -> V3 from t
+extern fn d4_sum(d: D4) -> f64 from t
+extern fn d4_make(a: f64) -> D4 from t
+extern fn mix_sum(m: Mix) -> f64 from t
+extern fn mix_make(x: f32, n: i32) -> Mix from t
+extern fn pad_sum(p: Pad) -> f64 from t
+extern fn pad_make() -> Pad from t
+extern fn nest_sum(n: Nest) -> f64 from t
+extern fn nest_make() -> Nest from t
+extern fn list_sum(l: List) -> i64 from t
+extern fn list_sum_p(l: ptr<List>) -> i64 from t
+extern fn smalls(s: ptr<Small>, n: i32) -> i32 from t
+extern fn small_out(s: ptr<Small>) from t
+extern fn color_pack(c: Color) -> u32 from t
+extern fn color_make(r: u8) -> Color from t
+extern fn many(a: int, b: int, c: int, d: int, e: int, f: int, g: int, m: Mid, s: Small, v: V3, x: Big) -> f64 from t
+extern fn floats9(a: f64, b: f64, c: f64, d: f64, e: f64, f: f64, v: V3, q: D4, w: V3) -> f64 from t
+extern fn cb_small(f: fn(s: Small, k: i32) -> i32, k: i32) -> i32 from t
+extern fn cb_small_ret(f: fn(k: i32) -> Small) -> Small from t
+extern fn cb_v3(f: fn(v: V3, b: Big) -> V3) -> f32 from t
+extern fn cb_big(f: fn(m: Mid) -> Big) -> f64 from t
+extern fn cb_mix(f: fn(m: Mix, p: Pad) -> Mix) -> f64 from t
+

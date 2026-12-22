@@ -19,11 +19,13 @@ use crate::gc;
 use crate::graphics::Entry;
 use crate::jit::Jit;
 use crate::runtime::{self, call, enter_eval, fail, leave_eval, take_error, unpack, Operators};
-use crate::types::Kind;
+use crate::cstruct::{self, Pass, Piece};
+use crate::types::{Kind, StructDef};
 use crate::value::*;
 use inkwell::context::{Context, ContextRef};
-use inkwell::types::{BasicMetadataTypeEnum, BasicType, BasicTypeEnum, FunctionType};
-use inkwell::values::BasicMetadataValueEnum;
+use inkwell::attributes::{Attribute, AttributeLoc};
+use inkwell::types::{AnyType, BasicMetadataTypeEnum, BasicType, BasicTypeEnum, FunctionType};
+use inkwell::values::{AggregateValue, BasicMetadataValueEnum, CallSiteValue, FunctionValue};
 use inkwell::AddressSpace;
 use llvm_sys::orc2::LLVMOrcCreateNewThreadSafeContextFromLLVMContext;
 use std::cell::Cell;
@@ -49,9 +51,30 @@ pub enum CType {
     Bool,
     /// `char *`: a Rhom str is copied, with the zero byte that ends it.
     CStr,
-    Ptr,
+    /// A pointer; to that struct, if it names one.
+    Ptr(Option<Def>),
     /// A pointer to a function with this signature.
     Callback(Box<CSig>),
+    /// A vector, quaternion or matrix inside a struct: that many `f32`s.
+    Floats(u8),
+    /// A struct with a C layout, by value.
+    Struct(Def),
+}
+
+/// A struct definition, compared by which definition it is.
+#[derive(Clone, Copy)]
+pub struct Def(pub &'static StructDef);
+
+impl PartialEq for Def {
+    fn eq(&self, other: &Def) -> bool {
+        std::ptr::eq(self.0, other.0)
+    }
+}
+
+impl std::fmt::Debug for Def {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{}", self.0.name)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -60,11 +83,12 @@ pub struct CSig {
     pub ret: CType,
 }
 
-pub const C_TYPES: &str = "i8, i16, i32, i64, u8, u16, u32, u64, f32, f64, int (i64), float (f64), bool, cstr, ptr<T>, and `fn(...) -> ...` for a function that C calls";
+pub const C_TYPES: &str = "i8, i16, i32, i64, u8, u16, u32, u64, f32, f64, int (i64), float (f64), bool, cstr, ptr<T>, a struct whose fields have C types, and `fn(...) -> ...` for a function that C calls";
 
 impl CType {
     /// The C type that an annotation of an `extern fn` names.
-    pub fn from_type(ty: &Type) -> Result<CType, String> {
+    /// `structs` finds a struct by the name it has where the annotation is written.
+    pub fn from_type(ty: &Type, structs: &dyn Fn(&str) -> Option<&'static StructDef>) -> Result<CType, String> {
         Ok(match ty {
             Type::Name(name, args) => match (name.as_str(), args.len()) {
                 ("i8", 0) => CType::I8,
@@ -80,19 +104,65 @@ impl CType {
                 ("bool", 0) => CType::Bool,
                 ("cstr", 0) => CType::CStr,
                 ("void", 0) => CType::Void,
-                ("ptr", 0 | 1) => CType::Ptr,
-                _ => return Err(format!("`{ty}` cannot be passed to C yet")),
+                ("ptr", 0) => CType::Ptr(None),
+                ("ptr", 1) => CType::Ptr(match &args[0] {
+                    Type::Name(pointee, inner) if inner.is_empty() => structs(pointee).map(Def),
+                    _ => None,
+                }),
+                ("vec2", 0) => CType::Floats(2),
+                ("vec3", 0) => CType::Floats(3),
+                ("vec4" | "quat" | "mat2", 0) => CType::Floats(4),
+                ("mat3", 0) => CType::Floats(9),
+                ("mat4", 0) => CType::Floats(16),
+                (_, 0) => match structs(name) {
+                    Some(def) => CType::Struct(Def(def)),
+                    None => return Err(format!("`{ty}` cannot be passed to C")),
+                },
+                _ => return Err(format!("`{ty}` cannot be passed to C")),
             },
             Type::Fn(params, ret) => {
-                let params = params.iter().map(CType::from_type).collect::<Result<Vec<_>, _>>()?;
-                let ret = ret.as_ref().map_or(Ok(CType::Void), |t| CType::from_type(t))?;
-                if params.iter().chain([&ret]).any(|t| matches!(t, CType::Callback(_))) || params.contains(&CType::Void) || ret == CType::CStr {
+                let params = params.iter().map(|t| CType::from_type(t, structs)).collect::<Result<Vec<_>, _>>()?;
+                let ret = ret.as_ref().map_or(Ok(CType::Void), |t| CType::from_type(t, structs))?;
+                if params.iter().chain([&ret]).any(|t| matches!(t, CType::Callback(_) | CType::Floats(_))) || params.contains(&CType::Void) || ret == CType::CStr {
                     return Err(format!("`{ty}` cannot be passed to C yet"));
+                }
+                for t in params.iter().chain([&ret]) {
+                    if let CType::Struct(def) = t {
+                        crate::cstruct::layout(def.0)?;
+                    }
                 }
                 CType::Callback(Box::new(CSig { params, ret }))
             }
-            _ => return Err(format!("`{ty}` cannot be passed to C yet")),
+            _ => return Err(format!("`{ty}` cannot be passed to C")),
         })
+    }
+
+    /// The type as it is written.
+    pub fn name(&self) -> String {
+        match self {
+            CType::Void => "void".into(),
+            CType::I8 => "i8".into(),
+            CType::I16 => "i16".into(),
+            CType::I32 => "i32".into(),
+            CType::I64 => "i64".into(),
+            CType::U8 => "u8".into(),
+            CType::U16 => "u16".into(),
+            CType::U32 => "u32".into(),
+            CType::U64 => "u64".into(),
+            CType::F32 => "f32".into(),
+            CType::F64 => "f64".into(),
+            CType::Bool => "bool".into(),
+            CType::CStr => "cstr".into(),
+            CType::Ptr(None) => "ptr".into(),
+            CType::Ptr(Some(def)) => format!("ptr<{}>", def.0.name),
+            CType::Callback(sig) => {
+                let params: Vec<String> = sig.params.iter().map(CType::name).collect();
+                let ret = if sig.ret == CType::Void { String::new() } else { format!(" -> {}", sig.ret.name()) };
+                format!("fn({}){ret}", params.join(", "))
+            }
+            CType::Floats(n) => format!("{n} floats"),
+            CType::Struct(def) => def.0.name.clone(),
+        }
     }
 
     /// The Rhom type of a parameter or result with this C type, as an annotation.
@@ -102,7 +172,7 @@ impl CType {
             CType::F32 | CType::F64 => Some("float"),
             CType::Bool => Some("bool"),
             // A pointer may be given as several kinds of value, so it is checked when the call is made.
-            CType::Void | CType::CStr | CType::Ptr | CType::Callback(_) => None,
+            _ => None,
         }
     }
 
@@ -130,19 +200,131 @@ impl CType {
             CType::I64 | CType::U64 => ctx.i64_type().into(),
             CType::F32 => ctx.f32_type().into(),
             CType::F64 => ctx.f64_type().into(),
-            CType::CStr | CType::Ptr | CType::Callback(_) => ctx.ptr_type(AddressSpace::default()).into(),
+            CType::CStr | CType::Ptr(_) | CType::Callback(_) => ctx.ptr_type(AddressSpace::default()).into(),
+            CType::Struct(_) | CType::Floats(_) => unreachable!("a struct is passed as `CSig::lower` says"),
             _ => ctx.i32_type().into(),
         })
     }
 }
 
-impl CSig {
-    pub fn llvm<'c>(&self, ctx: ContextRef<'c>) -> FunctionType<'c> {
-        let params: Vec<BasicMetadataTypeEnum> = self.params.iter().map(|p| p.llvm(ctx).unwrap().into()).collect();
-        match self.ret.llvm(ctx) {
-            Some(ret) => ret.fn_type(&params, false),
-            None => ctx.void_type().fn_type(&params, false),
+impl Piece {
+    pub fn llvm<'c>(self, ctx: ContextRef<'c>) -> BasicTypeEnum<'c> {
+        match self {
+            Piece::I64 => ctx.i64_type().into(),
+            Piece::F32 => ctx.f32_type().into(),
+            Piece::F64 => ctx.f64_type().into(),
+            Piece::F32x2 => ctx.f32_type().vec_type(2).into(),
         }
+    }
+}
+
+/// The one type that pieces travel as when they are a function's result, or an argument that is an array.
+pub fn pieces_type<'c>(ctx: ContextRef<'c>, pieces: &[(Piece, usize)], array: bool) -> BasicTypeEnum<'c> {
+    let types: Vec<BasicTypeEnum> = pieces.iter().map(|(p, _)| p.llvm(ctx)).collect();
+    if array {
+        types[0].array_type(types.len() as u32).into()
+    } else if types.len() == 1 {
+        types[0]
+    } else {
+        ctx.struct_type(&types, false).into()
+    }
+}
+
+/// A C signature as the machine passes it.
+pub struct Lowered<'c> {
+    pub ty: FunctionType<'c>,
+    /// How each struct parameter is passed; `None` for other parameters.
+    pub params: Vec<Option<Pass>>,
+    /// How a struct result comes back.
+    pub ret: Option<Pass>,
+    /// (machine parameter, "sret" or "byval", bytes): what must be said of pointers that stand for structs.
+    marks: Vec<(u32, &'static str, usize)>,
+}
+
+impl<'c> Lowered<'c> {
+    fn attributes(&self, ctx: ContextRef<'c>) -> Vec<(AttributeLoc, Attribute)> {
+        self.marks
+            .iter()
+            .map(|(i, kind, bytes)| {
+                let ty = ctx.i8_type().array_type(*bytes as u32).as_any_type_enum();
+                (AttributeLoc::Param(*i), ctx.create_type_attribute(Attribute::get_named_enum_kind_id(kind), ty))
+            })
+            .collect()
+    }
+
+    pub fn mark_call(&self, ctx: ContextRef<'c>, call: CallSiteValue<'c>) {
+        for (at, attribute) in self.attributes(ctx) {
+            call.add_attribute(at, attribute);
+        }
+    }
+
+    pub fn mark_function(&self, ctx: ContextRef<'c>, f: FunctionValue<'c>) {
+        for (at, attribute) in self.attributes(ctx) {
+            f.add_attribute(at, attribute);
+        }
+    }
+}
+
+impl CSig {
+    pub fn lower<'c>(&self, ctx: ContextRef<'c>) -> Lowered<'c> {
+        let ptr_t = ctx.ptr_type(AddressSpace::default());
+        let layout = |def: &Def| cstruct::layout(def.0).expect("a struct in a C signature has a layout");
+        let mut types: Vec<BasicMetadataTypeEnum> = Vec::new();
+        let mut marks = Vec::new();
+        let ret = if let CType::Struct(def) = &self.ret { Some(cstruct::classify(layout(def))) } else { None };
+        if ret == Some(Pass::Memory) {
+            marks.push((0, "sret", layout(match &self.ret { CType::Struct(def) => def, _ => unreachable!() }).size));
+            types.push(ptr_t.into());
+        }
+        // x86-64 has six registers for ints and eight for floats; a struct
+        // that does not fit in what is left goes on the stack whole.
+        #[cfg(target_arch = "x86_64")]
+        let (mut ints, mut floats) = (6 - types.len() as i32, 8);
+        let mut params = Vec::new();
+        for p in &self.params {
+            let CType::Struct(def) = p else {
+                #[cfg(target_arch = "x86_64")]
+                if matches!(p, CType::F32 | CType::F64) {
+                    floats -= 1
+                } else {
+                    ints -= 1
+                }
+                types.push(p.llvm(ctx).unwrap().into());
+                params.push(None);
+                continue;
+            };
+            #[allow(unused_mut)]
+            let mut pass = cstruct::classify(layout(def));
+            #[cfg(target_arch = "x86_64")]
+            if let Pass::Parts { pieces, .. } = &pass {
+                let n = pieces.iter().filter(|(p, _)| *p == Piece::I64).count() as i32;
+                let f = pieces.len() as i32 - n;
+                if n > ints.max(0) || f > floats.max(0) {
+                    pass = Pass::Memory;
+                } else {
+                    ints -= n;
+                    floats -= f;
+                }
+            }
+            match &pass {
+                Pass::Parts { pieces, array: true } => types.push(pieces_type(ctx, pieces, true).into()),
+                Pass::Parts { pieces, array: false } => types.extend(pieces.iter().map(|(p, _)| BasicMetadataTypeEnum::from(p.llvm(ctx)))),
+                Pass::Memory => {
+                    // ARM64 passes a pointer to a copy; x86-64 puts the copy itself on the stack.
+                    if cfg!(target_arch = "x86_64") {
+                        marks.push((types.len() as u32, "byval", layout(def).size));
+                    }
+                    types.push(ptr_t.into());
+                }
+            }
+            params.push(Some(pass));
+        }
+        let ty = match (&ret, self.ret.clone()) {
+            (Some(Pass::Parts { pieces, array }), _) => pieces_type(ctx, pieces, *array).fn_type(&types, false),
+            (Some(Pass::Memory), _) | (None, CType::Void) => ctx.void_type().fn_type(&types, false),
+            (None, scalar) => scalar.llvm(ctx).unwrap().fn_type(&types, false),
+        };
+        Lowered { ty, params, ret, marks }
     }
 }
 
@@ -194,6 +376,10 @@ pub struct Place {
     pub function: String,
     pub param: String,
     pub cstr: bool,
+    /// The struct that the parameter is, or points at.
+    pub def: Option<Def>,
+    /// The parameter is a struct, not a pointer to one.
+    pub by_value: bool,
 }
 
 /// A str given for a `cstr`: a copy that ends in a zero byte. Anything else is passed on.
@@ -216,6 +402,7 @@ pub extern "C" fn rhom_address(tag: u64, bits: u64, place: *const Place, at: u64
         PTR => bits as usize,
         NONE => 0,
         STR if place.cstr => v.as_str().as_ptr() as usize,
+        PACKED => unsafe { (*(bits as *const cstruct::PackedObj)).data as usize },
         ARRAY => v.as_array().data as usize,
         IMAGE => v.as_image().data as usize,
         VEC2..=MAT4 => bits as usize,
@@ -223,7 +410,7 @@ pub extern "C" fn rhom_address(tag: u64, bits: u64, place: *const Place, at: u64
             let (wants, hint) = if place.cstr {
                 ("a str", "C reads the text up to its end; `none` gives it a null pointer")
             } else {
-                ("a ptr", "a ptr comes from a C function, from `alloc`, or from an array, image, vector or matrix, which give the address of their elements; `none` is the null pointer")
+                ("a ptr", "a ptr comes from a C function, from `alloc`, or from an array, image, vector or matrix, which give the address of their elements; a struct with C types is copied for the call; `none` is the null pointer")
             };
             return fail(format!("parameter `{}` of `{}` must be {wants}, but this is {}", place.param, place.function, Kind::of(v).a()), at, Some(hint));
         }
@@ -266,48 +453,50 @@ static CALLBACKS: Mutex<Option<HashMap<(u64, usize), usize>>> = Mutex::new(None)
 
 /// The function pointer to give C for a value: a trampoline for a function, or a pointer as it is.
 pub extern "C" fn rhom_callback(tag: u64, bits: u64, sig: *const CSig, place: *const Place, at: u64) -> Value {
-    let v = Value { tag, bits };
     let place = unsafe { &*place };
-    match tag {
-        PTR => return v,
-        NONE => return pointer(0),
+    match callback(Value { tag, bits }, sig, &format!("parameter `{}` of `{}`", place.param, place.function)) {
+        Ok(addr) => pointer(addr),
+        Err((msg, hint)) => fail(msg, at, hint),
+    }
+}
+
+/// The same, for `what`: a parameter or a field. `sig` must stay where it is for good.
+pub fn callback(v: Value, sig: *const CSig, what: &str) -> Result<usize, (String, Option<&'static str>)> {
+    match v.tag {
+        PTR => return Ok(v.bits as usize),
+        NONE => return Ok(0),
         FN => {}
         _ => {
-            return fail(
-                format!("parameter `{}` of `{}` must be a function for C to call, but this is {}", place.param, place.function, Kind::of(v).a()),
-                at,
-                Some("give a function, as in `fn(window, key) { ... }`, or `none` for no function"),
-            )
+            return Err((format!("{what} must be a function for C to call, but this is {}", Kind::of(v).a()), Some("give a function, as in `fn(window, key) { ... }`, or `none` for no function")))
         }
     }
     let sig_ref = unsafe { &*sig };
     let arity = v.as_closure().arity;
     if arity != VARIADIC && arity as usize != sig_ref.params.len() {
         let n = sig_ref.params.len();
-        return fail(
-            format!("C calls parameter `{}` of `{}` with {n} argument{}, but this function takes {arity}", place.param, place.function, if n == 1 { "" } else { "s" }),
-            at,
+        return Err((
+            format!("C calls {what} with {n} argument{}, but this function takes {arity}", if n == 1 { "" } else { "s" }),
             Some("give a function with one parameter for each argument that C passes"),
-        );
+        ));
     }
     let mut made = CALLBACKS.lock().unwrap_or_else(|e| e.into_inner());
     let made = made.get_or_insert_with(HashMap::new);
-    if let Some(addr) = made.get(&(bits, sig as usize)) {
-        return pointer(*addr);
+    if let Some(addr) = made.get(&(v.bits, sig as usize)) {
+        return Ok(*addr);
     }
     let jit = current();
     if jit.is_null() {
-        return fail("a function cannot be given to C from here".into(), at, None);
+        return Err(("a function cannot be given to C from here".into(), None));
     }
     // C may call it at any time from now on, so the function is kept for good.
     gc::pin(v);
     let callback = leak(Callback { function: v, sig: sig_ref.clone(), operators: runtime::operators(), jit });
     match trampoline(unsafe { &*jit }, callback) {
         Ok(addr) => {
-            made.insert((bits, sig as usize), addr);
-            pointer(addr)
+            made.insert((v.bits, sig as usize), addr);
+            Ok(addr)
         }
-        Err(e) => fail(format!("internal error: making a function for C to call: {e}"), at, None),
+        Err(e) => Err((format!("internal error: making a function for C to call: {e}"), None)),
     }
 }
 
@@ -328,45 +517,85 @@ fn trampoline(jit: &Jit, callback: *const Callback) -> Result<usize, String> {
         let b = ctx.create_builder();
         let (i64t, i32t) = (ctx.i64_type(), ctx.i32_type());
         let ptr_t = ctx.ptr_type(AddressSpace::default());
-        let f = module.add_function(&name, sig.llvm(ctx), None);
+        let low = sig.lower(ctx);
+        let f = module.add_function(&name, low.ty, None);
+        low.mark_function(ctx, f);
         b.position_at_end(ctx.append_basic_block(f, "entry"));
+        // Room for a struct while it is read or written piece by piece.
+        let room = |def: &Def| b.build_array_alloca(i64t, i64t.const_int(cstruct::padded(cstruct::layout(def.0).unwrap()) as u64 / 8, false), "struct");
+        let at = |base, offset: usize| b.build_in_bounds_gep(ctx.i8_type(), base, &[i64t.const_int(offset as u64, false)], "at");
         let words = b.build_array_alloca(i64t, i64t.const_int(sig.params.len().max(1) as u64, false), "args").map_err(err)?;
+        // A struct result that comes back in memory is written where the hidden first parameter points.
+        let mut next = if low.ret == Some(Pass::Memory) { 1 } else { 0 };
+        let mut take = || {
+            next += 1;
+            f.get_nth_param(next - 1).unwrap()
+        };
         for (i, ty) in sig.params.iter().enumerate() {
-            let arg = f.get_nth_param(i as u32).unwrap();
-            let word = match ty {
-                CType::F32 => {
-                    let bits = b.build_bit_cast(arg, i32t, "bits").map_err(err)?.into_int_value();
+            let word = match (ty, &low.params[i]) {
+                (CType::Struct(_), Some(Pass::Memory)) => b.build_ptr_to_int(take().into_pointer_value(), i64t, "word").map_err(err)?,
+                (CType::Struct(def), Some(Pass::Parts { pieces, array })) => {
+                    let buf = room(def).map_err(err)?;
+                    if *array {
+                        b.build_store(buf, take()).map_err(err)?;
+                    } else {
+                        for (_, offset) in pieces {
+                            b.build_store(at(buf, *offset).map_err(err)?, take()).map_err(err)?;
+                        }
+                    }
+                    b.build_ptr_to_int(buf, i64t, "word").map_err(err)?
+                }
+                (CType::F32, _) => {
+                    let bits = b.build_bit_cast(take(), i32t, "bits").map_err(err)?.into_int_value();
                     b.build_int_z_extend(bits, i64t, "word").map_err(err)?
                 }
-                CType::F64 => b.build_bit_cast(arg, i64t, "word").map_err(err)?.into_int_value(),
-                CType::CStr | CType::Ptr | CType::Callback(_) => b.build_ptr_to_int(arg.into_pointer_value(), i64t, "word").map_err(err)?,
+                (CType::F64, _) => b.build_bit_cast(take(), i64t, "word").map_err(err)?.into_int_value(),
+                (CType::CStr | CType::Ptr(_) | CType::Callback(_), _) => b.build_ptr_to_int(take().into_pointer_value(), i64t, "word").map_err(err)?,
                 _ => {
                     // Only the type's own bits are trusted.
                     let (bits, signed) = ty.int().unwrap();
-                    let narrow = b.build_int_truncate_or_bit_cast(arg.into_int_value(), ctx.custom_width_int_type(std::num::NonZeroU32::new(bits).unwrap()).map_err(|e| e.to_string())?, "narrow").map_err(err)?;
+                    let narrow = b.build_int_truncate_or_bit_cast(take().into_int_value(), ctx.custom_width_int_type(std::num::NonZeroU32::new(bits).unwrap()).map_err(|e| e.to_string())?, "narrow").map_err(err)?;
                     if signed { b.build_int_s_extend_or_bit_cast(narrow, i64t, "word") } else { b.build_int_z_extend_or_bit_cast(narrow, i64t, "word") }.map_err(err)?
                 }
             };
             let slot = b.build_in_bounds_gep(i64t, words, &[i64t.const_int(i as u64, false)], "slot").map_err(err)?;
             b.build_store(slot, word).map_err(err)?;
         }
+        let out = match (&sig.ret, &low.ret) {
+            (_, Some(Pass::Memory)) => f.get_nth_param(0).unwrap().into_pointer_value(),
+            (CType::Struct(def), _) => room(def).map_err(err)?,
+            _ => ptr_t.const_null(),
+        };
         let run = b.build_int_to_ptr(i64t.const_int(rhom_callback_run as *const () as u64, false), ptr_t, "run").map_err(err)?;
-        let args: [BasicMetadataValueEnum; 2] = [i64t.const_int(callback as u64, false).into(), words.into()];
+        let args: [BasicMetadataValueEnum; 3] = [i64t.const_int(callback as u64, false).into(), words.into(), out.into()];
         let result = b
-            .build_indirect_call(i64t.fn_type(&[i64t.into(), ptr_t.into()], false), run, &args, "result")
+            .build_indirect_call(i64t.fn_type(&[i64t.into(), ptr_t.into(), ptr_t.into()], false), run, &args, "result")
             .map_err(err)?
             .try_as_basic_value()
             .unwrap_basic()
             .into_int_value();
-        match &sig.ret {
-            CType::Void => b.build_return(None),
-            CType::F32 => {
+        match (&sig.ret, &low.ret) {
+            (_, Some(Pass::Memory)) | (CType::Void, _) => b.build_return(None),
+            (_, Some(Pass::Parts { pieces, array })) => {
+                let ty = pieces_type(ctx, pieces, *array);
+                if *array || pieces.len() == 1 {
+                    b.build_return(Some(&b.build_load(ty, out, "struct").map_err(err)?))
+                } else {
+                    let mut whole = ty.into_struct_type().get_undef().as_aggregate_value_enum();
+                    for (i, (piece, offset)) in pieces.iter().enumerate() {
+                        let part = b.build_load(piece.llvm(ctx), at(out, *offset).map_err(err)?, "part").map_err(err)?;
+                        whole = b.build_insert_value(whole, part, i as u32, "whole").map_err(err)?;
+                    }
+                    b.build_return(Some(&whole))
+                }
+            }
+            (CType::F32, _) => {
                 let bits = b.build_int_truncate(result, i32t, "bits").map_err(err)?;
                 b.build_return(Some(&b.build_bit_cast(bits, ctx.f32_type(), "f").map_err(err)?))
             }
-            CType::F64 => b.build_return(Some(&b.build_bit_cast(result, ctx.f64_type(), "f").map_err(err)?)),
-            CType::CStr | CType::Ptr | CType::Callback(_) => b.build_return(Some(&b.build_int_to_ptr(result, ptr_t, "p").map_err(err)?)),
-            CType::I64 | CType::U64 => b.build_return(Some(&result)),
+            (CType::F64, _) => b.build_return(Some(&b.build_bit_cast(result, ctx.f64_type(), "f").map_err(err)?)),
+            (CType::CStr | CType::Ptr(_) | CType::Callback(_), _) => b.build_return(Some(&b.build_int_to_ptr(result, ptr_t, "p").map_err(err)?)),
+            (CType::I64 | CType::U64, _) => b.build_return(Some(&result)),
             // `rhom_callback_run` has extended it as its type says.
             _ => b.build_return(Some(&b.build_int_truncate(result, i32t, "r").map_err(err)?)),
         }
@@ -383,7 +612,10 @@ unsafe fn from_c(ty: &CType, word: u64) -> Value {
         CType::F64 => Value::float(f64::from_bits(word)),
         CType::Bool => Value::bool(word & 0xff != 0),
         CType::CStr => rhom_from_cstr(word),
-        CType::Ptr | CType::Callback(_) => pointer(word as usize),
+        CType::Ptr(_) | CType::Callback(_) => pointer(word as usize),
+        // The trampoline gives the address of the struct.
+        CType::Struct(def) => cstruct::unpack(word as usize, def.0),
+        CType::Floats(_) => Value::NONE,
         _ => Value::int(word as i64),
     }
 }
@@ -398,8 +630,8 @@ fn to_c(ty: &CType, v: Value) -> u64 {
     match ty {
         CType::F32 => (number.unwrap_or(0.0) as f32).to_bits() as u64,
         CType::F64 => number.unwrap_or(0.0).to_bits(),
-        CType::Ptr | CType::Callback(_) if v.tag == PTR => v.bits,
-        CType::Void | CType::CStr | CType::Ptr | CType::Callback(_) => 0,
+        CType::Ptr(_) | CType::Callback(_) if v.tag == PTR => v.bits,
+        CType::Void | CType::CStr | CType::Ptr(_) | CType::Callback(_) | CType::Struct(_) | CType::Floats(_) => 0,
         _ => {
             let n = match v.tag {
                 INT | BOOL => v.bits as i64,
@@ -414,7 +646,7 @@ fn to_c(ty: &CType, v: Value) -> u64 {
 }
 
 /// What a trampoline calls: run the Rhom function with the arguments that C passed.
-pub extern "C" fn rhom_callback_run(callback: *const Callback, words: *const u64) -> u64 {
+pub extern "C" fn rhom_callback_run(callback: *const Callback, words: *const u64, out: *mut u8) -> u64 {
     let cb = unsafe { &*callback };
     // C may call from a thread that is not evaluating: one of its own, or
     // this one after the Rhom code that gave the function has returned.
@@ -427,6 +659,15 @@ pub extern "C" fn rhom_callback_run(callback: *const Callback, words: *const u64
         if !error.broke && !error.interrupted {
             let (_, pos) = unpack(error.at);
             eprintln!("rhom: a function that C called stopped with an error at line {}: {}", pos.line, error.msg);
+        }
+        if let CType::Struct(def) = &cb.sig.ret {
+            unsafe { std::ptr::write_bytes(out, 0, cstruct::layout(def.0).unwrap().size) };
+        }
+        0
+    } else if let CType::Struct(def) = &cb.sig.ret {
+        if let Err(e) = cstruct::give_back(def.0, result, out) {
+            eprintln!("rhom: {e}");
+            unsafe { std::ptr::write_bytes(out, 0, cstruct::layout(def.0).unwrap().size) };
         }
         0
     } else {
@@ -442,7 +683,7 @@ pub extern "C" fn rhom_callback_run(callback: *const Callback, words: *const u64
 
 // Memory that C and Rhom share
 
-unsafe fn address(name: &str, v: Value) -> Result<usize, Value> {
+pub unsafe fn address(name: &str, v: Value) -> Result<usize, Value> {
     match v.tag {
         PTR if v.bits != 0 => Ok(v.bits as usize),
         PTR => Err(fail(format!("`{name}` was given the null pointer, which points at nothing"), 0, Some("a C function gives the null pointer when it fails; check for it with `p == none`"))),
@@ -453,7 +694,7 @@ unsafe fn address(name: &str, v: Value) -> Result<usize, Value> {
     }
 }
 
-unsafe fn index(name: &str, argv: *const Value, at: usize) -> Result<isize, Value> {
+pub unsafe fn index(name: &str, argv: *const Value, at: usize) -> Result<isize, Value> {
     let v = *argv.add(at);
     if v.tag == INT { Ok(v.bits as i64 as isize) } else { Err(fail(format!("`{name}` needs an int that says which element, but it was given {}", Kind::of(v).a()), 0, None)) }
 }

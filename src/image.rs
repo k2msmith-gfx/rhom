@@ -79,6 +79,7 @@ fn defined_names(form: &Expr) -> Vec<String> {
     match &bare(form).kind {
         ExprKind::Fn(def) => names.extend(def.name.clone()),
         ExprKind::Struct(decl) => names.push(decl.name.clone()),
+        ExprKind::Extern(decl) => names.push(decl.name.clone()),
         ExprKind::Let { pattern, .. } => bound(pattern, &mut names),
         _ => {}
     }
@@ -319,7 +320,24 @@ impl Image {
             };
             return Err(Diagnostic::new(format!("there is no C function `{}` in {place}", decl.name), pos).hint(hint));
         };
-        let c_type = |ty: &Type, pos: Pos| CType::from_type(ty).map_err(|msg| Diagnostic::new(msg, pos).hint(format!("the types C takes are {}", ffi::C_TYPES)));
+        let structs = |name: &str| {
+            let state = self.state();
+            // `geo.Rect` is the struct `Rect` of the module that `geo` stands for here.
+            let (home, name) = match name.rsplit_once('.') {
+                Some((alias, name)) => (state.globals.modules.get(module).and_then(|m| m.qualifiers.get(alias).cloned()).unwrap_or_else(|| alias.to_string()), name),
+                None => (state.globals.home_of(module, name), name),
+            };
+            state.globals.get(&home, name).filter(|g| g.declared).and_then(|g| g.strukt)
+        };
+        let c_type = |ty: &Type, pos: Pos| {
+            let found = CType::from_type(ty, &structs).map_err(|msg| Diagnostic::new(msg, pos).hint(format!("the types C takes are {}", ffi::C_TYPES)))?;
+            match &found {
+                CType::Struct(def) => crate::cstruct::layout(def.0).map(|_| ()).map_err(|msg| Diagnostic::new(format!("{msg}, so C cannot take it"), pos).hint(crate::cstruct::LAYOUT_HINT))?,
+                CType::Floats(_) => return Err(Diagnostic::new(format!("`{ty}` cannot be passed to C by itself yet"), pos).hint("declare the parameter `ptr<f32>` and give the vector or matrix: C then gets the address of its floats; or put it in a struct")),
+                _ => {}
+            }
+            Ok(found)
+        };
         let mut params = Vec::new();
         let mut c_params = Vec::new();
         for p in &decl.params {
@@ -327,7 +345,9 @@ impl Image {
             if ty == CType::Void {
                 return Err(Diagnostic::new(format!("parameter `{}` cannot be void", p.name), p.pos).hint("for a pointer to anything write `ptr<void>`; a function with no parameters is `f()`"));
             }
-            params.push(Param { name: p.name.clone(), pos: p.pos, mutable: false, ty: ty.rhom().map(|name| Type::Name(name.to_string(), Vec::new())) });
+            // A struct keeps its type, so a wrong argument is reported like any other.
+            let rhom = if matches!(ty, CType::Struct(_)) { p.ty.clone() } else { ty.rhom().map(|name| Type::Name(name.to_string(), Vec::new())) };
+            params.push(Param { name: p.name.clone(), pos: p.pos, mutable: false, ty: rhom });
             c_params.push((p.name.clone(), ty));
         }
         let ret = decl.ret.as_ref().map_or(Ok(CType::Void), |ty| c_type(ty, pos))?;
@@ -335,7 +355,8 @@ impl Image {
             return Err(Diagnostic::new("a C function that returns a function cannot be called yet", pos).hint("declare the result as `ptr<void>` to pass it on to other C functions"));
         }
         let body = Expr { kind: ExprKind::CCall(Box::new(CCall { name: decl.name.clone(), address: address as u64, params: c_params, ret: ret.clone() })), pos };
-        let def = FnDef { name: Some(decl.name.clone()), params, ret: ret.rhom().map(|name| Type::Name(name.to_string(), Vec::new())), body };
+        let rhom = if matches!(ret, CType::Struct(_)) { decl.ret.clone() } else { ret.rhom().map(|name| Type::Name(name.to_string(), Vec::new())) };
+        let def = FnDef { name: Some(decl.name.clone()), params, ret: rhom, body };
         Ok(Expr { kind: ExprKind::Fn(Box::new(def)), pos })
     }
 
@@ -394,10 +415,14 @@ impl Image {
             _ => {}
         }
         // A C function becomes a function whose body is the call.
-        let foreign;
+        let mut foreign;
         let form = match &bare(form).kind {
             ExprKind::Extern(decl) => {
                 foreign = self.foreign(decl, module, form.pos).map_err(at)?;
+                // `pub extern fn` lets other modules call the C function.
+                if matches!(form.kind, ExprKind::Pub(_)) {
+                    foreign = Expr { kind: ExprKind::Pub(Box::new(foreign)), pos: form.pos };
+                }
                 &foreign
             }
             _ => form,
@@ -553,13 +578,18 @@ impl Image {
             }
             let (file, modules) = {
                 let state = self.state();
-                (state.root.join(format!("{}.rhom", module.replace('.', "/"))), state.globals.modules.keys().filter(|m| !m.is_empty()).cloned().collect::<Vec<_>>())
+                let path = format!("{}.rhom", module.replace('.', "/"));
+                // Next to the program first, then in the directories of RHOM_PATH, where shared modules are kept.
+                let shared = std::env::var("RHOM_PATH").unwrap_or_default();
+                let found = shared.split(':').filter(|d| !d.is_empty()).map(|d| std::path::Path::new(d).join(&path)).find(|f| f.is_file());
+                let file = Some(state.root.join(&path)).filter(|f| f.is_file()).or(found).unwrap_or_else(|| state.root.join(&path));
+                (file, state.globals.modules.keys().filter(|m| !m.is_empty()).cloned().collect::<Vec<_>>())
             };
             if !file.is_file() {
                 let d = Diagnostic::new(format!("there is no module `{module}`"), pos);
                 let hint = match nearest(module, modules.iter().map(String::as_str)) {
                     Some(near) => format!("did you mean `{near}`?"),
-                    None => format!("a module is a file: `{module}` would be the file {}.rhom, next to the program", module.replace('.', "/")),
+                    None => format!("a module is a file: `{module}` would be the file {}.rhom, next to the program or in a directory of RHOM_PATH", module.replace('.', "/")),
                 };
                 return Err(at(d.hint(hint), pos));
             }
@@ -906,7 +936,7 @@ pub(crate) mod tests {
         image.load_program(&files.0.join("app.rhom")).unwrap();
         let mut wrong = Vec::new();
         for (src, expected) in [
-            ("import scene.geometri", "error: there is no module `scene.geometri`\n  at test.rhom:1:1\n  1 | import scene.geometri\n    | ^\n  hint: a module is a file: `scene.geometri` would be the file scene/geometri.rhom, next to the program"),
+            ("import scene.geometri", "error: there is no module `scene.geometri`\n  at test.rhom:1:1\n  1 | import scene.geometri\n    | ^\n  hint: a module is a file: `scene.geometri` would be the file scene/geometri.rhom, next to the program or in a directory of RHOM_PATH"),
             ("import scene.geometry { Vec3 }", "error: the module `scene.geometry` has no name `Vec3`\n  at test.rhom:1:25\n  1 | import scene.geometry { Vec3 }\n    |                         ^\n  hint: did you mean `Vec2`?"),
             ("import scene.geometry { secret }", "error: `secret` is private to the module `scene.geometry`\n  at test.rhom:1:25\n  1 | import scene.geometry { secret }\n    |                         ^\n  hint: to use it from other modules, write `pub` before its definition in `scene.geometry`"),
             ("import std.image", "error: the standard library module `std.image` is not part of Rhom yet\n  at test.rhom:1:1\n  1 | import std.image\n    | ^"),
@@ -915,7 +945,7 @@ pub(crate) mod tests {
             ("fn f(v: shapes.Vec2) { v }", "error: `shapes` is not a module imported here\n  at test.rhom:1:6\n  1 | fn f(v: shapes.Vec2) { v }\n    |      ^\n  hint: import the module at the top of the file; then `shapes.Vec2` names its type"),
             ("let size = 1\nimport scene.geometry { size }", "error: this module already defines `size`\n  at test.rhom:2:25\n  2 | import scene.geometry { size }\n    |                         ^\n  hint: import `scene.geometry` without the braces and write `geometry.size`"),
             ("fn f() {\n    import scene.geometry\n}", "error: an `import` can only be at the top level of a file, not inside a function or a block\n  at test.rhom:2:5\n  2 |     import scene.geometry\n    |     ^\n  hint: put the imports at the top of the file"),
-            ("pub 3", "error: expected `fn`, `struct`, `let` or `var`, found `3`\n  at test.rhom:1:5\n  1 | pub 3\n    |     ^\n  hint: `pub` goes before a definition, to let other modules use it: `pub fn area(r) { ... }`"),
+            ("pub 3", "error: expected `fn`, `struct`, `let`, `var` or `extern fn`, found `3`\n  at test.rhom:1:5\n  1 | pub 3\n    |     ^\n  hint: `pub` goes before a definition, to let other modules use it: `pub fn area(r) { ... }`"),
             ("reload nowhere", "error: the module `nowhere` was not loaded from a file, so it cannot be reloaded\n  at test.rhom:1:1\n  1 | reload nowhere\n    | ^"),
         ] {
             let actual = match image.eval_in(src, "test.rhom", "app") {
@@ -1416,6 +1446,94 @@ pub(crate) mod tests {
         assert_eq!(result(&image, "(str(alloc(0)) != \"<ptr null>\", read_ptr(alloc(8), 0), read_ptr(alloc(8), 0) == none)"), "(true, <ptr null>, true)");
     }
 
+    /// The C functions of tests/structs.c, built with the machine's C compiler.
+    fn struct_library() -> Option<String> {
+        static BUILT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        BUILT
+            .get_or_init(|| {
+                let out = std::env::temp_dir().join(format!("rhom_structs_{}.dylib", std::process::id()));
+                let source = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/structs.c");
+                let built = std::process::Command::new("cc").args(["-shared", "-fPIC", "-o"]).arg(&out).arg(source).status();
+                matches!(built, Ok(status) if status.success()).then(|| out.to_string_lossy().into_owned())
+            })
+            .clone()
+    }
+
+    #[test]
+    fn structs_go_to_c_and_come_back() {
+        let Some(library) = struct_library() else {
+            eprintln!("skipped: no C compiler `cc` to build tests/structs.c");
+            return;
+        };
+        let (_turn, image) = image();
+        image.eval(&format!("lib t = {library:?}\n{}", include_str!("../tests/structs.rhom")), "structs.rhom").unwrap();
+        let is = |src: &str, expected: &str| assert_eq!(result(&image, src), expected, "{src}");
+        // The layout is C's: sizes, alignment and padding.
+        is("(size_of(Small), size_of(Mid), size_of(Big), size_of(V3), size_of(D4), size_of(Mix), size_of(Pad), size_of(Nest), size_of(List), size_of(Color))", "(8, 16, 32, 12, 32, 12, 16, 24, 24, 4)");
+        // In registers for ints, in float registers, and through memory, in and out.
+        is("(small_sum(Small(3, 4)), small_make(5, -6))", "(7, Small(5, -6))");
+        is("(mid_sum(Mid(3, 0.5)), mid_make(7, 1.25))", "(3.5, Mid(7, 1.25))");
+        is("(big_sum(Big(1, 2, 3, 0.5)), big_make(10))", "(6.5, Big(10, 20, 30, 5.0))");
+        is("(v3_sum(V3(1, 2, 3.5)), v3_scale(V3(1, 2, 3), 2))", "(6.5, V3(2.0, 4.0, 6.0))");
+        is("(d4_sum(D4(1, 2, 3, 4.5)), d4_make(1))", "(10.5, D4(1.0, 2.0, 3.0, 4.0))");
+        is("(mix_sum(Mix(1.5, 2.5, 3)), mix_make(1.5, 9))", "(7.0, Mix(1.5, 3.0, 9))");
+        is("(pad_sum(Pad(200, -300, 7, 1.5)), pad_make())", "(-91.5, Pad(200, -300, 7, 1.5))");
+        is("(color_pack(Color(1, 2, 3, 4)), color_make(250))", "(67305985, Color(250, 251, 252, 255))");
+        // A struct and a vector inside a struct.
+        is("(nest_sum(Nest(Small(1, 2), vec3(3, 4, 5), true)), nest_make())", "(115.0, Nest(Small(1, 2), vec3(3.0, 4.0, 5.0), true))");
+        // After the registers are used up, structs go on the stack.
+        is("many(1, 2, 3, 4, 5, 6, 7, Mid(8, 0.5), Small(9, 10), V3(1, 2, 3), Big(100, 0, 0, 0.25))", "161.75");
+        is("floats9(1, 2, 3, 4, 5, 6, V3(1, 2, 3), D4(1, 2, 3, 4), V3(10, 20, 30))", "97.0");
+        // A field that points: text, and an array of structs. By value and by pointer.
+        is("let items = [Small(2, 3), Small(4, 5)]\n(list_sum(List(\"abc\", items, 2)), list_sum_p(List(\"abcd\", items, 2)), list_sum(List(\"x\", none, 0)))", "(29, 30, 1)");
+        // Where C wants a pointer to structs: an array of them, one of them, or memory.
+        is("(smalls(items, 2), smalls(Small(9, 1), 1), smalls(none, 0))", "(-2, 8, 0)");
+        is("let p = alloc(size_of(Small) * 2)\nsmall_out(p)\nwrite_struct(p, 1, Small(7, 8))\nlet got = (read_struct(p, Small, 0), read_struct(p, Small, 1), smalls(p, 2))\nfree(p)\ngot", "(Small(41, 42), Small(7, 8), -2)");
+        is("let q = pack(items)\nlet got = (smalls(q, 2), read_struct(q, Small, 1))\nfree(q)\ngot", "(-2, Small(4, 5))");
+        is("let l = pack(List(\"hello\", items, 2))\nlet got = (list_sum_p(l), read_struct(l, List, 0).name, read_struct(l, List, 0).count)\nfree(l)\ngot", "(31, \"hello\", 2)");
+        // C calls a Rhom function with structs, and gets one back.
+        is("cb_small(fn(s, k) { s.a * k + s.b }, 4)", "45");
+        is("cb_small_ret(fn(k) { gc()\n Small(k, k * k) })", "Small(7, 49)");
+        is("cb_v3(fn(v, b) { V3(v.x + b.a, v.y + b.b, v.z + b.d) })", "36.5");
+        is("cb_big(fn(m) { Big(m.a, 1, 2, m.b) })", "10.5");
+        is("cb_mix(fn(m, p) { Mix(m.x + p.a, m.y + p.d, m.n + p.b) })", "14.5");
+        // The packed bytes of a call are freed like any other value.
+        is("for i in 0..30000 { small_sum(Small(i, 1))\n smalls(items, 2) }\ngc() < 40000", "true");
+        // A field with a C type is an int or a float in Rhom, and is shown as it was written.
+        assert_eq!(image.describe("main", "Pad").unwrap().signature.as_deref(), Some("struct Pad { a: u8, b: i16, c: u8, d: float }"));
+        assert_eq!(image.describe("main", "List").unwrap().signature.as_deref(), Some("struct List { name: cstr, items: ptr<Small>, count: u64 }"));
+        assert_eq!(image.describe("main", "small_sum").unwrap().signature.as_deref(), Some("fn small_sum(s: Small) -> int"));
+    }
+
+    #[test]
+    fn reports_for_c_structs() {
+        let mut wrong = Vec::new();
+        let small = "struct Small { a: i32, b: i32 }\nstruct Other { a: i32 }\nstruct List { name: cstr, items: ptr<Small>, count: u64 }\nextern fn ffs(s: Small) -> i32\nextern fn labs(s: ptr<Small>) -> i64\nextern fn llabs(l: List) -> i64\n";
+        for (src, expected) in [
+            ("ffs(3)", "error: argument 1 of `ffs` must be a Small, but this is an int\n  at test.rhom:7:5\n  7 | ffs(3)\n    |     ^\n  hint: make one with `Small(...)`"),
+            ("ffs(Other(1))", "error: argument 1 of `ffs` must be a Small, but this is an Other\n  at test.rhom:7:5\n  7 | ffs(Other(1))\n    |     ^\n  hint: make one with `Small(...)`"),
+            ("labs(Other(1))", "error: parameter `s` of `labs` points at `Small`, but this is an Other\n  at test.rhom:7:1\n  7 | labs(Other(1))\n    | ^\n  hint: give a ptr, `none`, that struct, or an array of them"),
+            ("labs([Small(1, 2), Other(3)])", "error: parameter `s` of `labs` cannot go to C: element 1 of the array is an Other, but the others are `Small`\n  at test.rhom:7:1\n  7 | labs([Small(1, 2), Other(3)])\n    | ^\n  hint: C reads an array of structs as one struct after another, all of the same kind"),
+            ("llabs(List(3, none, 0))", "error: parameter `l` of `llabs` cannot go to C: field `name` of `List` is declared `cstr`, so it must be a str, or `none` for no text, but it is an int\n  at test.rhom:7:1\n  7 | llabs(List(3, none, 0))\n    | ^"),
+            ("llabs(List(\"a\", \"b\", 0))", "error: parameter `l` of `llabs` cannot go to C: field `items` of `List` is declared `ptr<Small>`, so it must be a ptr, `none`, a struct, an array, an image, a vector or a matrix, but it is a str\n  at test.rhom:7:1\n  7 | llabs(List(\"a\", \"b\", 0))\n    | ^"),
+            ("Small(1.5, 2)", "error: field `a` of `Small` must be an int, but this is a float\n  at test.rhom:7:7\n  7 | Small(1.5, 2)\n    |       ^\n  hint: a float is not turned into an int automatically; `int(...)` drops the part after the point"),
+            ("struct Named { name: str, n: i32 }\nextern fn atoi(s: Named) -> i32", "error: `Named` has no C layout, because its field `name` is a str, so C cannot take it\n  at test.rhom:8:16\n  8 | extern fn atoi(s: Named) -> i32\n    |                ^\n  hint: give every field a C type: i8 to i64, u8 to u64, f32, f64, int, float, bool, a vector or matrix, cstr, ptr<T>, or a struct made the same way"),
+            ("struct Loose { x, n: i32 }\nsize_of(Loose)", "error: `Loose` has no C layout, because its field `x` has no type\n  at test.rhom:8:1\n  8 | size_of(Loose)\n    | ^\n  hint: give every field a C type: i8 to i64, u8 to u64, f32, f64, int, float, bool, a vector or matrix, cstr, ptr<T>, or a struct made the same way"),
+            ("struct Empty {}\nsize_of(Empty)", "error: `Empty` has no fields, and C has no struct without fields\n  at test.rhom:8:1\n  8 | size_of(Empty)\n    | ^\n  hint: give the struct at least one field"),
+            ("size_of(3)", "error: `size_of` needs the name of a struct, but it was given an int\n  at test.rhom:7:1\n  7 | size_of(3)\n    | ^\n  hint: give the struct's name, as in `size_of(Rect)`"),
+            ("pack(3)", "error: `pack` needs a struct or an array of structs, but it was given an int\n  at test.rhom:7:1\n  7 | pack(3)\n    | ^\n  hint: for an array of numbers use `.ptr`; for other memory use `alloc`"),
+            ("read_struct(none, Small, 0)", "error: `read_struct` needs a ptr, but it was given none\n  at test.rhom:7:1\n  7 | read_struct(none, Small, 0)\n    | ^\n  hint: a ptr comes from a C function or from `alloc`"),
+            ("write_struct(alloc(64), 0, List(\"a\", none, 0))", "error: `write_struct` cannot store this `List`: one of its fields holds a str, a struct or an array of structs, which would need memory of its own\n  at test.rhom:7:1\n  7 | write_struct(alloc(64), 0, List(\"a\", none, 0))\n    | ^\n  hint: `pack` the value the field points at, store that ptr in the field, and `free` it when C is done with it"),
+            ("fn f(x: i32) { x }", "error: `i32` is a type for an `extern fn` or a field of a struct only\n  at test.rhom:7:6\n  7 | fn f(x: i32) { x }\n    |      ^\n  hint: here write `int`: Rhom has one kind of int, and `i32` says how C stores it"),
+            ("fn f(x: f32) { x }", "error: `f32` is a type for an `extern fn` or a field of a struct only\n  at test.rhom:7:6\n  7 | fn f(x: f32) { x }\n    |      ^\n  hint: here write `float`: Rhom has one kind of float, and `f32` says how C stores it"),
+            ("extern fn sqrtf(v: vec3) -> f32", "error: `vec3` cannot be passed to C by itself yet\n  at test.rhom:7:17\n  7 | extern fn sqrtf(v: vec3) -> f32\n    |                 ^\n  hint: declare the parameter `ptr<f32>` and give the vector or matrix: C then gets the address of its floats; or put it in a struct"),
+            ("pub extern ffs(n: i32) -> i32", "error: expected `fn`, `struct`, `let`, `var` or `extern fn`, found `extern`\n  at test.rhom:7:5\n  7 | pub extern ffs(n: i32) -> i32\n    |     ^\n  hint: `pub` goes before a definition, to let other modules use it: `pub fn area(r) { ... }`"),
+        ] {
+            reports(&mut wrong, &format!("{small}{src}"), expected);
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+    }
+
     #[test]
     fn reports_for_c() {
         let mut wrong = Vec::new();
@@ -1425,13 +1543,13 @@ pub(crate) mod tests {
         for (src, expected) in [
             ("lib m \"libm\"", "error: expected `=`, found a string\n  at test.rhom:1:7\n  1 | lib m \"libm\"\n    |       ^\n  hint: a library is opened with `lib sdl = \"SDL3\"`: a name for it, then the library's name or path"),
             ("extern fn no_such_function_xyz(a: i32) -> i32", "error: there is no C function `no_such_function_xyz` in this program or the libraries it has opened\n  at test.rhom:1:1\n  1 | extern fn no_such_function_xyz(a: i32) -> i32\n    | ^\n  hint: name the library that has it: `extern fn name(...) from library`, after `lib library = \"...\"`"),
-            ("extern fn abs(n) -> i32", "error: parameter `n` of a C function needs a type\n  at test.rhom:1:15\n  1 | extern fn abs(n) -> i32\n    |               ^\n  hint: write `n: i32`; the types C takes are i8, i16, i32, i64, u8, u16, u32, u64, f32, f64, int (i64), float (f64), bool, cstr, ptr<T>, and `fn(...) -> ...` for a function that C calls"),
-            ("extern fn abs(n: vec3) -> i32", "error: `vec3` cannot be passed to C yet\n  at test.rhom:1:15\n  1 | extern fn abs(n: vec3) -> i32\n    |               ^\n  hint: the types C takes are i8, i16, i32, i64, u8, u16, u32, u64, f32, f64, int (i64), float (f64), bool, cstr, ptr<T>, and `fn(...) -> ...` for a function that C calls"),
+            ("extern fn abs(n) -> i32", "error: parameter `n` of a C function needs a type\n  at test.rhom:1:15\n  1 | extern fn abs(n) -> i32\n    |               ^\n  hint: write `n: i32`; the types C takes are i8, i16, i32, i64, u8, u16, u32, u64, f32, f64, int (i64), float (f64), bool, cstr, ptr<T>, a struct whose fields have C types, and `fn(...) -> ...` for a function that C calls"),
+            ("extern fn abs(n: vec3) -> i32", "error: `vec3` cannot be passed to C by itself yet\n  at test.rhom:1:15\n  1 | extern fn abs(n: vec3) -> i32\n    |               ^\n  hint: declare the parameter `ptr<f32>` and give the vector or matrix: C then gets the address of its floats; or put it in a struct"),
             ("extern fn abs(n: i32) -> i32 from m", "error: no library is called `m` here\n  at test.rhom:1:35\n  1 | extern fn abs(n: i32) -> i32 from m\n    |                                   ^\n  hint: open it first, on a line above: `lib m = \"m\"`"),
             ("extern fn abs(n: i32) -> i32 { n }", "error: expected the end of the line, found `{`\n  at test.rhom:1:30\n  1 | extern fn abs(n: i32) -> i32 { n }\n    |                              ^\n  hint: an `extern fn` has no body: the function is in the C library"),
             ("extern fn abs(n: i32) -> i32\nfn main() { abs(\"seven\") }\nmain()", "error: argument 1 of `abs` must be an int, but this is a str\n  at test.rhom:2:17\n  2 | fn main() { abs(\"seven\") }\n    |                 ^\n  hint: to read a number from text use `int(...)` or `float(...)`"),
             ("extern fn strlen(s: cstr) -> u64\nfn main() { strlen(5) }\nmain()", "error: parameter `s` of `strlen` must be a str, but this is an int\n  at test.rhom:2:13\n  2 | fn main() { strlen(5) }\n    |             ^\n  hint: C reads the text up to its end; `none` gives it a null pointer\n  backtrace:\n    [0] main       at test.rhom:2:13\n    [1] top level  at test.rhom:3:1"),
-            ("extern fn memset(p: ptr<void>, byte: i32, n: u64) -> ptr<void>\nmemset(\"text\", 0, 1)", "error: parameter `p` of `memset` must be a ptr, but this is a str\n  at test.rhom:2:1\n  2 | memset(\"text\", 0, 1)\n    | ^\n  hint: a ptr comes from a C function, from `alloc`, or from an array, image, vector or matrix, which give the address of their elements; `none` is the null pointer"),
+            ("extern fn memset(p: ptr<void>, byte: i32, n: u64) -> ptr<void>\nmemset(\"text\", 0, 1)", "error: parameter `p` of `memset` must be a ptr, but this is a str\n  at test.rhom:2:1\n  2 | memset(\"text\", 0, 1)\n    | ^\n  hint: a ptr comes from a C function, from `alloc`, or from an array, image, vector or matrix, which give the address of their elements; a struct with C types is copied for the call; `none` is the null pointer"),
             ("extern fn qsort(base: ptr<void>, count: u64, size: u64, compare: fn(ptr<i32>, ptr<i32>) -> i32)\nqsort(alloc(8), 2, 4, fn(a) { 0 })", "error: C calls parameter `compare` of `qsort` with 2 arguments, but this function takes 1\n  at test.rhom:2:1\n  2 | qsort(alloc(8), 2, 4, fn(a) { 0 })\n    | ^\n  hint: give a function with one parameter for each argument that C passes"),
             ("extern fn qsort(base: ptr<void>, count: u64, size: u64, compare: fn(ptr<i32>, ptr<i32>) -> i32)\nqsort(alloc(8), 2, 4, 7)", "error: parameter `compare` of `qsort` must be a function for C to call, but this is an int\n  at test.rhom:2:1\n  2 | qsort(alloc(8), 2, 4, 7)\n    | ^\n  hint: give a function, as in `fn(window, key) { ... }`, or `none` for no function"),
             ("read_i32(none, 0)", "error: `read_i32` needs a ptr, but it was given none\n  at test.rhom:1:1\n  1 | read_i32(none, 0)\n    | ^\n  hint: a ptr comes from a C function or from `alloc`"),
@@ -1439,7 +1557,7 @@ pub(crate) mod tests {
             ("write_i32(alloc(4), 0, 1.5)", "error: `write_i32` cannot store a float as i32\n  at test.rhom:1:1\n  1 | write_i32(alloc(4), 0, 1.5)\n    | ^"),
             ("free(3)", "error: `free` needs a ptr that `alloc` gave, but it was given an int\n  at test.rhom:1:1\n  1 | free(3)\n    | ^\n  hint: only memory from `alloc` is freed by hand; Rhom frees its own values by itself"),
             ("fn f() { extern fn abs(n: i32) -> i32 }", "error: an `extern fn` can only be at the top level of a file, not inside a function or a block\n  at test.rhom:1:10\n  1 | fn f() { extern fn abs(n: i32) -> i32 }\n    |          ^\n  hint: declare the C function at the top of the file"),
-            ("fn f(p: ptr<void>) { p }", "error: `ptr<void>` is a type for an `extern fn` only\n  at test.rhom:1:6\n  1 | fn f(p: ptr<void>) { p }\n    |      ^\n  hint: in a Rhom function leave the parameter without a type: a ptr or a function is passed as it is"),
+            ("fn f(p: ptr<void>) { p }", "error: `ptr<void>` is a type for an `extern fn` or a field of a struct only\n  at test.rhom:1:6\n  1 | fn f(p: ptr<void>) { p }\n    |      ^\n  hint: in a Rhom function leave the parameter without a type: a ptr or a function is passed as it is"),
         ] {
             reports(&mut wrong, src, expected);
         }

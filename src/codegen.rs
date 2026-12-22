@@ -40,6 +40,7 @@
 
 use crate::ast::*;
 use crate::diag::{nearest, Diagnostic, Pos};
+use crate::ffi::CType;
 use crate::runtime::{self as rt, FrameInfo, Global, LiveLocal, LocalInfo, BINARY_OPS, UNARY_OPS};
 use crate::graphics as gfx;
 use crate::types::{array_of, choose, Case, Choice, Generic, GenericState, StructDef, Ty};
@@ -444,15 +445,19 @@ impl<'c, 'g> Codegen<'c, 'g> {
             }
         }
         if matches!(ty, Type::Name(name, _) if name == "ptr") || matches!(ty, Type::Fn(..)) || text == "cstr" {
-            return Err(Diagnostic::new(format!("`{text}` is a type for an `extern fn` only"), pos)
+            return Err(Diagnostic::new(format!("`{text}` is a type for an `extern fn` or a field of a struct only"), pos)
                 .hint("in a Rhom function leave the parameter without a type: a ptr or a function is passed as it is"));
         }
         let visible = self.globals.visible(&self.home);
         let structs = visible.iter().filter(|n| self.struct_named(n, pos).is_ok_and(|s| s.is_some())).map(String::as_str);
         let other = match text.as_str() {
             "string" | "String" | "text" | "char" => Some("str"),
-            "integer" | "Int" | "long" | "i64" | "number" | "i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "u64" => Some("int"),
-            "double" | "Float" | "f64" | "f32" | "real" => Some("float"),
+            "integer" | "Int" | "long" | "number" => Some("int"),
+            "i64" | "i8" | "i16" | "i32" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64" => {
+                let plain = if text.starts_with('f') { "float" } else { "int" };
+                return Err(Diagnostic::new(format!("`{text}` is a type for an `extern fn` or a field of a struct only"), pos).hint(format!("here write `{plain}`: Rhom has one kind of {plain}, and `{text}` says how C stores it")));
+            }
+            "double" | "Float" | "real" => Some("float"),
             "boolean" | "Bool" => Some("bool"),
             "vec" | "vector" | "Vec3" | "vec3d" | "color" | "colour" | "point" => Some("vec3"),
             "matrix" | "mat" | "Mat4" => Some("mat4"),
@@ -1293,24 +1298,44 @@ impl<'c, 'g> Codegen<'c, 'g> {
         Ok(any(f))
     }
 
+    /// The type of a struct's field, and its C type if it has one. A field
+    /// may have a type that only C has: `u8` is held as an int, `f32` as a
+    /// float, and a `ptr`, a `cstr` or a function for C as any value.
+    fn field_type(&self, ty: &Option<Type>, pos: Pos) -> R<(Ty, Option<CType>)> {
+        let Some(ty) = ty else { return Ok((Ty::Any, None)) };
+        let structs = |name: &str| self.struct_named(name, pos).ok().flatten();
+        Ok(match CType::from_type(ty, &structs) {
+            Ok(c @ (CType::CStr | CType::Ptr(_) | CType::Callback(_))) => (Ty::Any, Some(c)),
+            Ok(c @ (CType::F32 | CType::F64)) => (Ty::Float, Some(c)),
+            Ok(CType::Bool) => (Ty::Bool, Some(CType::Bool)),
+            Ok(c @ CType::Floats(_)) => (self.annotation(ty, pos)?, Some(c)),
+            Ok(CType::Struct(def)) => (Ty::Struct(def.0), crate::cstruct::layout(def.0).is_ok().then_some(CType::Struct(def))),
+            Ok(CType::Void) | Err(_) => (self.annotation(ty, pos)?, None),
+            Ok(c) => (Ty::Int, Some(c)),
+        })
+    }
+
     /// A top-level `struct`.
     fn define_struct(&mut self, decl: &StructDecl) -> R<TV<'c>> {
         let mut fields: Vec<(String, Ty)> = Vec::new();
+        let mut c = Vec::new();
         for field in &decl.fields {
             if fields.iter().any(|(name, _)| *name == field.name) {
                 return Err(Diagnostic::new(format!("the field `{}` is declared twice", field.name), field.pos).hint("give each field its own name"));
             }
-            fields.push((field.name.clone(), self.annotated(&field.ty, field.pos)?));
+            let (ty, c_type) = self.field_type(&field.ty, field.pos)?;
+            fields.push((field.name.clone(), ty));
+            c.push(c_type);
         }
         let old = self.globals.get(&self.home, &decl.name).filter(|g| g.declared).and_then(|g| g.strukt);
         let def = match old {
             // The same fields as before: values made earlier still belong to the struct.
-            Some(old) if old.fields == fields => old,
+            Some(old) if old.fields == fields && old.c == c => old,
             _ => {
                 if let Some(old) = old {
                     old.current.store(false, Ordering::Release);
                 }
-                Box::leak(Box::new(StructDef { name: decl.name.clone(), module: self.home.clone(), fields, current: AtomicBool::new(true) }))
+                Box::leak(Box::new(StructDef { name: decl.name.clone(), module: self.home.clone(), fields, c, layout: std::sync::OnceLock::new(), current: AtomicBool::new(true) }))
             }
         };
         let (home, public) = (self.home.clone(), self.public);

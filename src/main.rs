@@ -1,6 +1,7 @@
 mod ast;
 mod codegen;
 mod diag;
+mod cstruct;
 mod ffi;
 mod gc;
 mod graphics;
