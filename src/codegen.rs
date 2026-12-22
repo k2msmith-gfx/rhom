@@ -2067,25 +2067,6 @@ impl<'c, 'g> Codegen<'c, 'g> {
         let equality = matches!(op, "==" | "!=");
         let number = |t: Ty| matches!(t, Ty::Int | Ty::Float);
 
-        // `n == none` for a `Node?`: whether it holds 0.
-        if equality {
-            let is_none = |tv: &TV<'c>| {
-                tv.ty == Ty::Any
-                    && tv.v.into_struct_value().is_const()
-                    && tv.v.into_struct_value().get_field_at_index(0).and_then(|t| t.into_int_value().get_zero_extended_constant()) == Some(value::NONE)
-            };
-            let maybe = match (a.ty, b.ty) {
-                (Ty::Maybe(_), _) if is_none(&b) => Some(a),
-                (_, Ty::Maybe(_)) if is_none(&a) => Some(b),
-                _ => None,
-            };
-            if let Some(m) = maybe {
-                let predicate = if op == "==" { IntPredicate::EQ } else { IntPredicate::NE };
-                let v = self.b.build_int_compare(predicate, m.v.into_int_value(), self.int(0), "none")?;
-                return Ok(TV { ty: Ty::Bool, v: v.into() });
-            }
-        }
-
         // An operator on a struct is a function that the program defines.
         let structs = matches!(a.ty, Ty::Struct(_)) || matches!(b.ty, Ty::Struct(_));
         if structs {
@@ -2296,6 +2277,19 @@ impl<'c, 'g> Codegen<'c, 'g> {
             }
             ExprKind::Binary { op: ".." | "..=", .. } => {
                 return Err(Diagnostic::new("a range can only be what a `for` loop goes through", pos).hint("write `for i in 0..n { ... }`; a range cannot be stored or passed yet"))
+            }
+            ExprKind::Binary { op: op @ ("==" | "!="), left, right } if matches!(left.kind, ExprKind::None) || matches!(right.kind, ExprKind::None) => {
+                let a = self.expr(left)?;
+                let b = self.expr(right)?;
+                // `n == none` for a `Node?`: whether it holds 0.
+                match (a.ty, b.ty) {
+                    (Ty::Maybe(_), _) | (_, Ty::Maybe(_)) => {
+                        let m = if matches!(a.ty, Ty::Maybe(_)) { a } else { b };
+                        let predicate = if *op == "==" { IntPredicate::EQ } else { IntPredicate::NE };
+                        TV { ty: Ty::Bool, v: self.b.build_int_compare(predicate, m.v.into_int_value(), self.int(0), "none")?.into() }
+                    }
+                    _ => self.binary(op, a, b, pos)?,
+                }
             }
             ExprKind::Binary { op, left, right } => {
                 let a = self.expr(left)?;
