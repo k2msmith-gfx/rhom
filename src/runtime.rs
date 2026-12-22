@@ -266,7 +266,7 @@ impl LiveLocal {
                 Ty::Any => *(slot as *const Value),
                 Ty::Bool => Value::bool(*slot & 1 != 0),
                 ty if ty.floats() > 0 => Value::floats(ty.tag(), std::slice::from_raw_parts(slot as *const f32, ty.floats() as usize)),
-                ty => Value { tag: ty.tag(), bits: *(slot as *const u64) },
+                ty => ty.from_bits(*(slot as *const u64)),
             }
         }
     }
@@ -659,7 +659,7 @@ pub extern "C" fn rhom_arity(closure: *const Closure, argc: u64, argv: *const Va
 /// place, as in "parameter `r` of `area`"; `want_at` is the wanted type's tag
 /// in the top 8 bits, over the packed position.
 pub extern "C" fn rhom_expected(v: Value, what: *const String, want_at: u64) -> Value {
-    wrong_type(v, unsafe { &*what }, Kind { tag: want_at >> 56, def: None, elem: None }, want_at & POSITION)
+    wrong_type(v, unsafe { &*what }, Kind { tag: want_at >> 56, def: None, elem: None, maybe: false }, want_at & POSITION)
 }
 
 /// The same, where an array type was declared.
@@ -669,7 +669,7 @@ pub extern "C" fn rhom_expected_array(v: Value, what: *const String, ty: *const 
 
 /// The same, where a struct was declared.
 pub extern "C" fn rhom_expected_struct(v: Value, what: *const String, def: *const StructDef, at: u64) -> Value {
-    wrong_type(v, unsafe { &*what }, Kind { tag: STRUCT, def: Some(unsafe { &*def }), elem: None }, at)
+    wrong_type(v, unsafe { &*what }, Kind { tag: STRUCT, def: Some(unsafe { &*def }), elem: None, maybe: false }, at)
 }
 
 fn wrong_type(v: Value, what: &str, want: Kind, at: u64) -> Value {
@@ -678,6 +678,30 @@ fn wrong_type(v: Value, what: &str, want: Kind, at: u64) -> Value {
     // "parameter `r` of `area`" names the function that was called.
     let callee = what.rsplit_once(" of `").map(|(_, name)| name.trim_end_matches('`').to_string());
     raise(Raised { msg, at, hint, callee, ..Raised::default() })
+}
+
+/// The same, where `Node?` was declared: a Node or none.
+pub extern "C" fn rhom_expected_maybe(v: Value, what: *const String, def: *const StructDef, at: u64) -> Value {
+    wrong_type(v, unsafe { &*what }, Kind { tag: STRUCT, def: Some(unsafe { &*def }), elem: None, maybe: true }, at)
+}
+
+/// A `Node?` that is none, where a `Node` is wanted: `what` names the place.
+pub extern "C" fn rhom_was_none(what: *const String, def: *const StructDef, at: u64) -> Value {
+    let what = unsafe { &*what };
+    let def = unsafe { &*def };
+    let what = what.split_once('\n').map_or(what.as_str(), |(name, _)| name);
+    let msg = format!("{what} must be {}, but this is none", Kind { tag: STRUCT, def: Some(def), elem: None, maybe: false }.a());
+    let hint = format!("a `{0}?` may be none; check it first, as in `if x != none {{ ... }}`, or declare the place `{0}?` too", def.name);
+    let callee = what.rsplit_once(" of `").map(|(_, name)| name.trim_end_matches('`').to_string());
+    raise(Raised { msg, at, hint: Some(hint), callee, ..Raised::default() })
+}
+
+/// Reading a field of a `Node?` that is none.
+pub extern "C" fn rhom_none_field(name: *const String, def: *const StructDef, at: u64) -> Value {
+    let (name, def) = unsafe { (&*name, &*def) };
+    let msg = format!("this is none, not {}, so it has no field `{name}`", Kind { tag: STRUCT, def: Some(def), elem: None, maybe: false }.a());
+    let hint = format!("it is a `{}?`, which may be none; check it first, as in `if x != none {{ ... }}`", def.name);
+    raise(Raised { msg, at, hint: Some(hint), ..Raised::default() })
 }
 
 /// Whether a value is an instance of a struct, in `bits`.

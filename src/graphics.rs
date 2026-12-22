@@ -65,7 +65,7 @@ impl ArrayObj {
                 Ty::Any => *(at as *const Value),
                 Ty::Bool => Value::bool(*at != 0),
                 ty if ty.floats() > 0 => Value::floats(ty.tag(), std::slice::from_raw_parts(at as *const f32, ty.floats() as usize)),
-                ty => Value { tag: ty.tag(), bits: *(at as *const u64) },
+                ty => ty.from_bits(*(at as *const u64)),
             }
         }
     }
@@ -157,6 +157,7 @@ fn zero(ty: Ty) -> Option<Value> {
         Ty::Quat => Value::floats(QUAT, &[0.0, 0.0, 0.0, 1.0]),
         Ty::Mat(n) => identity(n as usize),
         Ty::Vec(_) => Value::floats(ty.tag(), &vec![0.0; ty.floats() as usize]),
+        Ty::Maybe(_) => Value::NONE,
         Ty::Struct(_) | Ty::Array(_) | Ty::Image => return None,
     })
 }
@@ -678,7 +679,7 @@ pub fn componentwise(name: &str, args: &[Value], f: impl Fn(&[f64]) -> f64) -> V
         let fine = num(*v).is_some() || shape == Some(v.tag);
         if !fine {
             let needs = match (shape, v.is_floats()) {
-                (Some(tag), true) => format!("vectors of one size, but it was given {} and", Kind { tag, def: None, elem: None }.a()),
+                (Some(tag), true) => format!("vectors of one size, but it was given {} and", Kind { tag, def: None, elem: None, maybe: false }.a()),
                 (_, _) if args.len() == 1 => "a number or a vector, but it was given".to_string(),
                 _ => "numbers or vectors, but it was given".to_string(),
             };

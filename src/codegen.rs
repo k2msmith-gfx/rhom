@@ -303,6 +303,8 @@ pub struct Codegen<'c, 'g> {
     locals: bool,
     /// The locals of a stopped frame, which a form typed at the break prompt can read and assign.
     frame_locals: Vec<LiveLocal>,
+    /// The struct whose fields are being read, so that a field can be of its own type, as in `left: Node?`.
+    defining: Option<&'static StructDef>,
 }
 
 type Any<'c> = StructValue<'c>;
@@ -341,6 +343,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
             pending: None,
             locals,
             frame_locals,
+            defining: None,
         }
     }
 
@@ -379,7 +382,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
         match ty {
             Ty::Any => self.value_ty.into(),
             // A str, a struct, an array and an image are pointers to heap objects.
-            Ty::Int | Ty::Str | Ty::Struct(_) | Ty::Array(_) | Ty::Image => self.i64t.into(),
+            Ty::Int | Ty::Str | Ty::Struct(_) | Ty::Maybe(_) | Ty::Array(_) | Ty::Image => self.i64t.into(),
             Ty::Float => self.f64t.into(),
             Ty::Bool => self.bool_t.into(),
             // A vector, a quaternion and a matrix are SIMD vectors of floats.
@@ -417,7 +420,12 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 self.globals.check_export(&self.home, &module, name, pos)?;
                 (module, name)
             }
-            None => (self.globals.home_of(&self.home, name), name),
+            None => {
+                if let Some(def) = self.defining.filter(|d| d.name == name) {
+                    return Ok(Some(def));
+                }
+                (self.globals.home_of(&self.home, name), name)
+            }
         };
         Ok(self.globals.get(&module, name).and_then(|g| g.strukt))
     }
@@ -442,6 +450,16 @@ impl<'c, 'g> Codegen<'c, 'g> {
         const TYPES: &str = "int, float, bool, str, any, vec2, vec3, vec4, mat2, mat3, mat4, quat, image, arrays such as [float], and the structs you define";
         if let Type::Array(elem) = ty {
             return Ok(array_of(self.annotation(elem, pos)?));
+        }
+        if let Type::Optional(inner) = ty {
+            return match self.annotation(inner, pos)? {
+                Ty::Struct(def) => Ok(Ty::Maybe(def)),
+                Ty::Maybe(_) => Err(Diagnostic::new(format!("`{ty}` says twice that it may be none"), pos).hint(format!("write `{inner}`"))),
+                other => Err(Diagnostic::new(format!("`{ty}` is not a type that Rhom has"), pos).hint(format!(
+                    "only a struct may be none as well, as in `Node?`; a value that is {} or none is declared `any`",
+                    other.kind().a()
+                ))),
+            };
         }
         let text = ty.to_string();
         if let Some((_, known)) = KNOWN.iter().find(|(name, _)| *name == text) {
@@ -544,6 +562,13 @@ impl<'c, 'g> Codegen<'c, 'g> {
     fn boxed(&self, tv: TV<'c>) -> R<Any<'c>> {
         let bits = match tv.ty {
             Ty::Any => return Ok(tv.v.into_struct_value()),
+            // 0 is none.
+            Ty::Maybe(_) => {
+                let bits = tv.v.into_int_value();
+                let none = self.b.build_int_compare(IntPredicate::EQ, bits, self.int(0), "is_none")?;
+                let tag = self.b.build_select(none, self.int(value::NONE), self.int(value::STRUCT), "tag")?.into_int_value();
+                return self.make(tag, bits);
+            }
             Ty::Int | Ty::Str | Ty::Struct(_) | Ty::Array(_) | Ty::Image => tv.v.into_int_value(),
             Ty::Float => self.b.build_bit_cast(tv.v, self.i64t, "bits")?.into_int_value(),
             Ty::Bool => self.b.build_int_z_extend(tv.v.into_int_value(), self.i64t, "bits")?,
@@ -562,7 +587,8 @@ impl<'c, 'g> Codegen<'c, 'g> {
         let bits = self.bits(v)?;
         Ok(match ty {
             Ty::Any => v.into(),
-            Ty::Int | Ty::Str | Ty::Struct(_) | Ty::Array(_) | Ty::Image => bits.into(),
+            // none's bits are 0, which is what a `Node?` holds for it.
+            Ty::Int | Ty::Str | Ty::Struct(_) | Ty::Maybe(_) | Ty::Array(_) | Ty::Image => bits.into(),
             Ty::Vec(_) | Ty::Quat | Ty::Mat(_) => self.load_floats(self.to_ptr(bits)?, ty)?,
             Ty::Float => self.b.build_bit_cast(bits, self.f64t, "f")?,
             Ty::Bool => self.b.build_int_compare(IntPredicate::NE, bits, self.int(0), "b")?.into(),
@@ -667,6 +693,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
             Ty::Str if tv.v.into_int_value().is_const() => Ok(()),
             Ty::Any => self.keep(tv.v.into_struct_value()),
             Ty::Str | Ty::Struct(_) | Ty::Array(_) | Ty::Image => self.keep(self.make(self.int(tv.ty.tag()), tv.v.into_int_value())?),
+            Ty::Maybe(_) => self.keep(self.boxed(tv)?),
             _ => Ok(()),
         }
     }
@@ -774,6 +801,11 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 let answer = self.rt(rt::rhom_instance as *const () as usize, &[tag, bits, self.addr(def)])?;
                 self.b.build_int_compare(IntPredicate::NE, self.bits(answer)?, self.int(0), "fits")?
             }
+            Ty::Maybe(def) => {
+                let answer = self.rt(rt::rhom_instance as *const () as usize, &[tag, bits, self.addr(def)])?;
+                let instance = self.b.build_int_compare(IntPredicate::NE, self.bits(answer)?, self.int(0), "instance")?;
+                self.b.build_or(instance, is(value::NONE)?, "fits")?
+            }
             Ty::Array(elem) => {
                 let answer = self.rt(gfx::rhom_is_array as *const () as usize, &[tag, bits, self.addr(elem)])?;
                 self.b.build_int_compare(IntPredicate::NE, self.bits(answer)?, self.int(0), "fits")?
@@ -868,6 +900,14 @@ impl<'c, 'g> Codegen<'c, 'g> {
             (from, to) if from == to => Ok(tv.v),
             (_, Ty::Any) => Ok(self.boxed(tv)?.into()),
             (Ty::Int, Ty::Float) => Ok(self.b.build_signed_int_to_float(tv.v.into_int_value(), self.f64t, "f")?.into()),
+            // A `Node` is a `Node?` as it is; a `Node?` is a `Node` once it is known not to be none.
+            (Ty::Struct(a), Ty::Maybe(b)) if std::ptr::eq(a, b) => Ok(tv.v),
+            (Ty::Maybe(a), Ty::Struct(b)) if std::ptr::eq(a, b) => {
+                let bits = tv.v.into_int_value();
+                let fine = self.b.build_int_compare(IntPredicate::NE, bits, self.int(0), "not_none")?;
+                let args = [self.text(what), self.addr(b), self.loc(pos)];
+                self.raise_or(fine, rt::rhom_was_none as *const () as usize, &args, to, |_| Ok(bits.into()))
+            }
             (Ty::Any, to) => {
                 let v = tv.v.into_struct_value();
                 let [tag, bits] = self.words(v)?;
@@ -875,6 +915,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 let what = self.text(what);
                 let (helper, args) = match to {
                     Ty::Struct(def) => (rt::rhom_expected_struct as *const () as usize, vec![tag, bits, what, self.addr(def), self.loc(pos)]),
+                    Ty::Maybe(def) => (rt::rhom_expected_maybe as *const () as usize, vec![tag, bits, what, self.addr(def), self.loc(pos)]),
                     Ty::Array(_) => {
                         let ty: &'static Ty = Box::leak(Box::new(to));
                         (rt::rhom_expected_array as *const () as usize, vec![tag, bits, what, self.addr(ty), self.loc(pos)])
@@ -1174,6 +1215,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
         fn name(t: &Ty) -> String {
             match t {
                 Ty::Struct(def) => format!("{}@{:p}", def.name, *def),
+                Ty::Maybe(def) => format!("{}@{:p}?", def.name, *def),
                 Ty::Array(elem) => format!("[{}]", name(elem)),
                 t => t.name(),
             }
@@ -1367,6 +1409,8 @@ impl<'c, 'g> Codegen<'c, 'g> {
         let Some(ty) = ty else { return Ok((Ty::Any, None)) };
         let structs = |name: &str| self.struct_named(name, pos).ok().flatten();
         Ok(match CType::from_type(ty, &structs) {
+            // C cannot hold a struct inside itself.
+            Ok(CType::Struct(def)) if self.defining.is_some_and(|d| std::ptr::eq(d, def.0)) => (Ty::Struct(def.0), None),
             Ok(c @ (CType::CStr | CType::Ptr(_) | CType::Callback(_))) => (Ty::Any, Some(c)),
             Ok(c @ (CType::F32 | CType::F64)) => (Ty::Float, Some(c)),
             Ok(CType::Bool) => (Ty::Bool, Some(CType::Bool)),
@@ -1379,39 +1423,38 @@ impl<'c, 'g> Codegen<'c, 'g> {
 
     /// A top-level `struct`.
     fn define_struct(&mut self, decl: &StructDecl) -> R<TV<'c>> {
-        let mut fields: Vec<(String, Ty)> = Vec::new();
-        let mut c = Vec::new();
-        for field in &decl.fields {
-            if fields.iter().any(|(name, _)| *name == field.name) {
-                return Err(Diagnostic::new(format!("the field `{}` is declared twice", field.name), field.pos).hint("give each field its own name"));
-            }
-            let (ty, c_type) = self.field_type(&field.ty, field.pos)?;
-            fields.push((field.name.clone(), ty));
-            c.push(c_type);
-        }
-        // What a field holds when a value is made without it.
-        let thunks = self.default_values(&decl.fields)?;
-        let texts: Vec<Option<String>> = decl.fields.iter().map(|f| f.default.as_ref().map(Expr::shown)).collect();
         let old = self.globals.get(&self.home, &decl.name).filter(|g| g.declared).and_then(|g| g.strukt);
+        // A field may be of the struct's own type. Read against the old
+        // definition first: the same fields as before, and values made
+        // earlier still belong to the struct.
         let def = match old {
-            // The same fields as before: values made earlier still belong to the struct.
-            Some(old) if old.fields == fields && old.c == c => old,
+            Some(old) if self.struct_fields(decl, old)? == (old.fields.clone(), old.c.clone()) => old,
             _ => {
                 if let Some(old) = old {
                     old.current.store(false, Ordering::Release);
                 }
-                Box::leak(Box::new(StructDef {
+                let made = Box::into_raw(Box::new(StructDef {
                     name: decl.name.clone(),
                     module: self.home.clone(),
-                    fields,
-                    c,
+                    fields: Vec::new(),
+                    c: Vec::new(),
                     layout: std::sync::OnceLock::new(),
                     defaults: Default::default(),
                     thunks: Default::default(),
                     current: AtomicBool::new(true),
-                }))
+                }));
+                // Nothing else has the definition yet, so its fields can still be set.
+                let (fields, c) = self.struct_fields(decl, unsafe { &*made })?;
+                unsafe {
+                    (*made).fields = fields;
+                    (*made).c = c;
+                    &*made
+                }
             }
         };
+        // What a field holds when a value is made without it.
+        let thunks = self.default_values(&decl.fields)?;
+        let texts: Vec<Option<String>> = decl.fields.iter().map(|f| f.default.as_ref().map(Expr::shown)).collect();
         *def.defaults.lock().unwrap_or_else(|e| e.into_inner()) = texts;
         let (home, public) = (self.home.clone(), self.public);
         let info = self.globals.info(&home, &decl.name);
@@ -1424,6 +1467,27 @@ impl<'c, 'g> Codegen<'c, 'g> {
         let thunks = self.values(&thunks)?;
         self.rt(rt::rhom_define_struct as *const () as usize, &[self.addr(def), self.addr(global), self.to_int(thunks)?])?;
         Ok(self.none())
+    }
+
+    /// The types of a struct's fields, where its own name means `def`.
+    #[allow(clippy::type_complexity)]
+    fn struct_fields(&mut self, decl: &StructDecl, def: &'static StructDef) -> R<(Vec<(String, Ty)>, Vec<Option<CType>>)> {
+        self.defining = Some(def);
+        let read = (|| {
+            let mut fields: Vec<(String, Ty)> = Vec::new();
+            let mut c = Vec::new();
+            for field in &decl.fields {
+                if fields.iter().any(|(name, _)| *name == field.name) {
+                    return Err(Diagnostic::new(format!("the field `{}` is declared twice", field.name), field.pos).hint("give each field its own name"));
+                }
+                let (ty, c_type) = self.field_type(&field.ty, field.pos)?;
+                fields.push((field.name.clone(), ty));
+                c.push(c_type);
+            }
+            Ok((fields, c))
+        })();
+        self.defining = None;
+        read
     }
 
     // Calls
@@ -1713,6 +1777,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
             Ty::Array(_) | Ty::Image | Ty::Vec(_) | Ty::Quat | Ty::Mat(_) if matches!(name, "ptr" | "bytes") => any(self.boxed(object)?),
             _ => object,
         };
+        let object = self.not_none(object, name, pos)?;
         match object.ty {
             Ty::Struct(def) => {
                 let Some(index) = def.field(name) else {
@@ -1749,8 +1814,20 @@ impl<'c, 'g> Codegen<'c, 'g> {
         }
     }
 
+    /// A `Node?` whose field is read, as a `Node`, or the error that it is none.
+    fn not_none(&self, object: TV<'c>, name: &str, pos: Pos) -> R<TV<'c>> {
+        let Ty::Maybe(def) = object.ty else { return Ok(object) };
+        let bits = object.v.into_int_value();
+        let fine = self.b.build_int_compare(IntPredicate::NE, bits, self.int(0), "not_none")?;
+        let args = [self.text(name), self.addr(def), self.loc(pos)];
+        let ty = Ty::Struct(def);
+        let v = self.raise_or(fine, rt::rhom_none_field as *const () as usize, &args, ty, |_| Ok(bits.into()))?;
+        Ok(TV { ty, v })
+    }
+
     /// A copy of a struct with one field given a new value.
     fn with_field(&mut self, object: TV<'c>, name: &str, v: TV<'c>, value_pos: Pos, pos: Pos) -> R<TV<'c>> {
+        let object = self.not_none(object, name, pos)?;
         match object.ty {
             Ty::Struct(def) => {
                 let Some(index) = def.field(name) else {
@@ -1990,6 +2067,25 @@ impl<'c, 'g> Codegen<'c, 'g> {
         let equality = matches!(op, "==" | "!=");
         let number = |t: Ty| matches!(t, Ty::Int | Ty::Float);
 
+        // `n == none` for a `Node?`: whether it holds 0.
+        if equality {
+            let is_none = |tv: &TV<'c>| {
+                tv.ty == Ty::Any
+                    && tv.v.into_struct_value().is_const()
+                    && tv.v.into_struct_value().get_field_at_index(0).and_then(|t| t.into_int_value().get_zero_extended_constant()) == Some(value::NONE)
+            };
+            let maybe = match (a.ty, b.ty) {
+                (Ty::Maybe(_), _) if is_none(&b) => Some(a),
+                (_, Ty::Maybe(_)) if is_none(&a) => Some(b),
+                _ => None,
+            };
+            if let Some(m) = maybe {
+                let predicate = if op == "==" { IntPredicate::EQ } else { IntPredicate::NE };
+                let v = self.b.build_int_compare(predicate, m.v.into_int_value(), self.int(0), "none")?;
+                return Ok(TV { ty: Ty::Bool, v: v.into() });
+            }
+        }
+
         // An operator on a struct is a function that the program defines.
         let structs = matches!(a.ty, Ty::Struct(_)) || matches!(b.ty, Ty::Struct(_));
         if structs {
@@ -2144,6 +2240,11 @@ impl<'c, 'g> Codegen<'c, 'g> {
             ExprKind::Bool(b) => TV { ty: Ty::Bool, v: self.bool_t.const_int(*b as u64, false).into() },
             ExprKind::None => self.none(),
             ExprKind::Str(s) => TV { ty: Ty::Str, v: self.text(s).into() },
+            // Only `[Node?](...)` makes a name with a `?`.
+            ExprKind::Name(name) if name.ends_with('?') => {
+                return Err(Diagnostic::new(format!("`[{name}]` is a type, not a value"), pos)
+                    .hint(format!("make an empty array of it with `[{name}]()`, or one of n nones with `[{name}](n)`")))
+            }
             ExprKind::Name(name) => match self.lookup(name) {
                 Some(local) => self.read_local(local)?,
                 None => {
@@ -2427,7 +2528,16 @@ impl<'c, 'g> Codegen<'c, 'g> {
 
 /// The type that an expression between square brackets names, as in `[float](n, 0.0)`.
 fn type_in_brackets(e: &Expr) -> Option<Type> {
+    let optional = |name: &str| match name.strip_suffix('?') {
+        Some(name) => Type::Optional(Box::new(Type::Name(name.into(), Vec::new()))),
+        None => Type::Name(name.into(), Vec::new()),
+    };
     match &e.kind {
+        ExprKind::Name(name) if name.ends_with('?') => Some(optional(name)),
+        ExprKind::Field { object, name } if name.ends_with('?') => match &object.kind {
+            ExprKind::Name(q) => Some(optional(&format!("{q}.{name}"))),
+            _ => None,
+        },
         ExprKind::Name(name) => Some(Type::Name(name.clone(), Vec::new())),
         ExprKind::Field { object, name } => match &object.kind {
             ExprKind::Name(q) => Some(Type::Name(format!("{q}.{name}"), Vec::new())),

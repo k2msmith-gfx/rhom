@@ -1131,6 +1131,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn structs_of_their_own_type() {
+        // A field may be of the struct's own type; `Node?` may also be none.
+        let tree = "struct Node { value: int, left: Node? = none, right: Node? = none }\n\
+                    fn total(n: Node?) -> int {\n if n == none { return 0 }\n n.value + total(n.left) + total(n.right)\n}\n\
+                    let t = Node(1, left: Node(2), right: Node(3, right: Node(4)))\n";
+        assert_eq!(run(&format!("{tree}(total(t), t.right.right.value, t.left.left, t.left != none, none == t.left.right)")), "(10, 4, none, true, true)");
+        // A `var` of type `Node?` walks a list; an array of `Node?` starts with nones.
+        assert_eq!(run("struct Link { value: int, next: Link? = none }\nfn sum(l: Link) -> int {\n var n = 0\n var at: Link? = l\n while at != none {\n  n = n + at.value\n  at = at.next\n }\n n\n}\nsum(Link(1, next: Link(2, next: Link(3))))"), "6");
+        assert_eq!(run(&format!("{tree}var a = [Node?](2)\na[1] = t.left\n(a, a[1].value)")), "([none, Node(2, none, none)], 2)");
+        // The same definition again keeps the values made before it.
+        assert_eq!(run(&format!("{tree}struct Node {{ value: int, left: Node? = none, right: Node? = none }}\nfn first(n: Node) -> int {{ n.value }}\nfirst(t)")), "1");
+        // Mistakes: a field of none, none where a Node is wanted, a wrong value, a type that cannot be none.
+        let none_field = report("struct Node { value: int, left: Node? = none }\nfn f(n: Node) -> int { n.left.value }\nf(Node(1))");
+        assert!(none_field.contains("error: this is none, not a Node, so it has no field `value`") && none_field.contains("hint: it is a `Node?`, which may be none; check it first"), "{none_field}");
+        let wanted = report("struct Node { value: int, left: Node? = none }\nfn g(n: Node) -> int { n.value }\nfn f(n: Node) -> int { g(n.left) }\nf(Node(1))");
+        assert!(wanted.contains("error: argument 1 of `g` must be a Node, but this is none") && wanted.contains("hint: a `Node?` may be none; check it first"), "{wanted}");
+        assert!(report("struct Node { value: int, left: Node? = none }\nNode(1, left: 5)").contains("error: field `left` of `Node` must be a Node or none, but this is an int"));
+        assert_eq!(report("fn f(x: int?) { x }"), "error: `int?` is not a type that Rhom has\n  at test.rhom:1:6\n  1 | fn f(x: int?) { x }\n    |      ^\n  hint: only a struct may be none as well, as in `Node?`; a value that is an int or none is declared `any`");
+        assert!(report("struct Node { value: int }\nlet a = [Node?]").contains("error: `[Node?]` is a type, not a value"));
+    }
+
+    #[test]
     fn structs() {
         let (_turn, image) = image();
         let ok = |src: &str| result(&image, src);

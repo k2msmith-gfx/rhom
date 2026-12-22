@@ -19,6 +19,8 @@ pub enum Ty {
     Bool,
     Str,
     Struct(&'static StructDef),
+    /// `Node?`: a struct, or `none`. Held as the struct's address, 0 for none.
+    Maybe(&'static StructDef),
     /// `vec2`, `vec3`, `vec4`: that many `f32`s.
     Vec(u8),
     /// A quaternion: x, y, z, w as `f32`s.
@@ -34,7 +36,7 @@ pub enum Ty {
 impl PartialEq for Ty {
     fn eq(&self, other: &Ty) -> bool {
         match (self, other) {
-            (Ty::Struct(a), Ty::Struct(b)) => std::ptr::eq(*a, *b),
+            (Ty::Struct(a), Ty::Struct(b)) | (Ty::Maybe(a), Ty::Maybe(b)) => std::ptr::eq(*a, *b),
             (Ty::Array(a), Ty::Array(b)) => std::ptr::eq(*a, *b),
             (Ty::Vec(a), Ty::Vec(b)) | (Ty::Mat(a), Ty::Mat(b)) => a == b,
             _ => std::mem::discriminant(self) == std::mem::discriminant(other),
@@ -72,6 +74,7 @@ impl Ty {
             Ty::Bool => "bool".into(),
             Ty::Str => "str".into(),
             Ty::Struct(def) => def.name.clone(),
+            Ty::Maybe(def) => format!("{}?", def.name),
             Ty::Vec(n) => format!("vec{n}"),
             Ty::Quat => "quat".into(),
             Ty::Mat(n) => format!("mat{n}"),
@@ -94,6 +97,14 @@ impl Ty {
             value::ARRAY => Ty::Array(v.as_array().elem),
             value::IMAGE => Ty::Image,
             _ => Ty::Any,
+        }
+    }
+
+    /// The value an array element or a local of this type holds, from its 8 bytes.
+    pub fn from_bits(self, bits: u64) -> Value {
+        match self {
+            Ty::Maybe(_) if bits == 0 => Value::NONE,
+            ty => Value { tag: ty.tag(), bits },
         }
     }
 
@@ -125,7 +136,7 @@ impl Ty {
             Ty::Float => value::FLOAT,
             Ty::Bool => value::BOOL,
             Ty::Str => value::STR,
-            Ty::Struct(_) => value::STRUCT,
+            Ty::Struct(_) | Ty::Maybe(_) => value::STRUCT,
             Ty::Vec(n) => value::VEC2 + n as u64 - 2,
             Ty::Quat => value::QUAT,
             Ty::Mat(n) => value::MAT2 + n as u64 - 2,
@@ -137,8 +148,9 @@ impl Ty {
     pub fn kind(self) -> Kind {
         Kind {
             tag: self.tag(),
-            def: if let Ty::Struct(def) = self { Some(def) } else { None },
+            def: if let Ty::Struct(def) | Ty::Maybe(def) = self { Some(def) } else { None },
             elem: if let Ty::Array(elem) = self { Some(elem) } else { None },
+            maybe: matches!(self, Ty::Maybe(_)),
         }
     }
 
@@ -148,6 +160,7 @@ impl Ty {
             Ty::Any => Some(0),
             Ty::Float if v.tag == value::INT => Some(1),
             Ty::Struct(def) => (v.tag == value::STRUCT && std::ptr::eq(v.as_struct().def, def)).then_some(2),
+            Ty::Maybe(def) => (v.tag == value::NONE || (v.tag == value::STRUCT && std::ptr::eq(v.as_struct().def, def))).then_some(2),
             Ty::Array(elem) => (v.tag == value::ARRAY && std::ptr::eq(v.as_array().elem, elem)).then_some(2),
             ty => (v.tag == ty.tag()).then_some(2),
         }
@@ -159,6 +172,9 @@ impl Ty {
             (Ty::Any, _) => Fit::Yes(0),
             (_, Ty::Any) => Fit::Maybe,
             (Ty::Float, Ty::Int) => Fit::Yes(1),
+            // A `Node` is always a `Node?`; a `Node?` is a `Node` unless it is none.
+            (Ty::Maybe(a), Ty::Struct(b)) if std::ptr::eq(a, b) => Fit::Yes(1),
+            (Ty::Struct(a), Ty::Maybe(b)) if std::ptr::eq(a, b) => Fit::Maybe,
             (param, arg) if param == arg => Fit::Yes(2),
             _ => Fit::No,
         }
@@ -172,6 +188,8 @@ pub struct Kind {
     pub def: Option<&'static StructDef>,
     /// For an array, the type of its elements.
     pub elem: Option<&'static Ty>,
+    /// For a struct that is wanted: whether none would do as well, as for `Node?`.
+    pub maybe: bool,
 }
 
 impl Kind {
@@ -180,6 +198,7 @@ impl Kind {
             tag: v.tag,
             def: if v.tag == value::STRUCT { Some(v.as_struct().def) } else { None },
             elem: if v.tag == value::ARRAY { Some(v.as_array().elem) } else { None },
+            maybe: false,
         }
     }
 
@@ -208,10 +227,11 @@ impl Kind {
             (value::MUTEX, _) => "a mutex".into(),
             (value::STRUCT, Some(def)) => {
                 let article = if def.name.starts_with(['A', 'E', 'I', 'O', 'U']) { "an" } else { "a" };
+                let or_none = if self.maybe { " or none" } else { "" };
                 if def.current.load(std::sync::atomic::Ordering::Acquire) {
-                    format!("{article} {}", def.name)
+                    format!("{article} {}{or_none}", def.name)
                 } else {
-                    format!("{article} {} as it was defined earlier", def.name)
+                    format!("{article} {} as it was defined earlier{or_none}", def.name)
                 }
             }
             (value::ARRAY, _) => match self.elem {

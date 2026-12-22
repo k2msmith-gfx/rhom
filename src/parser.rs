@@ -545,7 +545,15 @@ impl Parser {
         if self.eat("]") {
             return Ok(Expr { kind: ExprKind::Array(Vec::new()), pos });
         }
-        let first = self.expr()?;
+        let mut first = self.expr()?;
+        // `[Node?](n)`: an array of a struct or none. The name keeps the `?`.
+        if self.at("?") && matches!(self.toks.get(self.i + 1).map(|t| &t.tok), Some(Tok::Sym("]"))) {
+            self.next();
+            match &mut first.kind {
+                ExprKind::Name(name) | ExprKind::Field { name, .. } => name.push('?'),
+                _ => return self.unexpected("`]`"),
+            }
+        }
         if self.eat(":") {
             let mut pairs = vec![(first, self.expr()?)];
             if self.eat(",") {

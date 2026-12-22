@@ -458,6 +458,8 @@ fn children(v: Value, out: &mut Vec<Value>) {
                     elem @ (Ty::Str | Ty::Struct(_) | Ty::Array(_) | Ty::Image) => {
                         out.extend(std::slice::from_raw_parts(a.data as *const u64, n).iter().map(|bits| Value { tag: elem.tag(), bits: *bits }))
                     }
+                    // A `[Node?]` holds 0 for none.
+                    Ty::Maybe(_) => out.extend(std::slice::from_raw_parts(a.data as *const u64, n).iter().filter(|b| **b != 0).map(|bits| Value { tag: STRUCT, bits: *bits })),
                     _ => {}
                 }
             }
