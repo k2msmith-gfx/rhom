@@ -462,7 +462,11 @@ LLVM is compatible with live redefinition, given one rule: every global function
    - **At once**, when the new definition runs: the values of globals, and what arrays, maps, tuples and untyped fields hold. An array or map made for the old struct, such as `var pts = [Point(1, 2)]`, becomes one for the new struct if every value in it can be brought over and no code can be using it by its old type: nothing holds it in a typed field or a closure, and nothing is running, at a break prompt or on another thread. A note says how many values came over, and why any could not.
    - **On meeting new code:** any other old value is brought over where code wants the new definition: a typed parameter, a dispatch to a function, or a field that only the new definition has. If it cannot be (a new field without a default), that is an error that says so.
    - **Not yet:** bringing values over does not stop other threads, so typed arrays are only changed when no other thread runs.
-7. **Tiers.** A form is compiled unoptimised at once so the edit takes effect immediately, then optimised in the background and swapped in.
+7. **Tiers: decided against.** The plan was to compile a form unoptimised at once, then optimise it in the background and swap it in. Measured on the BVH tree example (65 forms, 2026-12-22), it would not pay:
+   - **Compiling is already quick at the prompt:** at O2 the median form takes 9 ms (90th percentile 56 ms); a quick tier (O0, fast code generator) would make that 2 ms. Two thirds of compile time is LLVM making machine code, not optimising. The one place it would help is starting a program: 1.9 s of compiling for this one, against 0.3 s.
+   - **Quick code is slow:** the quick tier ran the inner loop at half speed (2721 against 1350 ns a ray); the fast code generator alone accounts for most of that.
+   - **The speed to be had is the locals:** without the break prompt's locals the loop ran 26% faster (999 ns). That is what `seal` gives a finished module, and `rhom run -O` a whole program, while the code being worked on keeps its locals, which is when they are wanted. So there is one tier, at O2, with locals except in sealed modules and under `-O`.
+   - **Without locals:** `,locals` in such a frame says why and how to see them: take `seal` out of the file, `reload` the module at the break prompt, and `,restart` the frame.
 
 The program is driven the way a Lisp image is: start it serving the REPL protocol, and an editor sends forms to the running process.
 
@@ -598,7 +602,7 @@ Native code does not describe its own frames, so the compiler has to. This is de
 - **What that gives:** a backtrace with names and positions, `,locals`, and evaluation of typed-in forms against a frame's slots, including assignment to them.
 - **Errors are raised in place:** the failing operation calls the runtime before anything returns, so the break REPL runs with every frame still present. `,return EXPR` makes that call return the value; `,abort` makes it return the error marker, which unwinds.
 - **Restarting a frame:** `,restart N` unwinds to frame N, whose function is called again, as its name defines it now, with the arguments the frame was given (not what its parameters were assigned since). Every error leaving a function defined with `fn name` goes through one block of its own, which asks the runtime whether this frame is the one chosen; if so, it calls the name with the arguments and returns that result, checked against the old result type. So the usual fix is: define the function again at the break prompt, then `,restart 0`. The top level and functions without names cannot be restarted. Restarting costs nothing until an error happens.
-- **Cost and tiers:** a record costs a few stores per call. Code is compiled for debugging by default. The optimised tier and a sealed module keep only the name and position of each frame; their locals are reported as optimised away, and `,debug f` recompiles a function for debugging.
+- **Cost:** a record costs a few stores per call, and keeping locals costs the inner loop of the BVH example 26%. Code is compiled with its locals by default. A sealed module, and a program run with `-O`, keep only the name and position of each frame; `,locals` there says why, and how to see them. `reload`, `reset`, `import` and `seal` can be typed at the break prompt, so a module can be unsealed and reloaded and the frame restarted with `,restart`.
 
 ### Error messages
 
@@ -720,7 +724,7 @@ The compiler is proposed in Rust on LLVM’s ORC JIT, built in stages that each 
    - Named arguments and defaults for functions are built. A call that names a value or leaves one out is completed when it runs, from the function's definition at that moment, so it costs a lookup that a call with every argument in place does not. A default written inside `fn(...)` without a name is an error.
    - A struct waits to be compiled like a constant or a C function, and a waiting declaration brings with it the ones it mentions. So the types of an `extern fn` are checked when it is first used; only that the C function exists is checked when the file loads.
    - Tested on macOS on ARM64 only.
-7. **Live-image depth.** Dependency tracking, struct migration, background optimisation tier, the resumable debugger, macros, `seal`.
+7. **Live-image depth.** Dependency tracking, struct migration, the resumable debugger and `seal` are built; a background optimisation tier was measured and decided against (Live image, item 7). Macros are not built.
 8. **Bundles for students, Windows included.** Not started; to do when the language is ready to hand out. A student gets one download per system and needs no Nix, Rust or LLVM: `bin/rhom`, the C libraries beside it (SDL3, wgpu-native), and the bundled packages in `lib/rhom`.
    - For every system: `rhom` looks for C libraries in its own `lib` directory as well as in `RHOM_LIBRARY_PATH`, and a build step produces the bundle.
    - For Windows, a native `rhom.exe` and not WSL, since wgpu reaches DirectX 12 directly there:

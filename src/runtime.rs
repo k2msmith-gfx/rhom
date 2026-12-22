@@ -179,6 +179,8 @@ pub struct FrameInfo {
     pub locals: Mutex<Vec<LocalInfo>>,
     /// The name of a function defined with `fn name`, which `,restart` calls again.
     pub again: Option<&'static Global>,
+    /// Whether the function was compiled to keep its locals for the break prompt.
+    pub kept: bool,
 }
 
 /// On the stack of a running function. Compiled code writes it by offset.

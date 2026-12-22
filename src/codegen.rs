@@ -808,7 +808,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
 
     /// At the start of a typed entry: put its record at the head of the thread's list.
     fn link(&mut self, name: &str) -> R<()> {
-        let info: &'static FrameInfo = Box::leak(Box::new(FrameInfo { name: name.to_string(), module: self.home.clone(), locals: Mutex::new(Vec::new()), again: self.again.take() }));
+        let info: &'static FrameInfo = Box::leak(Box::new(FrameInfo { name: name.to_string(), module: self.home.clone(), locals: Mutex::new(Vec::new()), again: self.again.take(), kept: self.locals }));
         let record = self.alloca(self.i64t.array_type(6), "frame")?;
         let head = self.to_ptr(self.bits(self.rt(rt::rhom_frames as *const () as usize, &[])?)?)?;
         let prev = self.load_ptr(head)?;
@@ -2032,11 +2032,13 @@ impl<'c, 'g> Codegen<'c, 'g> {
         self.next_fn += 1;
         let (back, frames) = (self.here(), self.frames.len());
         // Positions in the copy are in the callee's source text.
-        let saved = (std::mem::replace(&mut self.home, home.clone()), self.again.replace(case.owner.global), std::mem::replace(&mut self.source, case.source));
+        // A copy keeps its locals as its own module does: not at all if that is sealed.
+        let locals = self.locals && !self.globals.modules.get(home).is_some_and(|m| m.sealed);
+        let saved = (std::mem::replace(&mut self.home, home.clone()), self.again.replace(case.owner.global), std::mem::replace(&mut self.source, case.source), std::mem::replace(&mut self.locals, locals));
         self.copying.push(owner);
         let made = self.function(&symbol, &shown, &def.params, &case.params, case.ret, &def.body, &[], false);
         self.copying.pop();
-        (self.home, self.again, self.source) = saved;
+        (self.home, self.again, self.source, self.locals) = saved;
         match made {
             Ok((generic, typed)) => {
                 generic.set_linkage(inkwell::module::Linkage::Internal);

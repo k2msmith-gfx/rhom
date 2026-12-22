@@ -375,6 +375,11 @@ impl Image {
         names
     }
 
+    /// Whether a module is sealed, and the file it is loaded from.
+    pub fn sealed(&self, module: &str) -> Option<Option<std::path::PathBuf>> {
+        self.state().globals.modules.get(module).filter(|m| m.sealed).map(|m| m.file.clone())
+    }
+
     /// The name a function or struct value is held by: in `module` if it is
     /// seen there, or else in any module, as `m.name`. None for a function
     /// without a name.
@@ -966,6 +971,12 @@ impl Image {
         self.settle(&words(src))?;
         let mut last = Value::NONE;
         for form in &parse(src).map_err(with_source)? {
+            // A command for the image, such as `reload geo`, does what it does at the prompt.
+            if matches!(bare(form).kind, ExprKind::Reload(_) | ExprKind::Reset(_) | ExprKind::Import { .. } | ExprKind::Seal(_) | ExprKind::Lib { .. }) {
+                self.eval_form(form, source, &mut frame.info.module.clone(), false)?;
+                last = Value::NONE;
+                continue;
+            }
             last = self.run(form, source, &frame.info.module, frame.locals())?;
         }
         Ok(last)

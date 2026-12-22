@@ -105,8 +105,22 @@ pub fn break_prompt(image: &Image, error: &Raised, frames: &[LiveFrame], out: &m
                 for local in &locals {
                     let _ = writeln!(out, "  {} = {}", local.name, local.value().repr());
                 }
-                if locals.is_empty() {
-                    let _ = writeln!(out, "  this frame has no variables to show");
+                match frames.get(selected) {
+                    // Compiled without its locals: say why, and how to see them.
+                    Some(frame) if !frame.info.kept => {
+                        let (name, module) = (&frame.info.name, &frame.info.module);
+                        let _ = match image.sealed(module) {
+                            Some(file) => {
+                                let file = file.map_or(String::new(), |f| format!(" of {}", f.display()));
+                                writeln!(out, "  `{name}` is in the sealed module `{module}`, so its variables are not kept; to see them, take `seal` out of the file{file}, `reload {module}`, then `,restart {selected}`")
+                            }
+                            None => writeln!(out, "  this code was compiled without its variables, as `rhom run -O` does; run it without -O to see them"),
+                        };
+                    }
+                    _ if locals.is_empty() => {
+                        let _ = writeln!(out, "  this frame has no variables to show");
+                    }
+                    _ => {}
                 }
             }
             ",return" if error.fatal => {
@@ -404,6 +418,26 @@ mod tests {
         assert_eq!(image.eval("(even(10), odd(7), even(7))", "t.rhom").unwrap(), Some("(true, true, false)".to_string()));
         image.eval("fn odd(n: int) -> bool { n % 2 == 1 }", "loop.rhom").unwrap();
         assert_eq!(image.eval("(even(10), even(7))", "t.rhom").unwrap(), Some("(true, false)".to_string()));
+    }
+
+    #[test]
+    fn locals_of_a_sealed_module() {
+        let (_turn, image) = crate::image::tests::image();
+        let image = Arc::new(image);
+        let dir = std::env::temp_dir().join(format!("rhom-test-sealed-locals-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("geo.rhom"), "seal\npub fn ratio(a: int, b: int) -> int {\n    let k = a + 1\n    k / b\n}\n").unwrap();
+        std::fs::write(dir.join("app.rhom"), "import geo\n").unwrap();
+        image.load_program(&dir.join("app.rhom")).unwrap();
+        // The sealed module keeps no variables: `,locals` says so and how to see them.
+        let (_, text) = with_break_prompt(&image, "import geo\ngeo.ratio(1, 0)", &[",locals", ",frame 1", ",locals", ",abort"]);
+        assert!(text.contains("  `ratio` is in the sealed module `geo`, so its variables are not kept; to see them, take `seal` out of the file of "), "{text}");
+        assert!(text.contains("`reload geo`, then `,restart 0`\n"), "{text}");
+        // Unsealed and reloaded, `,restart` runs it again with its variables kept.
+        std::fs::write(dir.join("geo.rhom"), "pub fn ratio(a: int, b: int) -> int {\n    let k = a + 1\n    k / b\n}\n").unwrap();
+        let (_, text) = with_break_prompt(&image, "import geo\ngeo.ratio(1, 0)", &["reload geo", ",restart 0", ",locals", ",abort"]);
+        assert!(text.ends_with("  a = 1\n  b = 0\n  k = 2\n"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
