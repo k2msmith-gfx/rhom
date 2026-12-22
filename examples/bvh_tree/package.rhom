@@ -3,4 +3,4 @@ package(
     name: "bvh_tree",
     version: "0.1.0",
     main: "bvh_tree.rhom",
-    needs: ["gltf", "../bvh"])
+    needs: ["gltf", "../bvh", "../pathtrace"])

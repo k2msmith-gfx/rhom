@@ -6,9 +6,11 @@
 //     rhom run examples/bvh_tree -O
 //
 // It builds the tree over the Damaged Helmet, checks it against the package
-// `bvh` (the same idea, kept in flat arrays), times both, and draws the
-// helmet with this one into bvh_tree.png. Run it from the folder that holds
-// rhom; `file` is where the model is looked for from there.
+// `bvh` (the same idea, kept in flat arrays), times both, and path traces the
+// helmet with this one into bvh_tree.png: the tree finds what each ray meets,
+// and the package `pathtrace` shades it as `helmet_path` does. Run it from
+// the folder that holds rhom; `file` and `world` are where the model and the
+// panorama around it are looked for from there.
 //
 // To find what a ray meets, start at the root: if the ray misses the box,
 // nothing inside can be hit; if the node is a leaf, test its triangles;
@@ -20,8 +22,10 @@
 
 import gltf
 import bvh
+import pathtrace
 
 let file = "../rayrs/assets/models/DamagedHelmet.gltf"
+let world = "../rayrs/assets/hdri/modern_buildings_1k.hdr"
 
 struct Triangle { a: vec3, b: vec3, c: vec3, number: int }
 
@@ -158,6 +162,12 @@ fn hit(root: Node, o: vec3, d: vec3) -> Hit {
     if enters(root.box, o, d, 1e30) < 0 { nothing } else { search(root, o, d, nothing) }
 }
 
+/// Whether the ray meets a triangle before `far`.
+fn blocked(root: Node, o: vec3, d: vec3, far: float) -> bool {
+    let before = Hit(far, 0, 0, -1)
+    enters(root.box, o, d, far) >= 0 && search(root, o, d, before).triangle >= 0
+}
+
 // Checking it, and timing it against the package `bvh`
 
 /// A ray towards the middle of the helmet, from around it.
@@ -207,33 +217,22 @@ fn time_flat(flat: bvh.Bvh, rays: int) -> float {
     (clock() - start) / float(rays) * 1000000000.0
 }
 
-// A picture: each point shaded by which way it faces.
+// A picture
 
-fn render(tree: Node, normals: [vec3], indices: [int], img: image) {
-    let w = img.width
-    let h = img.height
-    let eye = vec3(0.0, 0.3, 3.4)
-    let ahead = normalize(vec3(0, 0, 0) - eye)
-    let right = normalize(cross(ahead, vec3(0, 1, 0)))
-    let up = cross(right, ahead)
-    let view = tan(radians(38.0) / 2)
-    let light = normalize(vec3(-0.5, 0.8, 0.6))
-    parallel_for(0, h, fn(y: int) {
-        for x in 0..w {
-            let u = ((float(x) + 0.5) / float(w) * 2 - 1) * view * float(w) / float(h)
-            let v = (1 - (float(y) + 0.5) / float(h) * 2) * view
-            let d = normalize(ahead + right * u + up * v)
-            let found = hit(tree, eye, d)
-            if found.triangle < 0 {
-                img[x, y] = vec3(0.08, 0.09, 0.12)
-            } else {
-                let t = found.triangle
-                let n = normalize(normals[indices[t * 3]] * (1 - found.u - found.v) + normals[indices[t * 3 + 1]] * found.u + normals[indices[t * 3 + 2]] * found.v)
-                let lit = 0.15 + 0.85 * max(dot(n, light), 0.0)
-                img[x, y] = (n * 0.5 + vec3(0.5)) * lit
-            }
+/// The helmet path traced, with the tree finding what each ray meets.
+fn render(tree: Node, part: gltf.Part, img: image, samples: int) {
+    var order = [int](part.indices.len / 3, 0)
+    for k in 0..order.len { order[k] = k }
+    let scene = pathtrace.scene(part, part.positions, part.normals, order, world, turn: radians(200.0))
+    let tracer = fn() {
+        let nearest = fn(o: vec3, d: vec3) -> vec4 {
+            let found = hit(tree, o, d)
+            vec4(found.t, found.u, found.v, float(found.triangle))
         }
-    })
+        let in_the_way = fn(o: vec3, d: vec3, far: float) -> bool { blocked(tree, o, d, far) }
+        (nearest, in_the_way)
+    }
+    pathtrace.render(scene, img, samples, 5, vec3(0.0, 0.3, 3.4), vec3(0, 0, 0), tracer)
 }
 
 fn main() {
@@ -252,8 +251,9 @@ fn main() {
     let rays = 100000
     print("a ray takes", round(time_tree(tree, rays)), "ns in the tree of structs and", round(time_flat(flat, rays)), "ns in the package bvh")
     let img = image(700, 525)
+    let samples = 32
     start = clock()
-    render(tree, part.normals, part.indices, img)
-    print("drawn in", round((clock() - start) * 1000), "ms")
+    render(tree, part, img, samples)
+    print("drawn with", samples, "samples in", round((clock() - start) * 10) / 10, "s")
     img.save("bvh_tree.png")
 }

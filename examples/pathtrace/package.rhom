@@ -1,0 +1,6 @@
+// A path tracer for a glTF model on a floor, in a world from an HDR panorama.
+package(
+    name: "pathtrace",
+    version: "0.1.0",
+    main: "pathtrace.rhom",
+    needs: ["gltf"])

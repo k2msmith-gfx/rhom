@@ -3,4 +3,4 @@ package(
     name: "helmet_path",
     version: "0.1.0",
     main: "helmet_path.rhom",
-    needs: ["gltf", "../bvh"])
+    needs: ["gltf", "../bvh", "../pathtrace"])
