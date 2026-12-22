@@ -67,8 +67,17 @@ fn events(event) {
 }
 
 // WebGPU reports a mistake, such as one in the shader, by calling this.
+// WebGPU reports a mistake by calling this, at once, and what it then
+// hands back cannot be used. `refused` is how `frame` knows.
+var refused = false
+// The same mistake comes back with every picture; it is printed once.
+var last_error = ""
+
 fn on_error(device, kind, message, a, b) {
-    print("WebGPU: " ++ wgpu.wgpu_text(message))
+    refused = true
+    let text = wgpu.wgpu_text(message)
+    if text != last_error { print("WebGPU: " ++ text) }
+    last_error = text
 }
 
 // The Metal view that SDL puts in the window, on a Mac.
@@ -190,12 +199,18 @@ fn frame(gpu, time, scratch) {
     wgpu.wgpuRenderPassEncoderEnd(pass)
     wgpu.wgpuRenderPassEncoderRelease(pass)
 
-    // The commands go to the card as a list of one.
+    // The commands go to the card as a list of one. WebGPU checks them as
+    // they are finished; commands it refused would end the program if they
+    // were sent, so then this picture is left out and the next one tried.
     let commands = offset(scratch, 48)
+    refused = false
     let command = wgpu.wgpuCommandEncoderFinish(encoder, none)
-    write_ptr(commands, 0, command)
-    wgpu.wgpuQueueSubmit(gpu.queue, 1, commands)
-    wgpu.wgpuSurfacePresent(gpu.surface)
+    if !refused {
+        write_ptr(commands, 0, command)
+        wgpu.wgpuQueueSubmit(gpu.queue, 1, commands)
+        wgpu.wgpuSurfacePresent(gpu.surface)
+        last_error = ""
+    }
 
     wgpu.wgpuCommandBufferRelease(command)
     wgpu.wgpuCommandEncoderRelease(encoder)

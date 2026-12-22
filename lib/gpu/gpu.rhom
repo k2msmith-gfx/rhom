@@ -144,11 +144,18 @@ fn say(text) {
 // back is not `none` but a thing that cannot be used, so `refused` is how
 // the functions here know.
 var refused = false
+// The same mistake comes back with every picture; it is printed once.
+var last_error = ""
 
 fn on_error(device, kind, message, a, b) {
     refused = true
-    print("WebGPU: " ++ wgpu.wgpu_text(message))
+    let text = wgpu.wgpu_text(message)
+    if text != last_error { print("WebGPU: " ++ text) }
+    last_error = text
 }
+
+// Whether the pictures being left out have been reported.
+var told = false
 
 // The window
 
@@ -727,13 +734,17 @@ fn send() {
     if refused {
         // WebGPU found a mistake in the draws. Sending them on would end
         // the program, so this picture is left out.
-        say("this picture was not drawn; the message from WebGPU above says why")
+        if !told { say("pictures are not drawn while WebGPU finds this mistake in them") }
+        told = true
         if command != none { wgpu.wgpuCommandBufferRelease(command) }
         return false
     }
     write_ptr(scratch, 0, command)
     wgpu.wgpuQueueSubmit(line, 1, scratch)
     wgpu.wgpuCommandBufferRelease(command)
+    // Put right: the same mistake, made again, is reported again.
+    told = false
+    last_error = ""
     true
 }
 
