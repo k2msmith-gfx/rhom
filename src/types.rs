@@ -545,6 +545,9 @@ pub struct Case {
     /// For each default, its value if it is written out, or else a function
     /// of no arguments that gives it. Set when the definition runs.
     pub thunks: Mutex<Vec<crate::value::Value>>,
+    /// The definition as written, and the module it is in: a caller may
+    /// compile a copy of it in its own code, to be inlined. None for a built-in.
+    pub written: Option<Box<(crate::ast::FnDef, String)>>,
 }
 
 impl Case {

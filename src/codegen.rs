@@ -94,6 +94,10 @@ pub struct ModuleInfo {
     pub imported: HashMap<String, String>,
     /// Its file is being evaluated now, so not all its names exist yet.
     pub loading: bool,
+    /// Sealed with `seal`: its functions call each other without checking
+    /// that the callee is still the one they were compiled with, and a
+    /// function of it is defined again only by reloading the whole module.
+    pub sealed: bool,
     pub file: Option<PathBuf>,
     /// The names its file defined when it was last loaded.
     pub file_names: HashSet<String>,
@@ -357,6 +361,13 @@ pub struct Codegen<'c, 'g> {
     /// name or by layout. When one of them is defined again, the image
     /// compiles the form again.
     pub used: RefCell<Vec<&'static StructDef>>,
+    /// The functions the form has a copy of, with the function value each
+    /// name held: when a name holds another, the form is compiled again.
+    pub inlined: RefCell<Vec<(&'static rt::Global, u64)>>,
+    /// The copies made in this module, by case.
+    copies: HashMap<usize, FunctionValue<'c>>,
+    /// The functions whose copies are being compiled, outermost first.
+    copying: Vec<usize>,
     /// The struct whose fields are being read, so that a field can be of its own type, as in `left: Node?`.
     defining: Option<&'static StructDef>,
 }
@@ -399,6 +410,9 @@ impl<'c, 'g> Codegen<'c, 'g> {
             frame_locals,
             again: None,
             used: RefCell::new(Vec::new()),
+            inlined: RefCell::new(Vec::new()),
+            copies: HashMap::new(),
+            copying: Vec::new(),
             defining: None,
         }
     }
@@ -1543,6 +1557,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
             names: def.params.iter().map(|p| p.name.clone()).collect(),
             defaults: def.params.iter().map(|p| p.default.as_ref().map(Expr::shown)).collect(),
             thunks: Default::default(),
+            written: Some(Box::new((def.clone(), self.home.clone()))),
         }))
     }
 
@@ -1909,12 +1924,44 @@ impl<'c, 'g> Codegen<'c, 'g> {
         let [tag, bits] = self.words(f)?;
         let is_fn = self.b.build_int_compare(IntPredicate::EQ, tag, self.int(value::FN), "is_fn")?;
         let ret = case.ret;
+        // A copy of the function's code, called directly, which LLVM may inline.
+        let copy = if single { self.inline_copy(case) } else { None };
+        let sealed = self.sealed_with(case);
         let result = self.raise_or(is_fn, rt::rhom_not_callable as *const () as usize, &[tag, bits, self.loc(pos)], ret, |cg| {
             let named = cg.to_ptr(bits)?;
             let current = cg.b.build_load(cg.i64t, cg.word(named, 5)?, "stamp")?.into_int_value();
             let same = cg.b.build_int_compare(IntPredicate::EQ, current, cg.int(stamp), "same_stamp")?;
             let (fast, slow, end) = (cg.block("typed"), cg.block("generic"), cg.block("end"));
-            cg.b.build_conditional_branch(same, fast, slow)?;
+            let mut incoming = Vec::new();
+            match copy {
+                Some((copy, expected)) => {
+                    // The copy is right while the name holds the function it was made from.
+                    // In a sealed module that is so until the module is loaded again.
+                    let inline = cg.block("inline");
+                    if sealed {
+                        cg.b.build_unconditional_branch(inline)?;
+                    } else {
+                        let same_fn = cg.b.build_int_compare(IntPredicate::EQ, bits, cg.int(expected), "same_fn")?;
+                        let check = cg.block("check_stamp");
+                        cg.b.build_conditional_branch(same_fn, inline, check)?;
+                        cg.at(check);
+                        cg.b.build_conditional_branch(same, fast, slow)?;
+                    }
+                    cg.at(inline);
+                    let mut copy_args: Vec<BasicMetadataValueEnum> = vec![named.into()];
+                    for (i, arg) in args.iter().enumerate() {
+                        copy_args.push(cg.coerce(*arg, case.params[i], &format!("argument {} of `{name}`", i + 1), arg_pos[i])?.into());
+                    }
+                    let outcome = cg.b.build_call(copy, &copy_args, "outcome")?.try_as_basic_value().unwrap_basic().into_struct_value();
+                    let failed = cg.b.build_extract_value(outcome, 0, "failed")?.into_int_value();
+                    cg.unwind_if_not(cg.b.build_not(failed, "fine")?)?;
+                    incoming.push((cg.b.build_extract_value(outcome, 1, "result")?, cg.here()));
+                    cg.b.build_unconditional_branch(end)?;
+                }
+                None => {
+                    cg.b.build_conditional_branch(same, fast, slow)?;
+                }
+            }
 
             cg.at(fast);
             // With one case the name's cell holds the function itself. With several it
@@ -1950,9 +1997,66 @@ impl<'c, 'g> Codegen<'c, 'g> {
             cg.at(end);
             let phi = cg.b.build_phi(cg.lty(ret), "result")?;
             phi.add_incoming(&[(&fast_result, fast_end), (&slow_result, slow_end)]);
+            for (v, block) in &incoming {
+                phi.add_incoming(&[(v, *block)]);
+            }
             Ok(phi.as_basic_value())
         })?;
         Ok(TV { ty: ret, v: result })
+    }
+
+    /// Whether a call to `case` is between functions of one sealed module.
+    fn sealed_with(&self, case: &Case) -> bool {
+        case.written.as_ref().is_some_and(|w| w.1 == self.home) && self.globals.modules.get(&self.home).is_some_and(|m| m.sealed)
+    }
+
+    /// A copy of a function's typed entry in the code being compiled, and the
+    /// function value its name holds now, if the function is small enough to be
+    /// worth inlining and is not the one being defined.
+    fn inline_copy(&mut self, case: &'static Case) -> Option<(FunctionValue<'c>, u64)> {
+        let (def, home) = case.written.as_deref()?;
+        let held = case.owner.global.get().filter(|v| v.tag == value::FN)?;
+        let owner = case.owner as *const Generic as usize;
+        if self.copying.len() >= 2 || self.copying.contains(&owner) || case.owner.operator || self.pending.is_some_and(|p| std::ptr::eq(p.owner, case.owner)) {
+            return None;
+        }
+        if let Some(copy) = self.copies.get(&(case as *const Case as usize)) {
+            return Some((*copy, held.bits));
+        }
+        let limit = if self.sealed_with(case) { 400 } else { 150 };
+        if size(&def.body, limit) >= limit {
+            return None;
+        }
+        let shown = format!("`{}`", case.owner.name);
+        let symbol = format!("rhom_copy_{}_{}", self.form_id, self.next_fn);
+        self.next_fn += 1;
+        let (back, frames) = (self.here(), self.frames.len());
+        // Positions in the copy are in the callee's source text.
+        let saved = (std::mem::replace(&mut self.home, home.clone()), self.again.replace(case.owner.global), std::mem::replace(&mut self.source, case.source));
+        self.copying.push(owner);
+        let made = self.function(&symbol, &shown, &def.params, &case.params, case.ret, &def.body, &[], false);
+        self.copying.pop();
+        (self.home, self.again, self.source) = saved;
+        match made {
+            Ok((generic, typed)) => {
+                generic.set_linkage(inkwell::module::Linkage::Internal);
+                typed.set_linkage(inkwell::module::Linkage::Internal);
+                self.copies.insert(case as *const Case as usize, typed);
+                self.inlined.borrow_mut().push((case.owner.global, held.bits));
+                Some((typed, held.bits))
+            }
+            // A copy that does not compile here is not made; the call goes through the name.
+            Err(_) => {
+                self.frames.truncate(frames);
+                for name in [format!("{symbol}_typed"), symbol] {
+                    if let Some(f) = self.module.get_function(&name) {
+                        unsafe { f.delete() };
+                    }
+                }
+                self.at(back);
+                None
+            }
+        }
     }
 
     /// What the program has defined for an operator and operands of these types, if the types decide it.
@@ -3156,7 +3260,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
             ExprKind::Enum(_) => return top_only("an `enum`", "move the `enum` out, above the function that uses it"),
             ExprKind::Pub(_) => return top_only("`pub`", "only a definition at the top level of a file can be used by other modules"),
             ExprKind::Import { .. } => return top_only("an `import`", "put the imports at the top of the file"),
-            ExprKind::In(_) | ExprKind::Reload(_) | ExprKind::Reset(_) => return top_only("this", "type it at the prompt on a line of its own"),
+            ExprKind::In(_) | ExprKind::Reload(_) | ExprKind::Reset(_) | ExprKind::Seal(_) => return top_only("this", "type it at the prompt on a line of its own"),
             ExprKind::Lib { .. } => return top_only("a `lib`", "open the library at the top of the file"),
             ExprKind::Extern(_) => return top_only("an `extern fn`", "declare the C function at the top of the file"),
             ExprKind::CCall(c) => self.ccall(c, pos)?,
@@ -3189,6 +3293,18 @@ fn type_in_brackets(e: &Expr) -> Option<Type> {
 // Which names a function takes from its surroundings
 
 /// The direct sub-expressions of an expression.
+/// How many expressions are in `e`, counted up to `limit`.
+fn size(e: &Expr, limit: usize) -> usize {
+    let mut n = 1;
+    for child in children(e) {
+        if n >= limit {
+            break;
+        }
+        n += size(child, limit - n);
+    }
+    n
+}
+
 fn children(e: &Expr) -> Vec<&Expr> {
     fn opt(e: &Option<Box<Expr>>) -> Option<&Expr> {
         e.as_deref()
@@ -3210,7 +3326,8 @@ fn children(e: &Expr) -> Vec<&Expr> {
         | ExprKind::Lib { .. }
         | ExprKind::Extern(_)
         | ExprKind::CCall(_)
-        | ExprKind::Reset(_) => vec![],
+        | ExprKind::Reset(_)
+        | ExprKind::Seal(_) => vec![],
         ExprKind::Pub(inner) => vec![inner],
         ExprKind::Tuple(items) | ExprKind::Array(items) | ExprKind::Block(items) => items.iter().collect(),
         ExprKind::Map(pairs) => pairs.iter().flat_map(|(k, v)| [k, v]).collect(),

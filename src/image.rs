@@ -48,6 +48,8 @@ struct Definition {
     form: Expr,
     source: u32,
     uses: Vec<&'static StructDef>,
+    /// The functions it has copies of, with the value each name held then.
+    inlines: Vec<(&'static runtime::Global, u64)>,
     /// A struct or an enum: these are compiled again first, since functions use them.
     declares_type: bool,
     /// If compiling it again failed: the newest definitions it was tried
@@ -65,9 +67,15 @@ impl Definition {
         self.stale().map(crate::migrate::latest).collect()
     }
 
+    /// Whether a function it has a copy of has been defined again: its code
+    /// still works, through the name, but is compiled again to be fast.
+    fn copies_stale(&self) -> bool {
+        self.inlines.iter().any(|(global, bits)| global.get().is_none_or(|v| v.bits != *bits))
+    }
+
     /// Whether it should be compiled again.
     fn due(&self) -> bool {
-        self.stale().next().is_some() && self.failed.as_ref().is_none_or(|tried| !tried.iter().zip(self.newest()).all(|(a, b)| std::ptr::eq(*a, b)) || tried.len() != self.newest().len())
+        (self.copies_stale() && self.failed.is_none()) || self.stale().next().is_some() && self.failed.as_ref().is_none_or(|tried| !tried.iter().zip(self.newest()).all(|(a, b)| std::ptr::eq(*a, b)) || tried.len() != self.newest().len())
     }
 }
 
@@ -232,6 +240,7 @@ impl Image {
                 defaults: vec![None; names.len()],
                 names,
                 thunks: Default::default(),
+                written: None,
             });
             if named {
                 runtime::named(b.value, case);
@@ -442,12 +451,15 @@ impl Image {
             let raw = owned.raw();
             std::mem::forget(owned);
             let tsctx = LLVMOrcCreateNewThreadSafeContextFromLLVMContext(raw);
-            let mut cg = Codegen::new(ContextRef::new(raw), &mut state.globals, id, source, module, self.locals, frame);
+            // A sealed module keeps only the name and place of each frame, not its locals.
+            let locals = self.locals && !state.globals.modules.get(module).is_some_and(|m| m.sealed);
+            let mut cg = Codegen::new(ContextRef::new(raw), &mut state.globals, id, source, module, locals, frame);
 
             let compiled = forms.iter().enumerate().map(|(k, form)| {
                 cg.used.borrow_mut().clear();
+                cg.inlined.borrow_mut().clear();
                 let symbol = cg.another(form, id + k as u32);
-                used.push(std::mem::take(&mut *cg.used.borrow_mut()));
+                used.push((std::mem::take(&mut *cg.used.borrow_mut()), std::mem::take(&mut *cg.inlined.borrow_mut())));
                 symbol
             }).collect::<Result<Vec<String>, Diagnostic>>().and_then(|symbols| {
                 cg.module.verify().map_err(|e| internal(format!("the generated code is invalid: {}", e.to_string())))?;
@@ -491,9 +503,10 @@ impl Image {
     }
 
     /// Keep the definitions among `forms`, with the structs each relies on.
-    fn remember(&self, forms: &[&Expr], used: Vec<Vec<&'static StructDef>>, source: u32, module: &str) {
+    #[allow(clippy::type_complexity)]
+    fn remember(&self, forms: &[&Expr], used: Vec<(Vec<&'static StructDef>, Vec<(&'static runtime::Global, u64)>)>, source: u32, module: &str) {
         let mut state = self.state();
-        for (form, uses) in forms.iter().zip(used) {
+        for (form, (uses, inlines)) in forms.iter().zip(used) {
             let (name, detail, declares_type) = match &bare(form).kind {
                 ExprKind::Fn(def) if def.name.is_some() => (def.name.clone().unwrap(), format!("{:?}", def.params.iter().map(|p| &p.ty).collect::<Vec<_>>()), false),
                 ExprKind::Struct(decl) => (decl.name.clone(), String::new(), true),
@@ -502,7 +515,7 @@ impl Image {
             };
             let key = (module.to_string(), format!("{name} {detail}"));
             state.definitions.retain(|d| d.key != key);
-            state.definitions.push(Definition { key, name, form: (*form).clone(), source, uses, declares_type, failed: None });
+            state.definitions.push(Definition { key, name, form: (*form).clone(), source, uses, inlines, declares_type, failed: None });
         }
     }
 
@@ -538,7 +551,10 @@ impl Image {
                         old.push(name);
                     }
                 }
+                // Compiled again only for its copies, it changes nothing that shows.
+                let quiet = d.stale().next().is_none();
                 match self.run(&d.form, d.source, &d.key.0, Vec::new()) {
+                    Ok(_) if quiet => {}
                     Ok(_) => {
                         if !again.contains(&d.name) {
                             again.push(d.name.clone());
@@ -719,6 +735,15 @@ impl Image {
             d.source = source;
             d
         };
+        // A sealed module changes as a whole: a definition of it comes from its file.
+        if !loading && matches!(&bare(form).kind, ExprKind::Fn(def) if def.name.is_some()) {
+            let state = self.state();
+            if let Some(m) = state.globals.modules.get(module.as_str()).filter(|m| m.sealed && !m.loading) {
+                let file = m.file.as_ref().map_or(String::new(), |f| format!(" in {}", f.display()));
+                return Err(at(Diagnostic::new(format!("the module `{module}` is sealed, so its functions are defined again only by reloading it"), form.pos)
+                    .hint(format!("change the function{file}, then `reload {module}`; or take `seal` out of the file and reload it"))));
+            }
+        }
         match &bare(form).kind {
             ExprKind::Import { module: wanted, alias, names } => {
                 self.import(module, wanted, alias.as_deref(), names, source, form.pos)?;
@@ -742,6 +767,19 @@ impl Image {
                         .hint(format!("{tried}; give a full path, or add the library's directory to RHOM_LIBRARY_PATH")))
                 })?;
                 self.state().libs.insert((module.clone(), name.clone()), handle);
+                return Ok(None);
+            }
+            ExprKind::Seal(wanted) => {
+                let target = wanted.clone().unwrap_or_else(|| module.clone());
+                if !self.state().globals.modules.contains_key(&target) {
+                    return Err(at(Diagnostic::new(format!("there is no module `{target}` to seal"), form.pos).hint("import the module first, or write `seal` alone in the module's own file")));
+                }
+                self.state().globals.module(&target).sealed = true;
+                // What the module has defined already is compiled again, sealed.
+                let defined: Vec<Definition> = self.state().definitions.iter().filter(|d| d.key.0 == target && !d.declares_type).cloned().collect();
+                for d in defined {
+                    self.run(&d.form, d.source, &target, Vec::new())?;
+                }
                 return Ok(None);
             }
             ExprKind::Reset(wanted) => {
@@ -1000,6 +1038,8 @@ impl Image {
             state.globals.expect_structs(module, &forms);
             let m = state.globals.module(module);
             m.loading = true;
+            // Sealed again only if the file still says `seal`.
+            m.sealed = false;
             m.file = Some(path.to_path_buf());
             m.vars.clear();
             let old = std::mem::take(&mut m.file_names);
@@ -1512,6 +1552,27 @@ let t = Node(1, Node(2, Node(3)), Node(4))
         assert_eq!(result(&image, "printf(\"%d %d\", 1)"), "error: the format given to `printf` has 2 `%` places, but it was given 1 value");
         assert_eq!(result(&image, "format(\"%d\", 1, 2)"), "error: `format` was given 2 values, but its format has only 1 `%` place");
         assert_eq!(result(&image, "let t = ticks()\nlet c = clock()\n(ticks() >= t, clock() >= c, time() > 1.7e9, date().len, date(0.0).len)"), "(true, true, true, 19, 19)");
+    }
+
+    #[test]
+    fn sealed_modules() {
+        let (_turn, image) = image();
+        let files = Files::new("sealed", &[("geo.rhom", "seal\npub fn len2(a: float, b: float) -> float { sq(a) + sq(b) }\npub fn sq(x: float) -> float { x * x }\n"), ("app.rhom", "import geo\n")]);
+        image.load_program(&files.0.join("app.rhom")).unwrap();
+        let ok = |src: &str, module: &str| match image.eval_in(src, "t", module) {
+            Ok(text) => text.unwrap_or_default(),
+            Err(d) => format!("error: {}", d.msg),
+        };
+        assert_eq!(ok("geo.len2(3, 4)", "app"), "25.0");
+        // A function of it is not defined again at the prompt, only by reloading the file.
+        assert_eq!(ok("fn sq(x: float) -> float { 0.0 }", "geo"), "error: the module `geo` is sealed, so its functions are defined again only by reloading it");
+        files.write("geo.rhom", "seal\npub fn len2(a: float, b: float) -> float { sq(a) + sq(b) }\npub fn sq(x: float) -> float { 7.0 }\n");
+        assert_eq!(ok("reload geo\ngeo.len2(3, 4)", "app"), "14.0");
+        // `seal m` at the prompt seals a module that is loaded, and compiles it again.
+        files.write("geo.rhom", "pub fn len2(a: float, b: float) -> float { sq(a) + sq(b) }\npub fn sq(x: float) -> float { x }\n");
+        assert_eq!(ok("reload geo\nfn sq(x: float) -> float { x + 1 }", "geo"), "sq");
+        assert_eq!(ok("seal geo\ngeo.len2(3, 4)", "app"), "9.0");
+        assert_eq!(ok("seal nowhere", "app"), "error: there is no module `nowhere` to seal");
     }
 
     #[test]

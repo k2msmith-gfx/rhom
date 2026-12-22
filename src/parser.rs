@@ -429,6 +429,10 @@ impl Parser {
                 }
             };
             ExprKind::Lib { name, path }
+        } else if matches!((self.peek(), &next), (Tok::Ident(word), None | Some(Tok::Newline | Tok::Eof)) if word == "seal") {
+            // `seal` alone on a line seals the module it is in.
+            self.next();
+            ExprKind::Seal(None)
         } else if let (Tok::Ident(word), Some(Tok::Ident(_))) = (self.peek().clone(), next) {
             // `reload` and `reset` are words only here: before a module name.
             match word.as_str() {
@@ -439,6 +443,10 @@ impl Parser {
                 "reset" => {
                     self.next();
                     ExprKind::Reset(self.module_path()?)
+                }
+                "seal" => {
+                    self.next();
+                    ExprKind::Seal(Some(self.module_path()?))
                 }
                 _ => return Ok(None),
             }

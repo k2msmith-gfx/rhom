@@ -58,6 +58,8 @@ pub enum ExprKind {
     Reload(String),
     /// `reset a.b`: give every `var` of the module its starting value again.
     Reset(String),
+    /// `seal` or `seal m`: the module's functions call each other directly.
+    Seal(Option<String>),
     /// `lib sdl = "SDL3"`: open a shared library.
     Lib { name: String, path: String },
     /// `extern fn f(x: i32) -> i32 from sdl`: a C function.

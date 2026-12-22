@@ -369,6 +369,25 @@ mod tests {
     }
 
     #[test]
+    fn inlined_functions_stay_live() {
+        let (_turn, image) = crate::image::tests::image();
+        let image = Arc::new(image);
+        image.eval("fn sq(x: int) -> int { x * x }\nfn check(i: int) -> int { if i == 3 { error(\"at three\") }\n0 }\nfn total(n: int) -> int {\n    var t = 0\n    var i = 0\n    while i < n {\n        t += sq(i) + check(i)\n        i += 1\n    }\n    t\n}\nfn even(n: int) -> bool { if n == 0 { true } else { odd(n - 1) } }\nfn odd(n: int) -> bool { if n == 0 { false } else { even(n - 1) } }", "loop.rhom").unwrap();
+        // `total` has `sq` and `check` in its own code. Stopped part way, `sq` is defined again:
+        // the loop that is running uses the new one for the rest, as it would through the name.
+        let (result, text) = with_break_prompt(&image, "total(6)", &[",frames", "fn sq(x: int) -> int { 100 }", ",return 0"]);
+        // `sq(3)` ran before `check(3)` stopped; the two passes after it use the new `sq` (55 if they did not).
+        assert_eq!(result, Ok(Some((1 + 4 + 9 + 100 + 100).to_string())));
+        assert!(text.starts_with("break: at three\n  [0] check      at loop.rhom:2:39\n  [1] total      at loop.rhom:8:22\n"), "{text}");
+        // Then `total` is compiled again with the new `sq`, quietly.
+        assert_eq!(image.eval("total(3)", "t.rhom").unwrap(), Some("300".to_string()));
+        // Functions that call each other are not copied into each other without end.
+        assert_eq!(image.eval("(even(10), odd(7), even(7))", "t.rhom").unwrap(), Some("(true, true, false)".to_string()));
+        image.eval("fn odd(n: int) -> bool { n % 2 == 1 }", "loop.rhom").unwrap();
+        assert_eq!(image.eval("(even(10), even(7))", "t.rhom").unwrap(), Some("(true, false)".to_string()));
+    }
+
+    #[test]
     fn definitions_at_the_break_prompt() {
         let (_turn, image) = crate::image::tests::image();
         let image = Arc::new(image);
