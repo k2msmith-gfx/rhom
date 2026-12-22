@@ -8,6 +8,7 @@ mod graphics;
 mod image;
 mod jit;
 mod lexer;
+mod map;
 mod model;
 mod random;
 mod text;

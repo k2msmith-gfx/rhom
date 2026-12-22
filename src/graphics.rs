@@ -158,7 +158,7 @@ fn zero(ty: Ty) -> Option<Value> {
         Ty::Mat(n) => identity(n as usize),
         Ty::Vec(_) => Value::floats(ty.tag(), &vec![0.0; ty.floats() as usize]),
         Ty::Maybe(_) => Value::NONE,
-        Ty::Struct(_) | Ty::Array(_) | Ty::Image => return None,
+        Ty::Struct(_) | Ty::Array(_) | Ty::Image | Ty::Map(_) => return None,
     })
 }
 
@@ -273,8 +273,12 @@ pub fn index(args: &[Value]) -> Value {
             let at = img.pixel(*x, *y)?;
             Ok(Value::floats(VEC4, unsafe { std::slice::from_raw_parts(at, 4) }))
         }
+        MAP => match indices {
+            [k] => Ok(crate::map::get(object, *k)),
+            _ => Err(fail(format!("a map is looked up with one key, but this gives {}", indices.len()), 0, Some("write `m[key]`; for a key of two parts use a tuple, `m[(x, y)]`"))),
+        },
         _ => {
-            let hint = if object.tag == STRUCT { "to index a struct, define `fn [](...)` for it" } else { "arrays, vectors, matrices and images can be indexed" };
+            let hint = if object.tag == STRUCT { "to index a struct, define `fn [](...)` for it" } else { "arrays, maps, vectors, matrices and images can be indexed" };
             Err(fail(format!("this is {}, which cannot be indexed", Kind::of(object).a()), 0, Some(hint)))
         }
     })();
@@ -305,13 +309,17 @@ pub fn index_set(args: &[Value]) -> Value {
             unsafe { std::ptr::copy_nonoverlapping(rgba.as_ptr(), at, 4) };
             Ok(Value::NONE)
         }
+        MAP => match indices {
+            [k] => Ok(crate::map::set(object, *k, v)),
+            _ => Err(fail(format!("a map is given a value with one key, but this gives {}", indices.len()), 0, Some("write `m[key] = value`; for a key of two parts use a tuple, `m[(x, y)]`"))),
+        },
         VEC2..=MAT4 => Err(fail(
             format!("a part of {} cannot be assigned by index here", Kind::of(object).a()),
             0,
             Some("assign by name, as in `v.x = 1.0`, or give the variable its type (`var v: vec3 = ...`) so that the compiler knows it is not an array"),
         )),
         _ => {
-            let hint = if object.tag == STRUCT { "to assign by index to a struct, define `fn []=(...)` for it" } else { "arrays and images can be assigned by index" };
+            let hint = if object.tag == STRUCT { "to assign by index to a struct, define `fn []=(...)` for it" } else { "arrays, maps and images can be assigned by index" };
             Err(fail(format!("this is {}, which cannot be assigned by index", Kind::of(object).a()), 0, Some(hint)))
         }
     })();
@@ -322,8 +330,9 @@ pub fn index_set(args: &[Value]) -> Value {
 pub extern "C" fn rhom_for_length(v: Value, at: u64) -> Value {
     match v.tag {
         ARRAY => Value::int(v.as_array().len as i64),
+        MAP => Value::int(v.as_map().entries.len() as i64),
         _ => fail(
-            format!("`for` goes through an array or a range, but this is {}", Kind::of(v).a()),
+            format!("`for` goes through an array, a map or a range, but this is {}", Kind::of(v).a()),
             at,
             Some(if v.tag == INT { "to count, use a range: `for i in 0..n { ... }`" } else { "use an array, or a range such as `0..n`" }),
         ),
@@ -332,6 +341,9 @@ pub extern "C" fn rhom_for_length(v: Value, at: u64) -> Value {
 
 /// Element `i` of an array in a `for` loop, or `none` if the array has become shorter.
 pub extern "C" fn rhom_for_item(v: Value, i: u64) -> Value {
+    if v.tag == MAP {
+        return crate::map::item(v, i);
+    }
     let a = v.as_array();
     if i < a.len { a.get(i as usize) } else { Value::NONE }
 }
@@ -388,6 +400,9 @@ unsafe extern "C" fn builtin_insert(_: *const Closure, _: u64, argv: *const Valu
 }
 
 unsafe extern "C" fn builtin_remove(_: *const Closure, _: u64, argv: *const Value) -> Value {
+    if (*argv).tag == MAP {
+        return crate::map::remove(*argv, *argv.add(1));
+    }
     (|| {
         let a = array_arg("remove", argv)?;
         let i = index_of(*argv.add(1), a.len, "array")?;
@@ -401,6 +416,9 @@ unsafe extern "C" fn builtin_remove(_: *const Closure, _: u64, argv: *const Valu
 }
 
 unsafe extern "C" fn builtin_clear(_: *const Closure, _: u64, argv: *const Value) -> Value {
+    if (*argv).tag == MAP {
+        return crate::map::clear(*argv);
+    }
     array_arg("clear", argv).map_or_else(|e| e, |a| {
         a.len = 0;
         Value::NONE
@@ -408,6 +426,9 @@ unsafe extern "C" fn builtin_clear(_: *const Closure, _: u64, argv: *const Value
 }
 
 unsafe extern "C" fn builtin_copy(_: *const Closure, _: u64, argv: *const Value) -> Value {
+    if (*argv).tag == MAP {
+        return crate::map::copy(*argv);
+    }
     array_arg("copy", argv).and_then(|a| array_from(*a.elem, &a.values())).unwrap_or_else(|e| e)
 }
 
@@ -417,8 +438,9 @@ unsafe extern "C" fn builtin_len(_: *const Closure, _: u64, argv: *const Value) 
     match v.tag {
         ARRAY => Value::int(v.as_array().len as i64),
         STR => Value::int(v.as_str().len() as i64),
+        MAP => Value::int(v.as_map().entries.len() as i64),
         _ => fail(
-            format!("`len` is the length of an array or a str, but this is {}", Kind::of(v).a()),
+            format!("`len` is the length of an array, a map or a str, but this is {}", Kind::of(v).a()),
             0,
             Some("an image has `.width` and `.height`; a struct has the fields it was declared with"),
         ),
@@ -661,6 +683,10 @@ pub fn field(v: Value, name: &str) -> Result<Option<Value>, (String, String)> {
             }
         }
         ARRAY if name == "len" => Ok(Some(Value::int(v.as_array().len as i64))),
+        MAP => match crate::map::member(v, name) {
+            Some(found) => Ok(Some(found)),
+            None => Err(crate::map::no_member(name)),
+        },
         STR => match crate::text::member(v.as_str(), name) {
             Some(found) => Ok(Some(found)),
             None => Err((format!("a str has no `{name}`"), "a str has `.len`, its length in bytes, and `.chars`, how many characters it has".into())),
@@ -1358,10 +1384,10 @@ pub fn builtins() -> Vec<Entry> {
         ("push", "fn push(array, value)", "Add a value to the end of an array.", 2, builtin_push),
         ("pop", "fn pop(array)", "Take the last value off an array and return it.", 1, builtin_pop),
         ("insert", "fn insert(array, index, value)", "Put a value into an array before the element at index.", 3, builtin_insert),
-        ("remove", "fn remove(array, index)", "Take the element at index out of an array and return it.", 2, builtin_remove),
-        ("clear", "fn clear(array)", "Remove every element of an array.", 1, builtin_clear),
-        ("copy", "fn copy(array)", "A new array with the same elements.", 1, builtin_copy),
-        ("len", "fn len(x)", "How many elements an array has, or how many bytes a str has: the same as `x.len`.", 1, builtin_len),
+        ("remove", "fn remove(array, index)", "Take the element at index out of an array and return it. For a map, `remove(m, key)` takes the key out and returns its value, or none.", 2, builtin_remove),
+        ("clear", "fn clear(array)", "Remove every element of an array, or every key of a map.", 1, builtin_clear),
+        ("copy", "fn copy(array)", "A new array with the same elements, or a new map with the same keys and values.", 1, builtin_copy),
+        ("len", "fn len(x)", "How many elements an array has, how many keys a map has, or how many bytes a str has: the same as `x.len`.", 1, builtin_len),
         ("reverse", "fn reverse(array)", "A new array with the elements in the opposite order.", 1, builtin_reverse),
         ("sort", "fn sort(array, before)", "A new array in order: numbers from small to large, strs as a dictionary has them. `before(x, y)`, if given, says whether x comes before y, as in `sort(people, fn(a, b) { a.age < b.age })`.", VARIADIC, builtin_sort),
         ("map", "fn map(array, f)", "A new array of f(x) for each element x.", 2, builtin_map),
@@ -1399,7 +1425,11 @@ pub fn result_type(name: &str, args: &[Ty]) -> Option<Ty> {
         ("abs" | "min" | "max", _) if args.iter().all(|t| *t == Ty::Int) => Ty::Int,
         ("abs" | "min" | "max", _) if args.iter().all(|t| number(t) || t.floats() > 0) => shape.unwrap_or(Ty::Float),
         ("copy" | "reverse" | "filter" | "sort", [array @ Ty::Array(_), ..]) => *array,
-        ("len", [Ty::Array(_) | Ty::Str]) => Ty::Int,
+        ("copy", [map @ Ty::Map(_)]) => *map,
+        ("len", [Ty::Array(_) | Ty::Str | Ty::Map(_)]) => Ty::Int,
+        ("has", [Ty::Map(_), _]) => Ty::Bool,
+        ("keys", [Ty::Map((k, _))]) => array_of(*k),
+        ("values", [Ty::Map((_, v))]) => array_of(*v),
         ("split", [Ty::Str, Ty::Str]) => array_of(Ty::Str),
         ("trim" | "upper" | "lower", [Ty::Str]) | ("replace", [Ty::Str, Ty::Str, Ty::Str]) | ("join", [_, Ty::Str]) => Ty::Str,
         ("starts_with" | "ends_with" | "contains", [Ty::Str, Ty::Str]) => Ty::Bool,

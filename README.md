@@ -22,6 +22,10 @@ still callable from untyped code.
   typed code they are SIMD values and the maths is inline.
 - Arrays: `[1.0, 2.0]`, `[vec3](n, value)`, `a[i]`, `a.len`, `push`, `pop`,
   `map`, `filter`, `fold`, `++`; `for x in a` and `for i in 0..n step 2`.
+- Maps: `["red": 1, "blue": 2]`, `[str: int]()` or `[:]` for an empty one,
+  `m[key]` (`none` if the map has no such key), `m[key] = value`, `m.len`,
+  `m.has(k)`, `m.get(k, default)`, `m.keys`, `m.values`, `remove(m, k)`, and
+  `for (key, value) in m`, in the order the keys went in.
 - `image(w, h)`, `img[x, y] = colour`, `img.save("out.png")`.
 - `random()` is a float from 0 up to 1, `random(1, 6)` a whole number from 1
   to 6, and `seed(42)` makes them come out the same on every run. Ints have
@@ -168,7 +172,7 @@ editor change the picture in the open window.
 and mirrors, 480 by 320 in about 4 ms on eight cores, and can be edited while
 it draws.
 
-Not yet: maps, slices, string operations, protection against two threads
+Not yet: slices, protection against two threads
 changing the same array (use a `mutex`), C
 functions such as `printf` that take any number of arguments, a `rhom bind`
 command that writes bindings from header files, reading image files, the standard library modules, `,restart`, a break prompt for editor

@@ -43,7 +43,7 @@ use crate::diag::{nearest, Diagnostic, Pos};
 use crate::ffi::CType;
 use crate::runtime::{self as rt, FrameInfo, Global, LiveLocal, LocalInfo, BINARY_OPS, UNARY_OPS};
 use crate::graphics as gfx;
-use crate::types::{array_of, choose, Case, Choice, Generic, GenericState, StructDef, Ty};
+use crate::types::{array_of, choose, map_of, Case, Choice, Generic, GenericState, StructDef, Ty};
 use crate::value::{self, leak};
 use inkwell::basic_block::BasicBlock;
 use inkwell::builder::{Builder, BuilderError};
@@ -394,7 +394,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
         match ty {
             Ty::Any => self.value_ty.into(),
             // A str, a struct, an array and an image are pointers to heap objects.
-            Ty::Int | Ty::Str | Ty::Struct(_) | Ty::Maybe(_) | Ty::Array(_) | Ty::Image => self.i64t.into(),
+            Ty::Int | Ty::Str | Ty::Struct(_) | Ty::Maybe(_) | Ty::Array(_) | Ty::Image | Ty::Map(_) => self.i64t.into(),
             Ty::Float => self.f64t.into(),
             Ty::Bool => self.bool_t.into(),
             // A vector, a quaternion and a matrix are SIMD vectors of floats.
@@ -462,9 +462,17 @@ impl<'c, 'g> Codegen<'c, 'g> {
             ("quat", Ty::Quat),
             ("image", Ty::Image),
         ];
-        const TYPES: &str = "int, float, bool, str, any, vec2, vec3, vec4, mat2, mat3, mat4, quat, image, arrays such as [float], and the structs you define";
+        const TYPES: &str = "int, float, bool, str, any, vec2, vec3, vec4, mat2, mat3, mat4, quat, image, arrays such as [float], maps such as [str: int], and the structs you define";
         if let Type::Array(elem) = ty {
             return Ok(array_of(self.annotation(elem, pos)?));
+        }
+        if let Type::Map(key, value) = ty {
+            let k = self.annotation(key, pos)?;
+            if matches!(k, Ty::Array(_) | Ty::Map(_) | Ty::Image) {
+                return Err(Diagnostic::new(format!("{} cannot be the key of a map", k.kind().a()), pos)
+                    .hint("a key must not change after it is put in: use an int, a str, a tuple, a vector or a struct"));
+            }
+            return Ok(map_of(k, self.annotation(value, pos)?));
         }
         if let Type::Optional(inner) = ty {
             return match self.annotation(inner, pos)? {
@@ -584,7 +592,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 let tag = self.b.build_select(none, self.int(value::NONE), self.int(value::STRUCT), "tag")?.into_int_value();
                 return self.make(tag, bits);
             }
-            Ty::Int | Ty::Str | Ty::Struct(_) | Ty::Array(_) | Ty::Image => tv.v.into_int_value(),
+            Ty::Int | Ty::Str | Ty::Struct(_) | Ty::Array(_) | Ty::Image | Ty::Map(_) => tv.v.into_int_value(),
             Ty::Float => self.b.build_bit_cast(tv.v, self.i64t, "bits")?.into_int_value(),
             Ty::Bool => self.b.build_int_z_extend(tv.v.into_int_value(), self.i64t, "bits")?,
             // The floats are copied to the heap.
@@ -603,7 +611,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
         Ok(match ty {
             Ty::Any => v.into(),
             // none's bits are 0, which is what a `Node?` holds for it.
-            Ty::Int | Ty::Str | Ty::Struct(_) | Ty::Maybe(_) | Ty::Array(_) | Ty::Image => bits.into(),
+            Ty::Int | Ty::Str | Ty::Struct(_) | Ty::Maybe(_) | Ty::Array(_) | Ty::Image | Ty::Map(_) => bits.into(),
             Ty::Vec(_) | Ty::Quat | Ty::Mat(_) => self.load_floats(self.to_ptr(bits)?, ty)?,
             Ty::Float => self.b.build_bit_cast(bits, self.f64t, "f")?,
             Ty::Bool => self.b.build_int_compare(IntPredicate::NE, bits, self.int(0), "b")?.into(),
@@ -707,7 +715,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
             Ty::Any if tv.v.into_struct_value().is_const() => Ok(()),
             Ty::Str if tv.v.into_int_value().is_const() => Ok(()),
             Ty::Any => self.keep(tv.v.into_struct_value()),
-            Ty::Str | Ty::Struct(_) | Ty::Array(_) | Ty::Image => self.keep(self.make(self.int(tv.ty.tag()), tv.v.into_int_value())?),
+            Ty::Str | Ty::Struct(_) | Ty::Array(_) | Ty::Image | Ty::Map(_) => self.keep(self.make(self.int(tv.ty.tag()), tv.v.into_int_value())?),
             Ty::Maybe(_) => self.keep(self.boxed(tv)?),
             _ => Ok(()),
         }
@@ -825,6 +833,10 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 let answer = self.rt(gfx::rhom_is_array as *const () as usize, &[tag, bits, self.addr(elem)])?;
                 self.b.build_int_compare(IntPredicate::NE, self.bits(answer)?, self.int(0), "fits")?
             }
+            Ty::Map(types) => {
+                let answer = self.rt(crate::map::rhom_is_map as *const () as usize, &[tag, bits, self.addr(types)])?;
+                self.b.build_int_compare(IntPredicate::NE, self.bits(answer)?, self.int(0), "fits")?
+            }
             ty => is(ty.tag())?,
         })
     }
@@ -931,7 +943,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 let (helper, args) = match to {
                     Ty::Struct(def) => (rt::rhom_expected_struct as *const () as usize, vec![tag, bits, what, self.addr(def), self.loc(pos)]),
                     Ty::Maybe(def) => (rt::rhom_expected_maybe as *const () as usize, vec![tag, bits, what, self.addr(def), self.loc(pos)]),
-                    Ty::Array(_) => {
+                    Ty::Array(_) | Ty::Map(_) => {
                         let ty: &'static Ty = Box::leak(Box::new(to));
                         (rt::rhom_expected_array as *const () as usize, vec![tag, bits, what, self.addr(ty), self.loc(pos)])
                     }
@@ -1277,6 +1289,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 Ty::Struct(def) => format!("{}@{:p}", def.name, *def),
                 Ty::Maybe(def) => format!("{}@{:p}?", def.name, *def),
                 Ty::Array(elem) => format!("[{}]", name(elem)),
+                Ty::Map((k, v)) => format!("[{}: {}]", name(k), name(v)),
                 t => t.name(),
             }
         }
@@ -1411,7 +1424,19 @@ impl<'c, 'g> Codegen<'c, 'g> {
                     any(self.boxed(value)?)
                 }
                 Some(default) => {
-                    let thunk = Expr { kind: ExprKind::Fn(Box::new(FnDef { name: None, doc: None, params: Vec::new(), ret: None, body: default.clone() })), pos: default.pos };
+                    // `[]` and `[:]` take their element types from the declaration, as after `let`.
+                    let body = match (&default.kind, &param.ty) {
+                        (ExprKind::Array(_) | ExprKind::Map(_), Some(ty)) => {
+                            let at = |kind| Expr { kind, pos: default.pos };
+                            let name = format!("default of `{}`", param.name);
+                            at(ExprKind::Block(vec![
+                                at(ExprKind::Let { mutable: false, pattern: Pattern::Bind(name.clone()), ty: Some(ty.clone()), value: Box::new(default.clone()) }),
+                                at(ExprKind::Name(name)),
+                            ]))
+                        }
+                        _ => default.clone(),
+                    };
+                    let thunk = Expr { kind: ExprKind::Fn(Box::new(FnDef { name: None, doc: None, params: Vec::new(), ret: None, body })), pos: default.pos };
                     let value = self.expr(&thunk)?;
                     any(self.boxed(value)?)
                 }
@@ -1862,6 +1887,14 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 let n = self.rt(helper, &[object.v.into_int_value()])?;
                 Ok(TV { ty: Ty::Int, v: self.bits(n)?.into() })
             }
+            Ty::Map(_) => {
+                let [tag, bits] = self.words(self.boxed(object)?)?;
+                let v = self.check(self.rt(rt::rhom_field as *const () as usize, &[tag, bits, self.text(name), self.loc(pos)])?)?;
+                Ok(match name {
+                    "len" => TV { ty: Ty::Int, v: self.bits(v)?.into() },
+                    _ => any(v),
+                })
+            }
             Ty::Array(_) | Ty::Image => {
                 let word = match (object.ty, name) {
                     (Ty::Array(_), "len") | (Ty::Image, "height") => 1,
@@ -2308,7 +2341,6 @@ impl<'c, 'g> Codegen<'c, 'g> {
 
     fn expression(&mut self, e: &Expr) -> R<TV<'c>> {
         let pos = e.pos;
-        let not_yet = |what: &str| Err(Diagnostic::new(format!("{what} not part of Rhom yet"), pos));
         let top_only = |what: &str, hint: &str| Err(Diagnostic::new(format!("{what} can only be at the top level of a file, not inside a function or a block"), pos).hint(hint));
         Ok(match &e.kind {
             ExprKind::Int(n) => TV { ty: Ty::Int, v: self.int(*n as u64).into() },
@@ -2401,6 +2433,20 @@ impl<'c, 'g> Codegen<'c, 'g> {
                             let elem = self.annotation(&elem, item.pos)?;
                             let values = self.exprs(args)?;
                             return self.array_filled(elem, &values, pos);
+                        }
+                    }
+                }
+                // `[str: int]()` makes an empty map of a given type.
+                if let ExprKind::Map(pairs) = &callee.kind {
+                    if let [(k, v)] = &pairs[..] {
+                        if let (Some(key), Some(value)) = (type_in_brackets(k), type_in_brackets(v)) {
+                            if let Some(extra) = args.first() {
+                                return Err(Diagnostic::new("an empty map is made with nothing between the brackets", extra.pos)
+                                    .hint(format!("write `[{key}: {value}]()`, then put keys in with `m[key] = value`")));
+                            }
+                            let ty = self.annotation(&Type::Map(Box::new(key), Box::new(value)), callee.pos)?;
+                            let Ty::Map(types) = ty else { unreachable!() };
+                            return self.map_literal(&[], Some(*types));
                         }
                     }
                 }
@@ -2652,7 +2698,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
             }
             ExprKind::For { pattern, iter, step, body } => self.for_loop(pattern, iter, step.as_deref(), body, pos)?,
             ExprKind::Array(items) => self.array_literal(items, None)?,
-            ExprKind::Map(_) => return not_yet("maps are"),
+            ExprKind::Map(pairs) => self.map_literal(pairs, None)?,
             ExprKind::Struct(_) => return top_only("a `struct`", "move the `struct` out, above the function that uses it"),
             ExprKind::Pub(_) => return top_only("`pub`", "only a definition at the top level of a file can be used by other modules"),
             ExprKind::Import { .. } => return top_only("an `import`", "put the imports at the top of the file"),

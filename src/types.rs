@@ -31,6 +31,9 @@ pub enum Ty {
     /// that two array types are the same exactly when the pointers are.
     Array(&'static Ty),
     Image,
+    /// `[K: V]`: a hash map, from `map_of`, so that two map types are the
+    /// same exactly when the pointers are.
+    Map(&'static (Ty, Ty)),
 }
 
 impl PartialEq for Ty {
@@ -38,6 +41,7 @@ impl PartialEq for Ty {
         match (self, other) {
             (Ty::Struct(a), Ty::Struct(b)) | (Ty::Maybe(a), Ty::Maybe(b)) => std::ptr::eq(*a, *b),
             (Ty::Array(a), Ty::Array(b)) => std::ptr::eq(*a, *b),
+            (Ty::Map(a), Ty::Map(b)) => std::ptr::eq(*a, *b),
             (Ty::Vec(a), Ty::Vec(b)) | (Ty::Mat(a), Ty::Mat(b)) => a == b,
             _ => std::mem::discriminant(self) == std::mem::discriminant(other),
         }
@@ -54,6 +58,30 @@ pub fn array_of(elem: Ty) -> Ty {
     let kept: &'static Ty = Box::leak(Box::new(elem));
     known.push(kept);
     Ty::Array(kept)
+}
+
+/// The type of a map from `key` to `value`.
+pub fn map_of(key: Ty, value: Ty) -> Ty {
+    static KNOWN: Mutex<Vec<&'static (Ty, Ty)>> = Mutex::new(Vec::new());
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(found) = known.iter().find(|t| t.0 == key && t.1 == value) {
+        return Ty::Map(found);
+    }
+    let kept: &'static (Ty, Ty) = Box::leak(Box::new((key, value)));
+    known.push(kept);
+    Ty::Map(kept)
+}
+
+/// `Ty::Map(types)` kept for good, for a `Kind` to point to.
+pub fn map_ty(types: &'static (Ty, Ty)) -> &'static Ty {
+    static KNOWN: Mutex<Vec<&'static Ty>> = Mutex::new(Vec::new());
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(found) = known.iter().find(|t| matches!(t, Ty::Map(k) if std::ptr::eq(*k, types))) {
+        return found;
+    }
+    let kept: &'static Ty = Box::leak(Box::new(Ty::Map(types)));
+    known.push(kept);
+    kept
 }
 
 /// How well an argument suits a parameter.
@@ -80,6 +108,7 @@ impl Ty {
             Ty::Mat(n) => format!("mat{n}"),
             Ty::Array(elem) => format!("[{}]", elem.name()),
             Ty::Image => "image".into(),
+            Ty::Map((k, v)) => format!("[{}: {}]", k.name(), v.name()),
         }
     }
 
@@ -96,6 +125,7 @@ impl Ty {
             value::MAT2..=value::MAT4 => Ty::Mat((v.tag - value::MAT2) as u8 + 2),
             value::ARRAY => Ty::Array(v.as_array().elem),
             value::IMAGE => Ty::Image,
+            value::MAP => Ty::Map(v.as_map().types),
             _ => Ty::Any,
         }
     }
@@ -148,6 +178,7 @@ impl Ty {
             Ty::Mat(n) => value::MAT2 + n as u64 - 2,
             Ty::Array(_) => value::ARRAY,
             Ty::Image => value::IMAGE,
+            Ty::Map(_) => value::MAP,
         }
     }
 
@@ -155,7 +186,11 @@ impl Ty {
         Kind {
             tag: self.tag(),
             def: if let Ty::Struct(def) | Ty::Maybe(def) = self { Some(def) } else { None },
-            elem: if let Ty::Array(elem) = self { Some(elem) } else { None },
+            elem: match self {
+                Ty::Array(elem) => Some(elem),
+                Ty::Map(types) => Some(map_ty(types)),
+                _ => None,
+            },
             maybe: matches!(self, Ty::Maybe(_)),
         }
     }
@@ -168,6 +203,7 @@ impl Ty {
             Ty::Struct(def) => (v.tag == value::STRUCT && std::ptr::eq(v.as_struct().def, def)).then_some(2),
             Ty::Maybe(def) => (v.tag == value::NONE || (v.tag == value::STRUCT && std::ptr::eq(v.as_struct().def, def))).then_some(2),
             Ty::Array(elem) => (v.tag == value::ARRAY && std::ptr::eq(v.as_array().elem, elem)).then_some(2),
+            Ty::Map(types) => (v.tag == value::MAP && std::ptr::eq(v.as_map().types, types)).then_some(2),
             ty => (v.tag == ty.tag()).then_some(2),
         }
     }
@@ -192,7 +228,7 @@ impl Ty {
 pub struct Kind {
     pub tag: u64,
     pub def: Option<&'static StructDef>,
-    /// For an array, the type of its elements.
+    /// For an array, the type of its elements; for a map, the map's own type.
     pub elem: Option<&'static Ty>,
     /// For a struct that is wanted: whether none would do as well, as for `Node?`.
     pub maybe: bool,
@@ -203,7 +239,11 @@ impl Kind {
         Kind {
             tag: v.tag,
             def: if v.tag == value::STRUCT { Some(v.as_struct().def) } else { None },
-            elem: if v.tag == value::ARRAY { Some(v.as_array().elem) } else { None },
+            elem: match v.tag {
+                value::ARRAY => Some(v.as_array().elem),
+                value::MAP => Some(map_ty(v.as_map().types)),
+                _ => None,
+            },
             maybe: false,
         }
     }
@@ -248,6 +288,10 @@ impl Kind {
                 None => "an array".into(),
             },
             (value::IMAGE, _) => "an image".into(),
+            (value::MAP, _) => match self.elem {
+                Some(Ty::Map((Ty::Any, Ty::Any))) | None => "a map".into(),
+                Some(ty) => format!("a {} map", ty.name()),
+            },
             _ if self.is_floats() => format!("a {}", self.name()),
             _ => "an internal value".into(),
         }
@@ -257,6 +301,7 @@ impl Kind {
     pub fn name(self) -> String {
         match (self.def, self.elem) {
             (Some(def), _) => def.name.clone(),
+            (_, Some(ty @ Ty::Map(_))) => ty.name(),
             (_, Some(elem)) => format!("[{}]", elem.name()),
             _ => Value { tag: self.tag, bits: 0 }.type_name().to_string(),
         }

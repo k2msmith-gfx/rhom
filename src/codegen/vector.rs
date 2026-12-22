@@ -398,8 +398,31 @@ impl<'c, 'g> Codegen<'c, 'g> {
     pub(super) fn let_value(&mut self, value: &Expr, declared: Option<Ty>) -> R<TV<'c>> {
         match (&value.kind, declared) {
             (ExprKind::Array(items), Some(Ty::Array(elem))) => self.array_literal(items, Some(*elem)),
+            (ExprKind::Map(pairs), Some(Ty::Map(types))) => self.map_literal(pairs, Some(*types)),
             _ => self.expr(value),
         }
+    }
+
+    /// `["a": 1, "b": 2]`. Without a declared type, the keys' type and the
+    /// values' are each one type if every one has it, and `any` if not.
+    pub(super) fn map_literal(&mut self, pairs: &[(Expr, Expr)], want: Option<(Ty, Ty)>) -> R<TV<'c>> {
+        let mut values = Vec::new();
+        for (k, v) in pairs {
+            values.push(self.expr(k)?);
+            values.push(self.expr(v)?);
+        }
+        let one = |types: Vec<Ty>| match types.first() {
+            None => Ty::Any,
+            Some(first) if types.iter().all(|t| t == first) => *first,
+            Some(_) if types.iter().all(|t| number(*t)) => Ty::Float,
+            Some(_) => Ty::Any,
+        };
+        let (key, value) = want.unwrap_or_else(|| (one(values.iter().step_by(2).map(|v| v.ty).collect()), one(values.iter().skip(1).step_by(2).map(|v| v.ty).collect())));
+        let types = crate::map::types_of(key, value);
+        let array = self.values(&values)?;
+        self.mark(pairs.first().map_or(Pos::default(), |p| p.0.pos))?;
+        let made = self.check(self.rt(crate::map::rhom_map as *const () as usize, &[self.addr(types), self.int(pairs.len() as u64), self.to_int(array)?])?)?;
+        Ok(TV { ty: Ty::Map(types), v: self.bits(made)?.into() })
     }
 
     /// `[a, b, c]`
@@ -525,8 +548,21 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 self.check(self.rt(gfx::rhom_pixel_get as *const () as usize, &[object.v.into_int_value(), x, y, self.to_int(out)?, self.loc(pos)])?)?;
                 Some(TV { ty: Ty::Vec(4), v: self.b.build_load(self.vt(4), out, "pixel")? })
             }
+            (Ty::Map((_, value)), [k]) => {
+                let [tag, bits] = self.words(self.boxed(*k)?)?;
+                self.mark(pos)?;
+                let found = self.check(self.rt(crate::map::rhom_map_get as *const () as usize, &[object.v.into_int_value(), tag, bits])?)?;
+                // A struct or none.
+                Some(match value {
+                    Ty::Struct(def) | Ty::Maybe(def) => TV { ty: Ty::Maybe(def), v: self.bits(found)?.into() },
+                    _ => any(found),
+                })
+            }
+            (Ty::Map(_), _) => {
+                return Err(Diagnostic::new(format!("a map is looked up with one key, but this gives {}", indices.len()), pos).hint("write `m[key]`; for a key of two parts use a tuple, `m[(x, y)]`"))
+            }
             (Ty::Int | Ty::Float | Ty::Bool | Ty::Str, _) => {
-                return Err(Diagnostic::new(format!("this is {}, which cannot be indexed", object.ty.kind().a()), pos).hint("arrays, vectors, matrices and images can be indexed"))
+                return Err(Diagnostic::new(format!("this is {}, which cannot be indexed", object.ty.kind().a()), pos).hint("arrays, maps, vectors, matrices and images can be indexed"))
             }
             _ => None,
         })
@@ -562,6 +598,15 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 let slot = self.alloca(self.vt(4), "pixel")?;
                 self.b.build_store(slot, rgba)?;
                 self.check(self.rt(gfx::rhom_pixel_set as *const () as usize, &[object.v.into_int_value(), x, y, self.to_int(slot)?, self.loc(pos)])?)?;
+                Ok(true)
+            }
+            (Ty::Map(types), [k]) => {
+                let what = format!("a value of {}", object.ty.kind().a());
+                let v = self.coerce(v, types.1, &what, value_pos)?;
+                let [v_tag, v_bits] = self.words(self.boxed(TV { ty: types.1, v })?)?;
+                let [k_tag, k_bits] = self.words(self.boxed(*k)?)?;
+                self.mark(pos)?;
+                self.check(self.rt(crate::map::rhom_map_set as *const () as usize, &[object.v.into_int_value(), k_tag, k_bits, v_tag, v_bits])?)?;
                 Ok(true)
             }
             // A vector is a value: the variable is given a copy with the part changed.
@@ -635,8 +680,8 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 self.b.build_store(counter, self.int(0))?;
                 match whole.ty {
                     Ty::Array(elem) => (Over::Array(whole.v.into_int_value(), *elem), self.int(1), None, false),
-                    Ty::Any => {
-                        let v = whole.v.into_struct_value();
+                    Ty::Any | Ty::Map(_) => {
+                        let v = self.boxed(whole)?;
                         let [tag, bits] = self.words(v)?;
                         let length = self.check(self.rt(gfx::rhom_for_length as *const () as usize, &[tag, bits, self.loc(iter.pos)])?)?;
                         (Over::Unknown(v), self.int(1), Some(self.bits(length)?), false)

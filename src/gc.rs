@@ -414,7 +414,7 @@ fn collect_as_active() -> Stats {
 }
 
 fn is_heap(tag: u64) -> bool {
-    matches!(tag, STR | FN | TUPLE | BOX | STRUCT | VEC2..=IMAGE | THREAD | CHANNEL | MUTEX | PACKED)
+    matches!(tag, STR | FN | TUPLE | BOX | STRUCT | VEC2..=IMAGE | THREAD | CHANNEL | MUTEX | PACKED | MAP)
 }
 
 /// Roughly the bytes an object takes.
@@ -429,6 +429,7 @@ fn size(v: Value) -> usize {
             VEC2..=MAT4 => float_count(v.tag) * 4,
             ARRAY => 32 + (*(v.bits as *const ArrayObj)).cap as usize * (*(v.bits as *const ArrayObj)).elem.stride(),
             IMAGE => 24 + (v.as_image().width * v.as_image().height * 16) as usize,
+            MAP => crate::map::size(v),
             _ => 64,
         }
     }
@@ -456,7 +457,7 @@ fn children(v: Value, out: &mut Vec<Value>) {
                 }
                 match *a.elem {
                     Ty::Any => out.extend(std::slice::from_raw_parts(a.data as *const Value, n)),
-                    elem @ (Ty::Str | Ty::Struct(_) | Ty::Array(_) | Ty::Image) => {
+                    elem @ (Ty::Str | Ty::Struct(_) | Ty::Array(_) | Ty::Image | Ty::Map(_)) => {
                         out.extend(std::slice::from_raw_parts(a.data as *const u64, n).iter().map(|bits| Value { tag: elem.tag(), bits: *bits }))
                     }
                     // A `[Node?]` holds 0 for none.
@@ -465,6 +466,7 @@ fn children(v: Value, out: &mut Vec<Value>) {
                 }
             }
             THREAD | CHANNEL | MUTEX => threads::children(v, out),
+            MAP => crate::map::children(v, out),
             _ => {}
         }
     }
@@ -500,6 +502,7 @@ unsafe fn free(tag: u64, addr: usize) {
         }
         THREAD | CHANNEL | MUTEX => threads::free(tag, addr),
         PACKED => crate::cstruct::free(addr),
+        MAP => crate::map::free(addr),
         _ => {}
     }
 }

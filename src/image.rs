@@ -1218,6 +1218,23 @@ let t = Node(1, Node(2, Node(3)), Node(4))
     }
 
     #[test]
+    fn maps() {
+        let src = "var m = [\"a\": 1, \"b\": 2]\nm[\"c\"] = 3\nm[\"a\"] += 10\nremove(m, \"b\")\n(m, m.len, m[\"b\"], m.has(\"c\"), m.get(\"z\", 0), m.keys, m.values)";
+        assert_eq!(run(src), "([\"a\": 11, \"c\": 3], 2, none, true, 0, [\"a\", \"c\"], [11, 3])");
+        // Counting words, and going through a map in the order its keys went in.
+        let src = "var counts: [str: int] = [:]\nfor w in split(\"b a b c b\", \" \") { counts[w] = counts.get(w, 0) + 1 }\nvar out = \"\"\nfor (w, n) in counts { out = out ++ w ++ str(n) }\nout";
+        assert_eq!(run(src), "\"b3a1c1\"");
+        // Keys by content: tuples, and an int and a float that are equal.
+        assert_eq!(run("let m = [(1, 2): \"p\", 3: \"q\"]\n(m[(1, 2)], m[3.0], [1: 1] == [1: 1], [int: str]())"), "(\"p\", \"q\", true, [:])");
+        // A typed map in a typed function, and an empty one as a default.
+        assert_eq!(run("struct Bag { items: [str: int] = [:] }\nfn total(m: [str: int]) -> int {\n    var t = 0\n    for (k, n) in m { t += n }\n    t\n}\nlet b = Bag()\nb.items[\"x\"] = 4\ntotal(b.items) + total([\"y\": 5])"), "9");
+        assert!(report("var m: [str: int] = [:]\nm[\"x\"] = \"no\"").contains("error: a value of a [str: int] map must be an int, but this is a str"));
+        assert!(report("var m = [:]\nm[[1]] = 2").contains("error: an [int] array cannot be the key of a map\n"));
+        assert!(report("let m = [\"a\": 1]\nm.size").contains("hint: a map has `.len`, `.keys` and `.values`"));
+        assert!(report("fn f(m: [str: int]) { m }\nf([1: 2])").contains("must be a [str: int] map, but this is a [int: int] map"));
+    }
+
+    #[test]
     fn pictures_read_back() {
         let file = std::env::temp_dir().join(format!("rhom-picture-{}.png", std::process::id()));
         let path = file.display().to_string();
@@ -1267,7 +1284,7 @@ let t = Node(1, Node(2, Node(3)), Node(4))
         assert_eq!(run("let a = [1, 2, 3]\nfn f(s: str) -> int { s.len() + len(s) }\n(a.len(), len(a), \"héllo\".len(), f(\"ab\"), [4] |> len)"), "(3, 3, 6, 4, 1)");
         assert!(report("\"abc\".chars()").contains("error: `chars` is a part of a str that is read, not a function\n  at test.rhom:1:6"));
         assert!(report("image(2, 3).width()").contains("hint: write `.width` without the brackets"));
-        assert!(report("len(3)").contains("error: `len` is the length of an array or a str, but this is an int"));
+        assert!(report("len(3)").contains("error: `len` is the length of an array, a map or a str, but this is an int"));
     }
 
     #[test]
@@ -1419,10 +1436,10 @@ let t = Node(1, Node(2, Node(3)), Node(4))
             ("fn length(p: Point) -> float { p.x }\nlength(\"abc\")", "error: `length` needs a vector, but it was given a str\n  at test.rhom:3:1\n  3 | length(\"abc\")\n    | ^"),
             ("fn Point(x) { x }", "error: `Point` is a struct, so a function cannot have its name\n  at test.rhom:2:1\n  2 | fn Point(x) { x }\n    | ^\n  hint: give the function another name"),
             ("fn outer() {\n    fn inner() { 1 }\n    inner()\n}", "error: a function with a name can only be at the top level of a file, not inside a function or a block\n  at test.rhom:3:5\n  3 |     fn inner() { 1 }\n    |     ^\n  hint: for a function inside a function, write `let inner = fn(...) { ... }`"),
-            ("fn f(c: Colour) { c }", "error: `Colour` is not a type that Rhom has\n  at test.rhom:2:6\n  2 | fn f(c: Colour) { c }\n    |      ^\n  hint: the types are int, float, bool, str, any, vec2, vec3, vec4, mat2, mat3, mat4, quat, image, arrays such as [float], and the structs you define; a struct must be defined before it is used as a type"),
+            ("fn f(c: Colour) { c }", "error: `Colour` is not a type that Rhom has\n  at test.rhom:2:6\n  2 | fn f(c: Colour) { c }\n    |      ^\n  hint: the types are int, float, bool, str, any, vec2, vec3, vec4, mat2, mat3, mat4, quat, image, arrays such as [float], maps such as [str: int], and the structs you define; a struct must be defined before it is used as a type"),
             ("struct Line { a: Point, a: Point }", "error: the field `a` is declared twice\n  at test.rhom:2:25\n  2 | struct Line { a: Point, a: Point }\n    |                         ^\n  hint: give each field its own name"),
             ("struct Size(w, h)", "error: expected `{`, found `(`\n  at test.rhom:2:12\n  2 | struct Size(w, h)\n    |            ^\n  hint: the fields of a struct go between braces: `struct Size { x: float, y: float }`"),
-            ("let t = (1, 2)\nt[0]", "error: this is a tuple, which cannot be indexed\n  at test.rhom:3:1\n  3 | t[0]\n    | ^\n  hint: arrays, vectors, matrices and images can be indexed"),
+            ("let t = (1, 2)\nt[0]", "error: this is a tuple, which cannot be indexed\n  at test.rhom:3:1\n  3 | t[0]\n    | ^\n  hint: arrays, maps, vectors, matrices and images can be indexed"),
             ("let p = Point(1, 2)\n-p", "error: `-` is not defined for a Point\n  at test.rhom:3:1\n  3 | -p\n    | ^\n  hint: an operator is a function, so you can define it for your type: `fn -(a: Point) { ... }`"),
         ] {
             reports(&mut wrong, &format!("{point}{src}"), expected);
@@ -1993,7 +2010,7 @@ let t = Node(1, Node(2, Node(3)), Node(4))
             ("[float](-1, 0.0)", "error: the length of an array must be an int that is not negative, but this is -1\n  at test.rhom:1:1\n  1 | [float](-1, 0.0)\n    | ^"),
             ("struct P { x: float }\n[P](3)", "error: a P has no value to start from\n  at test.rhom:2:1\n  2 | [P](3)\n    | ^\n  hint: give the value that every element starts with: `[P](n, value)`"),
             ("[float](1, 2, 3)", "error: an array is made with a length and a value for every element, but this gives 3 values\n  at test.rhom:1:1\n  1 | [float](1, 2, 3)\n    | ^\n  hint: write `[float](n, value)`, or `[float]()` for an empty array"),
-            ("[number](3)", "error: `number` is not a type that Rhom has\n  at test.rhom:1:2\n  1 | [number](3)\n    |  ^\n  hint: did you mean `int`? The types are int, float, bool, str, any, vec2, vec3, vec4, mat2, mat3, mat4, quat, image, arrays such as [float], and the structs you define"),
+            ("[number](3)", "error: `number` is not a type that Rhom has\n  at test.rhom:1:2\n  1 | [number](3)\n    |  ^\n  hint: did you mean `int`? The types are int, float, bool, str, any, vec2, vec3, vec4, mat2, mat3, mat4, quat, image, arrays such as [float], maps such as [str: int], and the structs you define"),
             ("for x in 5 { print(x) }", "error: `for` goes through an array or a range, but this is an int\n  at test.rhom:1:10\n  1 | for x in 5 { print(x) }\n    |          ^\n  hint: to count, use a range: `for i in 0..n { ... }`"),
             ("fn f(n: float) { for i in n { print(i) } }", "error: `for` goes through an array or a range, but this is a float\n  at test.rhom:1:27\n  1 | fn f(n: float) { for i in n { print(i) } }\n    |                           ^\n  hint: use an array, or a range such as `0..n`"),
             ("for i in 0..2.5 { print(i) }", "error: the end of a range must be an int, but this is a float\n  at test.rhom:1:13\n  1 | for i in 0..2.5 { print(i) }\n    |             ^\n  hint: a float is not turned into an int automatically; `int(...)` drops the part after the point"),
@@ -2010,8 +2027,8 @@ let t = Node(1, Node(2, Node(3)), Node(4))
             ("image(0, 10)", "error: the width and height of an image must be ints from 1 to 32768, but this is 0\n  at test.rhom:1:1\n  1 | image(0, 10)\n    | ^"),
             ("image(2, 2).save(\"picture.jpg\")", "error: `save` writes .png and .ppm files, but the name is \"picture.jpg\"\n  at test.rhom:1:12\n  1 | image(2, 2).save(\"picture.jpg\")\n    |            ^\n  hint: end the name with `.png`"),
             ("image(2, 2).size", "error: an image has no `size`\n  at test.rhom:1:12\n  1 | image(2, 2).size\n    |            ^\n  hint: an image has `.width` and `.height`; to call a function `size` on it, add the brackets: `.size()`"),
-            ("fn f(p: vec) { p }", "error: `vec` is not a type that Rhom has\n  at test.rhom:1:6\n  1 | fn f(p: vec) { p }\n    |      ^\n  hint: did you mean `vec3`? The types are int, float, bool, str, any, vec2, vec3, vec4, mat2, mat3, mat4, quat, image, arrays such as [float], and the structs you define"),
-            ("3[0]", "error: this is an int, which cannot be indexed\n  at test.rhom:1:1\n  1 | 3[0]\n    | ^\n  hint: arrays, vectors, matrices and images can be indexed"),
+            ("fn f(p: vec) { p }", "error: `vec` is not a type that Rhom has\n  at test.rhom:1:6\n  1 | fn f(p: vec) { p }\n    |      ^\n  hint: did you mean `vec3`? The types are int, float, bool, str, any, vec2, vec3, vec4, mat2, mat3, mat4, quat, image, arrays such as [float], maps such as [str: int], and the structs you define"),
+            ("3[0]", "error: this is an int, which cannot be indexed\n  at test.rhom:1:1\n  1 | 3[0]\n    | ^\n  hint: arrays, maps, vectors, matrices and images can be indexed"),
         ] {
             reports(&mut wrong, src, expected);
         }
@@ -2148,7 +2165,7 @@ let t = Node(1, Node(2, Node(3)), Node(4))
         reports(&mut wrong, "var total = 0\ntotl = 5",
             "error: `totl` is not defined, so it cannot be assigned\n  at test.rhom:2:1\n  2 | totl = 5\n    | ^\n  hint: did you mean `total`?");
         reports(&mut wrong, "fn area(r: number) { r }",
-            "error: `number` is not a type that Rhom has\n  at test.rhom:1:9\n  1 | fn area(r: number) { r }\n    |         ^\n  hint: did you mean `int`? The types are int, float, bool, str, any, vec2, vec3, vec4, mat2, mat3, mat4, quat, image, arrays such as [float], and the structs you define");
+            "error: `number` is not a type that Rhom has\n  at test.rhom:1:9\n  1 | fn area(r: number) { r }\n    |         ^\n  hint: did you mean `int`? The types are int, float, bool, str, any, vec2, vec3, vec4, mat2, mat3, mat4, quat, image, arrays such as [float], maps such as [str: int], and the structs you define");
         reports(&mut wrong, "fn area(r: float) -> float { r * r }\narea(\"big\")",
             "error: argument 1 of `area` must be a float, but this is a str\n  at test.rhom:2:6\n  2 | area(\"big\")\n    |      ^\n  hint: to read a number from text use `int(...)` or `float(...)`");
         reports(&mut wrong, "fn f(n: int) -> int {\n    if n { 1 } else { 2 }\n}",
@@ -2157,8 +2174,6 @@ let t = Node(1, Node(2, Node(3)), Node(4))
             "error: the result of `f` must be an int, but this is a str\n  at test.rhom:1:15\n  1 | fn f() -> int { \"text\" }\n    |               ^\n  hint: to read a number from text use `int(...)` or `float(...)`");
         reports(&mut wrong, "break",
             "error: `break` is not inside a loop\n  at test.rhom:1:1\n  1 | break\n    | ^\n  hint: `break` leaves a `while` or a `loop`; to leave a function use `return`");
-        reports(&mut wrong, "[\"a\": 1]",
-            "error: maps are not part of Rhom yet\n  at test.rhom:1:1\n  1 | [\"a\": 1]\n    | ^");
         assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
     }
 

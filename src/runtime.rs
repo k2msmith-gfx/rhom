@@ -425,6 +425,7 @@ pub fn equal(a: Value, b: Value) -> bool {
             x.len == y.len && (0..x.len as usize).all(|i| equal(x.get(i), y.get(i)))
         }
         (IMAGE, IMAGE) => a.bits == b.bits,
+        (MAP, MAP) => crate::map::same(a, b),
         _ => numbers(a, b).is_some_and(|(x, y)| x == y),
     }
 }
@@ -465,7 +466,7 @@ pub fn no_binary(op: &str, a: Kind, b: Kind) -> (String, Option<String>) {
     } else if BITWISE.contains(&op) {
         "bit operators work on ints; `int(...)` makes an int from a float, dropping the part after the point".into()
     } else if either(NONE) {
-        "one side is `none`: perhaps a function ended without giving a value, or an `if` has no `else`".into()
+        "one side is `none`: perhaps a map has no such key, a function ended without giving a value, or an `if` has no `else`".into()
     } else if either(ARRAY) {
         "arithmetic does not work on a whole array; go through it with `for`, or use `map`".into()
     } else if a.is_floats() || b.is_floats() {
@@ -1544,6 +1545,7 @@ pub fn builtins() -> Vec<Builtin> {
         .chain(crate::model::builtins())
         .chain(crate::random::builtins())
         .chain(crate::text::builtins())
+        .chain(crate::map::builtins())
         .map(|(name, heading, doc, arity, code)| {
             let inner = Value { tag: NONE, bits: code as *const () as u64 };
             Builtin { name, heading, doc, arity, value: Value::function(checked, arity, Some(name), vec![inner]) }

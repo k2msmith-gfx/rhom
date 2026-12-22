@@ -206,8 +206,8 @@ match materials["stone"] {
 - **Lookup:** `m[k]` returns an optional, `none` when the key is absent. A missing key is not an error, unlike an array index out of range.
 - **Size and contents:** `m.len`, `m.has(k)`, `m.keys`, `m.values`, `m.remove(k)`, `m.clear()`.
 - **Order:** iteration follows insertion order, so a program that walks a map gives the same result on every run.
-- **Keys:** integers, strings, chars, booleans, tuples, vectors and fully typed structs hash by content. Another type becomes a key by defining `hash` and `==` for it.
-- **Typed maps:** `[str: float]` and `[int: vec3]` store keys and values inline with no tags. With no types a map holds `any` keys and values.
+- **Keys:** integers, floats, strings, booleans, tuples, vectors and structs hash by content; an int and a float that are equal, such as `1` and `1.0`, are the same key, as `==` says. An array or a map cannot be a key, since it can change after it is put in. Another type becomes a key by defining `hash` and `==` for it (not built).
+- **Typed maps:** `[str: float]` checks every key and value that is put in, and `[str: int]()` makes an empty one. With no types a map holds `any` keys and values. A literal takes its types from its keys and its values, each one type if every one has it and `any` if not, unless a `let`, a field or a parameter declares them; `[:]` is then empty and of the declared type.
 - **Sharing and mutation:** as with arrays, a map is a reference, and changing it needs a `var` binding or a `var` parameter. `m.copy()` makes an independent map.
 - **Functional operations:** `map`, `filter` and `fold` work on the key and value pairs and return new maps.
 - **Threads:** a map is not safe to change from two threads at once; share one through a `Mutex`.
@@ -627,7 +627,8 @@ The compiler is proposed in Rust on LLVM’s ORC JIT, built in stages that each 
    - The transforms return a matrix and take no matrix: `translate(v)`, `rotate(angle, axis)`, `scale(k)`; combine them with `*`. Quaternions come from `quat(x, y, z, w)` and `axis_angle(axis, angle)`.
    - Arrays: literals, `[T](n, value)`, indexing, `len`, `push`, `pop`, `insert`, `remove`, `clear`, `copy`, `reverse`, `map`, `filter`, `fold`, `++` and `for`. Not built: slices, `sort`, `zip`, `reserve`, `.ptr` and `.bytes`, and the rule that changing an array needs a `var` binding, which waits on the open decision about array mutability.
    - The element type of an array literal is that of its items (ints among floats are floats; other mixtures give `[any]`). Where the compiler does not know the types of the items, the array takes its type from their values when it is made.
-   - A range exists only as what a `for` loop goes through. `for` goes through ranges and arrays, not yet strings or maps. Maps and the string operations are in no stage yet; they belong before stage 6.
+   - A range exists only as what a `for` loop goes through. `for` goes through ranges, arrays and maps, not yet strings.
+   - Maps are built as in Maps above, with these differences: keys and values are kept as tagged values whatever the map's type; `map`, `filter` and `fold` do not take a map; a struct is hashed by its fields, not by a `hash` of its own; and `m[k]` is an `any` in typed code, or a `Node?` where the values are `Node`s. Taking a key out moves the later ones down, so it costs time in proportion to the size of the map.
    - `image` is in the prelude, not in a `std.image` module: `image(w, h)`, `img[x, y]` (a `vec4`; assigning a `vec3` sets alpha to 1), `.width`, `.height`, and `save(img, path)` for `.png` (not compressed) and `.ppm`. Reading an image file and `window` are not built.
    - `v[i] = x` on a vector needs the variable's type to be known, because an array is changed in place and a vector is a value. `v.x = x` works everywhere.
 5. **Garbage collector.** A precise collector with pinning, replacing the simple one used in stages 1 to 4. Then the thread library: spawn, channels, locks and the parallel pool.
