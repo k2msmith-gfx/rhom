@@ -1334,6 +1334,24 @@ impl<'c, 'g> Codegen<'c, 'g> {
             fields.push((field.name.clone(), ty));
             c.push(c_type);
         }
+        // Each default becomes a function of no arguments, called when a value is made without that field.
+        let mut thunks = Vec::new();
+        for field in &decl.fields {
+            thunks.push(match &field.default {
+                // A default that is written out is its own value.
+                Some(default) if matches!(default.kind, ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Bool(_) | ExprKind::None) => {
+                    let made = self.expr(default)?;
+                    any(self.boxed(made)?)
+                }
+                Some(default) => {
+                    let thunk = Expr { kind: ExprKind::Fn(Box::new(FnDef { name: None, params: Vec::new(), ret: None, body: default.clone() })), pos: default.pos };
+                    let made = self.expr(&thunk)?;
+                    any(self.boxed(made)?)
+                }
+                None => self.none(),
+            });
+        }
+        let texts: Vec<Option<String>> = decl.fields.iter().map(|f| f.default.as_ref().map(Expr::shown)).collect();
         let old = self.globals.get(&self.home, &decl.name).filter(|g| g.declared).and_then(|g| g.strukt);
         let def = match old {
             // The same fields as before: values made earlier still belong to the struct.
@@ -1342,9 +1360,19 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 if let Some(old) = old {
                     old.current.store(false, Ordering::Release);
                 }
-                Box::leak(Box::new(StructDef { name: decl.name.clone(), module: self.home.clone(), fields, c, layout: std::sync::OnceLock::new(), current: AtomicBool::new(true) }))
+                Box::leak(Box::new(StructDef {
+                    name: decl.name.clone(),
+                    module: self.home.clone(),
+                    fields,
+                    c,
+                    layout: std::sync::OnceLock::new(),
+                    defaults: Default::default(),
+                    thunks: Default::default(),
+                    current: AtomicBool::new(true),
+                }))
             }
         };
+        *def.defaults.lock().unwrap_or_else(|e| e.into_inner()) = texts;
         let (home, public) = (self.home.clone(), self.public);
         let info = self.globals.info(&home, &decl.name);
         info.declared = true;
@@ -1353,7 +1381,8 @@ impl<'c, 'g> Codegen<'c, 'g> {
         info.generic = None;
         info.strukt = Some(def);
         let global = info.global;
-        self.rt(rt::rhom_define_struct as *const () as usize, &[self.addr(def), self.addr(global)])?;
+        let thunks = self.values(&thunks)?;
+        self.rt(rt::rhom_define_struct as *const () as usize, &[self.addr(def), self.addr(global), self.to_int(thunks)?])?;
         Ok(self.none())
     }
 
@@ -1517,6 +1546,98 @@ impl<'c, 'g> Codegen<'c, 'g> {
         let array = self.values(&fields)?;
         let made = self.rt(rt::rhom_struct as *const () as usize, &[self.addr(def), self.to_int(array)?])?;
         Ok(TV { ty: Ty::Struct(def), v: self.bits(made)?.into() })
+    }
+
+    /// A call with named values, or one to a struct that leaves fields to
+    /// their defaults: `Rect(1, 2, w: 3)`. `None` for any other call.
+    fn make_struct(&mut self, callee: &Expr, args: &[Expr], pos: Pos) -> R<Option<TV<'c>>> {
+        let named = args.iter().any(|a| matches!(a.kind, ExprKind::Named { .. }));
+        // The struct, if the name is known to be one now.
+        let def = match &callee.kind {
+            ExprKind::Name(name) if self.lookup(name).is_none() => {
+                let home = self.globals.home_of(&self.home, name);
+                self.globals.get(&home, name).filter(|g| g.declared).and_then(|g| g.strukt)
+            }
+            ExprKind::Field { object, name } => match &object.kind {
+                ExprKind::Name(q) => match self.qualifier(q) {
+                    Some(module) => {
+                        self.globals.check_export(&self.home, &module, name, callee.pos)?;
+                        let module = self.globals.qualified(&module, name);
+                        self.globals.get(&module, name).filter(|g| g.declared).and_then(|g| g.strukt)
+                    }
+                    None => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        };
+        if !named && !def.is_some_and(|d| args.len() < d.fields.len()) {
+            return Ok(None);
+        }
+        let names: Vec<Option<String>> = args.iter().map(|a| match &a.kind { ExprKind::Named { name, .. } => Some(name.clone()), _ => None }).collect();
+        let unnamed = names.iter().take_while(|n| n.is_none()).count();
+        if let Some(late) = args[unnamed..].iter().find(|a| !matches!(a.kind, ExprKind::Named { .. })) {
+            return Err(Diagnostic::new(rt::UNNAMED_AFTER_NAMED.0, late.pos).hint(rt::UNNAMED_AFTER_NAMED.1));
+        }
+        let value_of = |a: &Expr| match &a.kind { ExprKind::Named { value, .. } => (**value).clone(), _ => a.clone() };
+        let Some(def) = def else {
+            // What the name holds is found when the code runs.
+            let f = self.expr(callee)?;
+            let f = self.boxed(f)?;
+            let mut values = Vec::new();
+            for a in args {
+                values.push(self.expr(&value_of(a))?);
+            }
+            let argv = self.values(&values)?;
+            let [tag, bits] = self.words(f)?;
+            let names: &'static Vec<Option<String>> = Box::leak(Box::new(names));
+            let made = self.rt(rt::rhom_make_named as *const () as usize, &[tag, bits, self.addr(names), self.to_int(argv)?, self.loc(pos)])?;
+            return Ok(Some(any(self.check(made)?)));
+        };
+        let with_note = |mut d: Diagnostic| {
+            d.note = Some(format!("`{}` is defined as `{}`", def.name, def.heading()));
+            d
+        };
+        if unnamed > def.fields.len() {
+            return Err(with_note(Diagnostic::new(rt::wrong_field_count(def, unnamed), pos)));
+        }
+        // The values are worked out in the order they are written.
+        let mut given: Vec<Option<(TV<'c>, Pos)>> = vec![None; def.fields.len()];
+        for (i, (a, name)) in args.iter().zip(&names).enumerate() {
+            let index = match name {
+                None => i,
+                Some(name) => def.field(name).ok_or_else(|| {
+                    let (msg, hint) = rt::no_field(def, name);
+                    Diagnostic::new(msg, a.pos).hint(hint)
+                })?,
+            };
+            if given[index].is_some() {
+                let (msg, hint) = rt::given_twice(def, index);
+                return Err(Diagnostic::new(msg, a.pos).hint(hint));
+            }
+            let value = value_of(a);
+            given[index] = Some((self.expr(&value)?, value.pos));
+        }
+        let defaults = def.defaults();
+        let missing: Vec<usize> = (0..given.len()).filter(|i| given[*i].is_none() && defaults[*i].is_none()).collect();
+        if !missing.is_empty() {
+            let (msg, hint) = rt::needs_values(def, &missing);
+            return Err(with_note(Diagnostic::new(msg, pos).hint(hint)));
+        }
+        let (mut values, mut places) = (Vec::new(), Vec::new());
+        for (i, slot) in given.into_iter().enumerate() {
+            let (v, at) = match slot {
+                Some(found) => found,
+                None => {
+                    self.mark(pos)?;
+                    let v = self.rt(rt::rhom_default as *const () as usize, &[self.addr(def), self.int(i as u64)])?;
+                    (any(self.check(v)?), pos)
+                }
+            };
+            values.push(v);
+            places.push(at);
+        }
+        self.construct(def, &values, &places, pos).map(Some)
     }
 
     /// `object.name`
@@ -1953,6 +2074,9 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 let array = self.values(&items)?;
                 any(self.rt(rt::rhom_tuple as *const () as usize, &[self.int(items.len() as u64), self.to_int(array)?])?)
             }
+            ExprKind::Named { name, .. } => {
+                return Err(Diagnostic::new(format!("`{name}:` names a field, and only the values that make a struct can be named"), pos).hint(format!("write it inside the brackets of a struct, as in `Rect({name}: ...)`")))
+            }
             ExprKind::Unary { op, expr } => {
                 let tv = self.expr(expr)?;
                 self.unary(op, tv, pos)?
@@ -2006,6 +2130,9 @@ impl<'c, 'g> Codegen<'c, 'g> {
                             return self.array_filled(elem, &values, pos);
                         }
                     }
+                }
+                if let Some(made) = self.make_struct(callee, args, pos)? {
+                    return Ok(made);
                 }
                 if let ExprKind::Field { object, name } = &callee.kind {
                     // `m.f(x)` calls `f` of the imported module `m`.
@@ -2233,6 +2360,7 @@ fn children(e: &Expr) -> Vec<&Expr> {
         e.as_deref()
     }
     match &e.kind {
+        ExprKind::Named { value, .. } => vec![value],
         ExprKind::Int(_)
         | ExprKind::Float(_)
         | ExprKind::Str(_)

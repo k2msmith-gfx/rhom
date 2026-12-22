@@ -952,17 +952,99 @@ fn field_value(def: &StructDef, index: usize, v: Value, at: u64) -> Result<Value
 unsafe extern "C" fn construct(c: *const Closure, argc: u64, argv: *const Value) -> Value {
     let def: &'static StructDef = &*((*(*c).captures).bits as *const StructDef);
     let args = args(argc, argv);
-    if args.len() != def.fields.len() {
-        return raise(Raised { msg: wrong_field_count(def, args.len()), callee: Some(def.name.clone()), ..Raised::default() });
+    let named = vec![None; args.len()];
+    make(def, args, &named, 0)
+}
+
+/// Make a struct from values in the order written: unnamed ones for the
+/// first fields, then named ones. A field given no value takes its default.
+fn make(def: &'static StructDef, args: &[Value], names: &[Option<String>], at: u64) -> Value {
+    let wrong = |msg: String, hint: Option<String>| raise(Raised { msg, at: at & POSITION, hint, callee: Some(def.name.clone()), ..Raised::default() });
+    let mut given: Vec<Option<Value>> = vec![None; def.fields.len()];
+    let unnamed = names.iter().take_while(|n| n.is_none()).count();
+    if names[unnamed..].iter().any(|n| n.is_none()) {
+        return wrong(UNNAMED_AFTER_NAMED.0.into(), Some(UNNAMED_AFTER_NAMED.1.into()));
     }
-    let mut fields = Vec::with_capacity(args.len());
-    for (i, v) in args.iter().enumerate() {
-        match field_value(def, i, *v, 0) {
+    if unnamed > def.fields.len() {
+        return wrong(wrong_field_count(def, unnamed), None);
+    }
+    for (i, (v, name)) in args.iter().zip(names).enumerate() {
+        let index = match name {
+            None => i,
+            Some(name) => match def.field(name) {
+                Some(index) => index,
+                None => {
+                    let (msg, hint) = no_field(def, name);
+                    return wrong(msg, Some(hint));
+                }
+            },
+        };
+        if given[index].is_some() {
+            let (msg, hint) = given_twice(def, index);
+            return wrong(msg, Some(hint));
+        }
+        given[index] = Some(*v);
+    }
+    let defaults = def.defaults();
+    let missing: Vec<usize> = (0..given.len()).filter(|i| given[*i].is_none() && defaults[*i].is_none()).collect();
+    if !missing.is_empty() {
+        let (msg, hint) = needs_values(def, &missing);
+        return wrong(msg, Some(hint));
+    }
+    let mut fields = Vec::with_capacity(given.len());
+    for (i, v) in given.into_iter().enumerate() {
+        let v = match v {
+            Some(v) => v,
+            None => {
+                let v = def.default_value(i).unwrap_or(Value::NONE);
+                if v.tag == ERROR {
+                    return v;
+                }
+                v
+            }
+        };
+        match field_value(def, i, v, at) {
             Ok(v) => fields.push(v),
             Err(e) => return e,
         }
     }
     Value::structure(def, fields)
+}
+
+pub const UNNAMED_AFTER_NAMED: (&str, &str) = ("a value without a name comes after a named one", "write the values without names first, in the order of the fields, then the named ones");
+
+pub fn given_twice(def: &StructDef, index: usize) -> (String, String) {
+    (format!("the field `{}` of `{}` is given twice", def.fields[index].0, def.name), "give each field one value; a value without a name goes to the fields in order, from the first".to_string())
+}
+
+/// The report for fields that were given no value and have no default.
+pub fn needs_values(def: &StructDef, missing: &[usize]) -> (String, String) {
+    let names: Vec<String> = missing.iter().map(|i| format!("`{}`", def.fields[*i].0)).collect();
+    let list = match &names[..] {
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+        [] => String::new(),
+    };
+    let field = &def.fields[missing[0]].0;
+    (format!("`{}` needs a value for {list}", def.name), format!("give it by name, as in `{}({field}: ...)`, or give the field a default where the struct is defined: `{field} = ...`", def.name))
+}
+
+/// `Rect(1, w: 3)` where what `Rect` is will only be known when the code runs.
+pub extern "C" fn rhom_make_named(f: Value, names: *const Vec<Option<String>>, argv: *const Value, at: u64) -> Value {
+    let names = unsafe { &*names };
+    let Some(def) = struct_def(f) else {
+        return fail(format!("only a struct is made from named values, but this is {}", Kind::of(f).a()), at, Some("a function takes its arguments in order, without names: `f(1, 2)`"));
+    };
+    make(def, unsafe { std::slice::from_raw_parts(argv, names.len()) }, names, at)
+}
+
+/// The value of the default of a field, for the compiler's own construction of a struct.
+pub extern "C" fn rhom_default(def: *const StructDef, index: u64) -> Value {
+    let def: &'static StructDef = unsafe { &*def };
+    match def.default_value(index as usize) {
+        Some(v) => v,
+        None => fail(format!("internal error: field {index} of `{}` has no default", def.name), 0, None),
+    }
 }
 
 /// The struct that a value makes, if the value is what a struct's name holds.
@@ -974,8 +1056,12 @@ pub fn struct_def(v: Value) -> Option<&'static StructDef> {
 }
 
 /// A `struct` definition has run: its name now holds the function that makes one.
-pub extern "C" fn rhom_define_struct(def: *const StructDef, global: *const Global) -> Value {
+pub extern "C" fn rhom_define_struct(def: *const StructDef, global: *const Global, defaults: *const Value) -> Value {
     let def: &'static StructDef = unsafe { &*def };
+    let thunks = unsafe { std::slice::from_raw_parts(defaults, def.fields.len()) }.to_vec();
+    // A default is kept for as long as the image lives.
+    thunks.iter().filter(|v| v.tag == FN).for_each(|v| crate::gc::pin(*v));
+    *def.thunks.lock().unwrap_or_else(|e| e.into_inner()) = thunks;
     let inner = Value { tag: NONE, bits: def as *const StructDef as u64 };
     unsafe { &*global }.set(Value::function(construct, def.fields.len() as u64, Some(&def.name), vec![inner]));
     Value::NONE

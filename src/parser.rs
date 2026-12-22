@@ -167,6 +167,23 @@ impl Parser {
         Ok(items)
     }
 
+    /// One of the values in a call: `value`, or `name: value` for a field of a struct.
+    fn argument(&mut self) -> R<Expr> {
+        self.skip_newlines();
+        let named = matches!(self.peek(), Tok::Ident(_)) && matches!(self.toks.get(self.i + 1).map(|t| &t.tok), Some(Tok::Sym(":")));
+        let e = if named {
+            let pos = self.pos();
+            let name = self.ident()?;
+            self.eat(":");
+            self.skip_newlines();
+            Expr { kind: ExprKind::Named { name, value: Box::new(self.expr()?) }, pos }
+        } else {
+            self.expr()?
+        };
+        self.skip_newlines();
+        Ok(e)
+    }
+
     // Statements
 
     /// `a.b.c`, the name of a module.
@@ -211,7 +228,8 @@ impl Parser {
                 let pos = self.pos();
                 let field = self.ident()?;
                 let ty = if self.eat(":") { Some(self.ty()?) } else { None };
-                fields.push(Param { name: field, pos, mutable: false, ty });
+                let default = if self.eat("=") { Some(self.expr()?) } else { None };
+                fields.push(Param { name: field, pos, mutable: false, ty, default });
                 // Fields are separated by commas, by line ends, or by both.
                 if !self.eat(",") && !self.at("}") && *self.peek() != Tok::Newline {
                     return self.unexpected("`,` or `}`");
@@ -256,7 +274,7 @@ impl Parser {
                 }
                 let ty = Some(p.ty()?);
                 p.skip_newlines();
-                Ok(Param { name, pos, mutable: false, ty })
+                Ok(Param { name, pos, mutable: false, ty, default: None })
             })?;
             let ret = if self.eat("->") { Some(self.ty()?) } else { None };
             let lib = if matches!(self.peek(), Tok::Ident(s) if s == "from") {
@@ -394,7 +412,7 @@ impl Parser {
         loop {
             let pos = e.pos;
             let kind = if self.eat("(") {
-                ExprKind::Call { callee: Box::new(e), args: self.list(")", Self::expr)? }
+                ExprKind::Call { callee: Box::new(e), args: self.list(")", Self::argument)? }
             } else if self.eat("[") {
                 ExprKind::Index { object: Box::new(e), args: self.list("]", Self::expr)? }
             } else if self.at(".") {
@@ -574,7 +592,7 @@ impl Parser {
             let pos = p.pos();
             let name = p.ident()?;
             let ty = if p.eat(":") { Some(p.ty()?) } else { None };
-            Ok(Param { name, pos, mutable, ty })
+            Ok(Param { name, pos, mutable, ty, default: None })
         })?;
         let ret = if self.eat("->") { Some(self.ty()?) } else { None };
         let body = self.block()?;

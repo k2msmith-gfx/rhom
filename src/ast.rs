@@ -24,6 +24,8 @@ pub enum ExprKind {
     /// Includes `|>`, `..` and `..=`; later passes rewrite those.
     Binary { op: &'static str, left: Box<Expr>, right: Box<Expr> },
     Call { callee: Box<Expr>, args: Vec<Expr> },
+    /// `name: value` among the values that make a struct.
+    Named { name: String, value: Box<Expr> },
     Field { object: Box<Expr>, name: String },
     Index { object: Box<Expr>, args: Vec<Expr> },
     Block(Vec<Expr>),
@@ -96,6 +98,8 @@ pub struct Param {
     pub pos: Pos,
     pub mutable: bool,
     pub ty: Option<Type>,
+    /// `= value` after a field of a struct: what the field holds when none is given.
+    pub default: Option<Expr>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -153,6 +157,25 @@ impl std::fmt::Display for FnDef {
         match &self.ret {
             Some(ty) => write!(f, " -> {ty}"),
             None => Ok(()),
+        }
+    }
+}
+
+impl Expr {
+    /// A default as `describe` shows it: as written if it is simple, `...` if not.
+    pub fn shown(&self) -> String {
+        match &self.kind {
+            ExprKind::Int(n) => n.to_string(),
+            ExprKind::Float(x) => format!("{x:?}"),
+            ExprKind::Str(s) => format!("{s:?}"),
+            ExprKind::Bool(b) => b.to_string(),
+            ExprKind::None => "none".into(),
+            ExprKind::Name(name) => name.clone(),
+            ExprKind::Unary { op, expr } => format!("{op}{}", expr.shown()),
+            ExprKind::Field { object, name } => format!("{}.{name}", object.shown()),
+            ExprKind::Call { callee, args } => format!("{}({})", callee.shown(), args.iter().map(Expr::shown).collect::<Vec<_>>().join(", ")),
+            ExprKind::Named { name, value } => format!("{name}: {}", value.shown()),
+            _ => "...".into(),
         }
     }
 }

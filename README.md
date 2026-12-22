@@ -25,6 +25,8 @@ still callable from untyped code.
 - `image(w, h)`, `img[x, y] = colour`, `img.save("out.png")`.
 - `struct Point { x: float, y: float }`, built with `Point(1, 2)`. A struct is a
   value: `p.x = 3` changes the variable `p` and no other copy.
+- A field may have a default, `struct Rect { x: i32 = 0, y: i32 = 0, w: i32, h: i32 }`,
+  and values may be named: `Rect(w: 3, h: 4)`, `Rect(1, 2, w: 3, h: 4)`.
 - A function may have several definitions that differ in the number or types of
   their parameters; a call takes the most specific. `x.f(y)` means `f(x, y)`.
 - Operators and indexing are functions: `fn +(a: Point, b: Point) -> Point`.
@@ -50,10 +52,10 @@ still callable from untyped code.
 - Bindings as modules: `pub extern fn` in a file such as
   [examples/sdl.rhom](examples/sdl.rhom), then `import sdl` elsewhere. A module
   is looked for next to the program, then in the directories of `RHOM_PATH`.
-  A constant or a C function that a file declares is compiled when code first
-  mentions it, so a module of hundreds of them loads at once.
+  A constant, a struct or a C function that a file declares is compiled when
+  code first mentions it, so a module of hundreds of them loads at once.
 - WebGPU: [examples/wgpu.rhom](examples/wgpu.rhom) declares all of wgpu-native's
-  C interface, with C's names.
+  C interface, with C's names. Every field of its structs has a default.
 - Text of several lines goes between `"""` and `"""`, as a shader does in the
   triangle example. Nothing in it has a special meaning.
 

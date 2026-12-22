@@ -56,6 +56,8 @@ struct Waiting {
     module: String,
     form: Expr,
     source: u32,
+    /// The names the declaration mentions, which are compiled before it.
+    needs: Vec<String>,
 }
 
 /// What `describe` reports about a name.
@@ -104,6 +106,11 @@ fn plain(form: &Expr) -> bool {
 fn words(src: &str) -> HashSet<String> {
     let tokens = lex(src).map(|l| l.tokens).unwrap_or_default();
     tokens.into_iter().filter_map(|t| match t.tok { Tok::Ident(name) => Some(name), _ => None }).collect()
+}
+
+/// A declaration that can be compiled when it is first mentioned.
+fn can_wait(form: &Expr) -> bool {
+    plain(form) || matches!(bare(form).kind, ExprKind::Struct(_))
 }
 
 fn defined_names(form: &Expr) -> Vec<String> {
@@ -411,30 +418,50 @@ impl Image {
         // One thread at a time: a second one that mentions the same name
         // waits here until the name is defined.
         let _settling = self.settling.lock().unwrap_or_else(|e| e.into_inner());
-        let mut due: Vec<Waiting> = {
+        let mut due: Vec<Waiting> = Vec::new();
+        {
             let mut state = self.state();
             state.mentioned.extend(names.iter().cloned());
             if state.waiting.is_empty() {
                 return Ok(());
             }
-            names.iter().filter_map(|name| state.waiting.remove(name)).flatten().collect()
-        };
+            // With each declaration come the ones that it mentions.
+            let mut wanted: Vec<String> = names.iter().cloned().collect();
+            while let Some(name) = wanted.pop() {
+                for waiting in state.waiting.remove(&name).unwrap_or_default() {
+                    state.mentioned.extend(waiting.needs.iter().cloned());
+                    wanted.extend(waiting.needs.iter().cloned());
+                    due.push(waiting);
+                }
+            }
+        }
+        // In the order of the file, so that a struct is defined before what uses it.
         due.sort_by(|a, b| (&a.module, a.source, a.form.pos.line, a.form.pos.col).cmp(&(&b.module, b.source, b.form.pos.line, b.form.pos.col)));
+        let is_struct = |w: &Waiting| matches!(bare(&w.form).kind, ExprKind::Struct(_));
         let _evaluating = gc::active();
-        for group in due.chunk_by(|a, b| a.module == b.module && a.source == b.source) {
-            let forms: Vec<&Expr> = group.iter().map(|w| &w.form).collect();
-            if self.run_together(&forms, group[0].source, &group[0].module, Vec::new()).is_err() {
+        for group in due.chunk_by(|a, b| a.module == b.module && a.source == b.source && is_struct(a) == is_struct(b)) {
+            let (module, source) = (&group[0].module, group[0].source);
+            let at = |mut d: Diagnostic| {
+                if d.source == 0 {
+                    d.source = source;
+                }
+                d
+            };
+            // A C function's types name structs, which by now are defined.
+            let expanded = group.iter().map(|w| self.expand(&w.form, module)).collect::<Result<Vec<_>, _>>().map_err(at)?;
+            let forms: Vec<&Expr> = group.iter().zip(&expanded).map(|(w, foreign)| foreign.as_ref().unwrap_or(&w.form)).collect();
+            if self.run_together(&forms, source, module, Vec::new()).is_err() {
                 // One at a time, for the report a single declaration gives.
                 for form in forms {
-                    self.run(form, group[0].source, &group[0].module, Vec::new())?;
+                    self.run(form, source, module, Vec::new())?;
                 }
             }
         }
         Ok(())
     }
 
-    /// The function that an `extern fn` declares: its body is the call to the C function.
-    fn foreign(&self, decl: &crate::ast::ExternDecl, module: &str, pos: Pos) -> Result<Expr, Diagnostic> {
+    /// The address of the C function that an `extern fn` names.
+    fn c_function(&self, decl: &crate::ast::ExternDecl, module: &str, pos: Pos) -> Result<usize, Diagnostic> {
         let library = match &decl.lib {
             Some((lib, lib_pos)) => Some(*self.state().libs.get(&(module.to_string(), lib.clone())).ok_or_else(|| {
                 Diagnostic::new(format!("no library is called `{lib}` here"), *lib_pos).hint(format!("open it first, on a line above: `lib {lib} = \"{lib}\"`"))
@@ -448,6 +475,12 @@ impl Image {
             };
             return Err(Diagnostic::new(format!("there is no C function `{}` in {place}", decl.name), pos).hint(hint));
         };
+        Ok(address)
+    }
+
+    /// The function that an `extern fn` declares: its body is the call to the C function.
+    fn foreign(&self, decl: &crate::ast::ExternDecl, module: &str, pos: Pos) -> Result<Expr, Diagnostic> {
+        let address = self.c_function(decl, module, pos)?;
         let structs = |name: &str| {
             let state = self.state();
             // `geo.Rect` is the struct `Rect` of the module that `geo` stands for here.
@@ -475,7 +508,7 @@ impl Image {
             }
             // A struct keeps its type, so a wrong argument is reported like any other.
             let rhom = if matches!(ty, CType::Struct(_)) { p.ty.clone() } else { ty.rhom().map(|name| Type::Name(name.to_string(), Vec::new())) };
-            params.push(Param { name: p.name.clone(), pos: p.pos, mutable: false, ty: rhom });
+            params.push(Param { name: p.name.clone(), pos: p.pos, mutable: false, ty: rhom, default: None });
             c_params.push((p.name.clone(), ty));
         }
         let ret = decl.ret.as_ref().map_or(Ok(CType::Void), |ty| c_type(ty, pos))?;
@@ -655,44 +688,63 @@ impl Image {
         let mut new = HashSet::new();
         let mut failure = None;
         let mut current = module.to_string();
-        // A constant or a C function that the image does not have yet is
-        // checked now and compiled when code first mentions it. The rest
-        // runs now, a row of plain declarations as one piece.
+        // A constant, a C function or a struct that the image does not have
+        // yet is compiled when code first mentions it. The rest runs now, a
+        // row of plain declarations as one piece.
         self.state().waiting.values_mut().for_each(|w| w.retain(|w| w.module != module));
         let mentioned: Vec<(Pos, String)> = lex(&text).map(|l| l.tokens.into_iter().filter_map(|t| match t.tok { Tok::Ident(name) => Some((t.pos, name)), _ => None }).collect()).unwrap_or_default();
-        let mut times: HashMap<&str, u32> = HashMap::new();
-        mentioned.iter().for_each(|(_, name)| *times.entry(name).or_default() += 1);
         let place = |i: usize| forms.get(i).map_or((u32::MAX, 0), |f: &Expr| (f.pos.line, f.pos.col));
-        // It can wait if nothing has mentioned its name: no code before
-        // this file, and no other line of the file.
-        let later = |form: &Expr, module: &str| -> bool {
-            plain(form) && !defined_names(form).iter().any(|name| {
-                let state = self.state();
-                state.globals.get(module, name).is_some_and(|g| g.declared) || state.mentioned.contains(name) || times.get(name.as_str()).is_some_and(|n| *n > 1)
-            })
+        let between = |from: (u32, u32), to: (u32, u32)| mentioned.iter().filter(move |(pos, _)| (pos.line, pos.col) >= from && (pos.line, pos.col) < to).map(|(_, name)| name);
+        // Where a form that is not a declaration begins is not recorded, so
+        // the names of the form before it count as its own, except the name
+        // that the form before declares, where it declares it.
+        let around = |i: usize| -> HashSet<String> {
+            let mut declared = if i == 0 { Vec::new() } else { defined_names(&forms[i - 1]) };
+            let own = |name: &&String| match declared.iter().position(|d| d == *name) {
+                Some(found) => {
+                    declared.remove(found);
+                    false
+                }
+                None => true,
+            };
+            between(if i == 0 { (0, 0) } else { place(i - 1) }, place(i + 1)).filter(own).cloned().collect()
         };
+        // It can wait if nothing has mentioned its name: no code given to the
+        // image before, and no form of this file that runs now.
+        let moves = forms.iter().any(|f| matches!(bare(f).kind, ExprKind::In(_)));
+        let mut waits: Vec<bool> = {
+            let state = self.state();
+            forms.iter().map(|form| !moves && can_wait(form) && !defined_names(form).iter().any(|name| state.globals.get(module, name).is_some_and(|g| g.declared) || state.mentioned.contains(name))).collect()
+        };
+        let now: HashSet<String> = (0..forms.len()).filter(|i| !waits[*i]).flat_map(&around).collect();
+        for (i, form) in forms.iter().enumerate() {
+            waits[i] = waits[i] && !defined_names(form).iter().any(|name| now.contains(name));
+        }
         let mut at = 0;
         while at < forms.len() && failure.is_none() {
             let mut end = at + 1;
-            let outcome = if later(&forms[at], &current) {
-                self.expand(&forms[at], &current).map(|foreign| {
-                    let waiting = Waiting { module: current.clone(), form: foreign.unwrap_or_else(|| forms[at].clone()), source };
-                    self.state().waiting.entry(defined_names(&forms[at]).remove(0)).or_default().push(waiting);
+            let outcome = if waits[at] {
+                let name = defined_names(&forms[at]).remove(0);
+                let needs = between(place(at), place(at + 1)).filter(|n| **n != name).cloned().collect();
+                // That the C function exists is checked now.
+                let found = match &bare(&forms[at]).kind {
+                    ExprKind::Extern(decl) => self.c_function(decl, &current, forms[at].pos).map(|_| ()),
+                    _ => Ok(()),
+                };
+                found.map(|()| {
+                    let waiting = Waiting { module: current.clone(), form: forms[at].clone(), source, needs };
+                    self.state().waiting.entry(name).or_default().push(waiting);
                 }).map_err(|mut d| {
                     d.source = source;
                     d
                 })
             } else {
                 if plain(&forms[at]) {
-                    while end < forms.len() && plain(&forms[end]) && !later(&forms[end], &current) {
+                    while end < forms.len() && plain(&forms[end]) && !waits[end] {
                         end += 1;
                     }
                 }
-                // Where a form begins is not recorded, so the names around it count as well.
-                let (from, to) = (if at == 0 { (0, 0) } else { place(at - 1) }, place(end));
-                // The form before may be a declaration that waits: its own name is not a mention of it.
-                let before = if at == 0 { Vec::new() } else { defined_names(&forms[at - 1]) };
-                let names = mentioned.iter().filter(|(pos, name)| (pos.line, pos.col) >= from && (pos.line, pos.col) < to && !(before.contains(name) && times[name.as_str()] == 1)).map(|(_, name)| name.clone()).collect();
+                let names: HashSet<String> = (at..end).flat_map(&around).collect();
                 let row: Vec<&Expr> = forms[at..end].iter().collect();
                 self.settle(&names).and_then(|()| self.eval_row(&row, source, &mut current))
             };
@@ -789,6 +841,14 @@ pub(crate) mod tests {
     pub(crate) fn image() -> (std::sync::MutexGuard<'static, ()>, Image) {
         static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
         (TURN.lock().unwrap_or_else(|e| e.into_inner()), Image::new().unwrap())
+    }
+
+    /// The same, in a module.
+    fn result_in(image: &Image, src: &str, module: &str) -> String {
+        match image.eval_in(src, "test", module) {
+            Ok(text) => text.unwrap_or_default(),
+            Err(d) => format!("error: {}", d.msg),
+        }
     }
 
     /// What the last form of `src` prints, or the error's message.
@@ -969,7 +1029,7 @@ pub(crate) mod tests {
             ("let p = Point(1, 2)\np.z", "error: `Point` has no field `z`\n  at test.rhom:3:2\n  3 | p.z\n    |  ^\n  hint: the fields of `Point` are: x, y"),
             ("fn f(p: Point) -> float { p.xx }", "error: `Point` has no field `xx`\n  at test.rhom:2:28\n  2 | fn f(p: Point) -> float { p.xx }\n    |                            ^\n  hint: the fields of `Point` are: x, y"),
             ("fn f(p) { p.z }\nf(Point(1, 2))", "error: `Point` has no field `z`\n  at test.rhom:2:12\n  2 | fn f(p) { p.z }\n    |            ^\n  hint: the fields of `Point` are: x, y\n  backtrace:\n    [0] f          at test.rhom:2:12\n    [1] top level  at test.rhom:3:1"),
-            ("Point(1)", "error: `Point` has 2 fields (x, y), but this gives it 1 value\n  at test.rhom:2:1\n  2 | Point(1)\n    | ^\n  note: `Point` is defined as `struct Point { x: float, y: float }`"),
+            ("Point(1)", "error: `Point` needs a value for `y`\n  at test.rhom:2:1\n  2 | Point(1)\n    | ^\n  note: `Point` is defined as `struct Point { x: float, y: float }`\n  hint: give it by name, as in `Point(y: ...)`, or give the field a default where the struct is defined: `y = ...`"),
             ("let make = Point\nmake(1, 2, 3)", "error: `Point` has 2 fields (x, y), but this gives it 3 values\n  at test.rhom:3:1\n  3 | make(1, 2, 3)\n    | ^\n  note: `Point` is defined as `struct Point { x: float, y: float }`"),
             ("Point(1, \"two\")", "error: field `y` of `Point` must be a float, but this is a str\n  at test.rhom:2:10\n  2 | Point(1, \"two\")\n    |          ^\n  hint: to read a number from text use `int(...)` or `float(...)`"),
             ("fn f(p: Point) { p }\nf(3)", "error: argument 1 of `f` must be a Point, but this is an int\n  at test.rhom:3:3\n  3 | f(3)\n    |   ^\n  hint: make one with `Point(...)`"),
@@ -1045,6 +1105,59 @@ pub(crate) mod tests {
         assert_eq!(report("let t = \"\"\"\n  never closed\n"), "error: this text has no closing `\"\"\"`\n  at test.rhom:1:9\n  1 | let t = \"\"\"\n    |         ^\n  hint: add `\"\"\"` on a line after the text");
         assert_eq!(run("let p = alloc(8)\nwrite_u8(p, 0, 104)\nwrite_u8(p, 1, 105)\nwrite_u8(p, 2, 33)\nlet t = read_text(p, 2)\nfree(p)\nt"), "\"hi\"");
         assert_eq!(report("read_text(alloc(8), -1)"), "error: `read_text` needs the number of bytes to read, but it was given a negative number\n  at test.rhom:1:1\n  1 | read_text(alloc(8), -1)\n    | ^\n  hint: C gives the length beside the ptr; for text that ends at a zero byte use `read_str(p)`");
+    }
+
+    #[test]
+    fn named_fields_and_defaults() {
+        let (_turn, image) = image();
+        let is = |src: &str, expected: &str| assert_eq!(result(&image, src), expected, "for {src}");
+        // A function compiled before the struct exists finds it when it runs.
+        is("fn early() { Rect(w: 5, h: 6) }\nvar made = 0\nfn fresh() { made = made + 1\n [made] }", "fresh");
+        is("struct Rect { x: i32 = 0, y: i32 = 0, w: i32, h: i32 }\nstruct Mesh { name = \"mesh\", points: [int] = fresh(), scale: float = 1, box = Rect(1, 2, w: 3, h: 4) }", "Mesh");
+        is("(early(), Rect(1, 2, 3, 4), Rect(9, w: 1, h: 2), Rect(h: 2, w: 1, y: 7))", "(Rect(0, 0, 5, 6), Rect(1, 2, 3, 4), Rect(9, 0, 1, 2), Rect(0, 7, 1, 2))");
+        // A default is worked out each time it is needed: every Mesh has its own array.
+        is("(Mesh(), Mesh(name: \"b\", scale: 2), Mesh(\"c\"))", "(Mesh(\"mesh\", [1], 1.0, Rect(1, 2, 3, 4)), Mesh(\"b\", [2], 2.0, Rect(1, 2, 3, 4)), Mesh(\"c\", [3], 1.0, Rect(1, 2, 3, 4)))");
+        // The struct's name as a value makes one the same way.
+        is("let make = Rect\n(make(w: 1, h: 1), make(1, 2, 3, 4), map([1, 2], fn(n) { Rect(w: n, h: n) }))", "(Rect(0, 0, 1, 1), Rect(1, 2, 3, 4), [Rect(0, 0, 1, 1), Rect(0, 0, 2, 2)])");
+        assert_eq!(image.describe("main", "Mesh").unwrap().value, "struct Mesh { name = \"mesh\", points: [int] = fresh(), scale: float = 1, box = Rect(1, 2, w: 3, h: 4) }");
+        // New defaults for the same fields: values made before still belong to the struct.
+        is("let old = Rect(w: 1, h: 1)\nstruct Rect { x: i32 = 5, y: i32 = 0, w: i32, h: i32 = 9 }\nfn wide(r: Rect) { r.w }\n(Rect(w: 2), wide(old))", "(Rect(5, 0, 2, 9), 1)");
+    }
+
+    #[test]
+    fn reports_for_named_fields() {
+        let rect = "struct Rect { x: i32 = 0, y: i32 = 0, w: i32, h: i32 }\n";
+        let cases: &[(&str, &str)] = &[
+            ("Rect(w: 1)", "error: `Rect` needs a value for `h`\n  at test.rhom:2:1\n  2 | Rect(w: 1)\n    | ^\n  note: `Rect` is defined as `struct Rect { x: i32 = 0, y: i32 = 0, w: i32, h: i32 }`\n  hint: give it by name, as in `Rect(h: ...)`, or give the field a default where the struct is defined: `h = ...`"),
+            ("Rect(w: 1, h: 2, z: 3)", "error: `Rect` has no field `z`\n  at test.rhom:2:18\n  2 | Rect(w: 1, h: 2, z: 3)\n    |                  ^\n  hint: the fields of `Rect` are: x, y, w, h"),
+            ("Rect(1, x: 2, w: 1, h: 1)", "error: the field `x` of `Rect` is given twice\n  at test.rhom:2:9\n  2 | Rect(1, x: 2, w: 1, h: 1)\n    |         ^\n  hint: give each field one value; a value without a name goes to the fields in order, from the first"),
+            ("Rect(w: 1, 2)", "error: a value without a name comes after a named one\n  at test.rhom:2:12\n  2 | Rect(w: 1, 2)\n    |            ^\n  hint: write the values without names first, in the order of the fields, then the named ones"),
+            ("Rect(1, 2, 3, 4, 5)", "error: `Rect` has 4 fields (x, y, w, h), but this gives it 5 values\n  at test.rhom:2:1\n  2 | Rect(1, 2, 3, 4, 5)\n    | ^\n  note: `Rect` is defined as `struct Rect { x: i32 = 0, y: i32 = 0, w: i32, h: i32 }`"),
+            ("let m = Rect\nm(w: 1)", "error: `Rect` needs a value for `h`\n  at test.rhom:3:1\n  3 | m(w: 1)\n    | ^\n  note: `Rect` is defined as `struct Rect { x: i32 = 0, y: i32 = 0, w: i32, h: i32 }`\n  hint: give it by name, as in `Rect(h: ...)`, or give the field a default where the struct is defined: `h = ...`"),
+            ("let m = Rect\nm(1, w: 2, h: 3, x: 4)", "error: the field `x` of `Rect` is given twice\n  at test.rhom:3:1\n  3 | m(1, w: 2, h: 3, x: 4)\n    | ^\n  note: `Rect` is defined as `struct Rect { x: i32 = 0, y: i32 = 0, w: i32, h: i32 }`\n  hint: give each field one value; a value without a name goes to the fields in order, from the first"),
+            ("print(w: 1)", "error: only a struct is made from named values, but this is a function\n  at test.rhom:2:1\n  2 | print(w: 1)\n    | ^\n  hint: a function takes its arguments in order, without names: `f(1, 2)`"),
+            ("Rect(w: \"wide\", h: 1)", "error: field `w` of `Rect` must be an int, but this is a str\n  at test.rhom:2:9\n  2 | Rect(w: \"wide\", h: 1)\n    |         ^\n  hint: to read a number from text use `int(...)` or `float(...)`"),
+            ("struct P { a = 1 / 0, b }\nP(b: 2)", "error: an int cannot be divided by zero\n  at test.rhom:2:18\n  2 | struct P { a = 1 / 0, b }\n    |                  ^\n  hint: check that the number on the right is not 0 before dividing\n  backtrace:\n    [0] this function  at test.rhom:2:18\n    [1] top level      at test.rhom:3:1"),
+            ("let q = (x: 1)", "error: expected `,` or `)`, found `:`\n  at test.rhom:2:11\n  2 | let q = (x: 1)\n    |           ^"),
+            ("let f = fn(n) { n }\nf(n: 1)", "error: only a struct is made from named values, but this is a function\n  at test.rhom:3:1\n  3 | f(n: 1)\n    | ^\n  hint: a function takes its arguments in order, without names: `f(1, 2)`"),
+        ];
+        let mut wrong = Vec::new();
+        for (src, expected) in cases {
+            reports(&mut wrong, &format!("{rect}{src}"), expected);
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+    }
+
+    #[test]
+    fn a_struct_waits_with_what_it_mentions() {
+        let (_turn, image) = image();
+        let shapes = "pub let BIG = 9\npub struct Dot { x: i32 = 0, y: i32 = 0 }\npub struct Line { from: Dot = Dot(), to: Dot = Dot(x: BIG) }\npub struct Unused { n: i32 }\npub extern fn labs(x: i64) -> i64\n";
+        let files = Files::new("waiting-structs", &[("shapes.rhom", shapes), ("app.rhom", "import shapes\n")]);
+        image.load_program(&files.0.join("app.rhom")).unwrap();
+        assert_eq!(image.waiting(), ["BIG", "Dot", "Line", "Unused", "labs"]);
+        assert_eq!(result_in(&image, "shapes.Line(from: shapes.Dot(1, 2))", "app"), "Line(Dot(1, 2), Dot(9, 0))");
+        assert_eq!(image.waiting(), ["Unused", "labs"]);
+        assert_eq!(result_in(&image, "size_of(shapes.Unused)", "app"), "4");
     }
 
     /// A directory of module files for one test, removed when the test ends.

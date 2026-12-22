@@ -39,7 +39,7 @@ let shader = """
 
 fn background(time) {
     "The colour behind the triangle."
-    wgpu.WGPUColor(0.05, 0.05, 0.08 + 0.04 * sin(time), 1.0)
+    wgpu.WGPUColor(r: 0.05, g: 0.05, b: 0.08 + 0.04 * sin(time), a: 1.0)
 }
 
 fn speed() { 1.0 }
@@ -69,23 +69,21 @@ fn on_error(device, kind, message, a, b) {
 
 fn start(layer, width, height) {
     "Everything that is made once: the device, the surface of the window, and the pipeline."
-    let unnamed = wgpu.wgpu_view(none)
+    // Every field of a WebGPU struct has a default, so only the ones that matter are named.
     let instance = wgpu.wgpuCreateInstance(none)
     let surface = wgpu.wgpuInstanceCreateSurface(instance, wgpu.WGPUSurfaceDescriptor(
-        wgpu.WGPUSurfaceSourceMetalLayer(wgpu.WGPUChainedStruct(none, wgpu.WGPUSType_SurfaceSourceMetalLayer), layer), unnamed))
+        nextInChain: wgpu.WGPUSurfaceSourceMetalLayer(layer: layer)))
 
     // The adapter is the graphics card, and the device is this program's
     // use of it. WebGPU hands each one to a function.
     let now = wgpu.WGPUCallbackMode_AllowProcessEvents
     wgpu.wgpuInstanceRequestAdapter(instance,
-        wgpu.WGPURequestAdapterOptions(none, 0, wgpu.WGPUPowerPreference_HighPerformance, 0, 0, surface),
-        wgpu.WGPURequestAdapterCallbackInfo(none, now, fn(status, found, message, a, b) { adapter = found }, none, none))
+        wgpu.WGPURequestAdapterOptions(powerPreference: wgpu.WGPUPowerPreference_HighPerformance, compatibleSurface: surface),
+        wgpu.WGPURequestAdapterCallbackInfo(mode: now, callback: fn(status, found, message, a, b) { adapter = found }))
     if adapter == none { return none }
     wgpu.wgpuAdapterRequestDevice(adapter,
-        wgpu.WGPUDeviceDescriptor(none, unnamed, 0, none, none, wgpu.WGPUQueueDescriptor(none, unnamed),
-            wgpu.WGPUDeviceLostCallbackInfo(none, 0, none, none, none),
-            wgpu.WGPUUncapturedErrorCallbackInfo(none, on_error, none, none)),
-        wgpu.WGPURequestDeviceCallbackInfo(none, now, fn(status, made, message, a, b) { device = made }, none, none))
+        wgpu.WGPUDeviceDescriptor(uncapturedErrorCallbackInfo: wgpu.WGPUUncapturedErrorCallbackInfo(callback: on_error)),
+        wgpu.WGPURequestDeviceCallbackInfo(mode: now, callback: fn(status, made, message, a, b) { device = made }))
     if device == none { return none }
 
     // WebGPU fills in what the surface can do: the first format is the one it prefers.
@@ -94,27 +92,35 @@ fn start(layer, width, height) {
     let format = read_i32(read_struct(can, wgpu.WGPUSurfaceCapabilities, 0).formats, 0)
     wgpu.wgpuSurfaceCapabilitiesFreeMembers(read_struct(can, wgpu.WGPUSurfaceCapabilities, 0))
     free(can)
-    wgpu.wgpuSurfaceConfigure(surface, wgpu.WGPUSurfaceConfiguration(none, device, format,
-        wgpu.WGPUTextureUsage_RenderAttachment, width, height, 0, none,
-        wgpu.WGPUCompositeAlphaMode_Auto, wgpu.WGPUPresentMode_Fifo))
+    wgpu.wgpuSurfaceConfigure(surface, wgpu.WGPUSurfaceConfiguration(
+        device: device,
+        format: format,
+        usage: wgpu.WGPUTextureUsage_RenderAttachment,
+        width: width,
+        height: height,
+        presentMode: wgpu.WGPUPresentMode_Fifo))
 
     let code = wgpu.wgpuDeviceCreateShaderModule(device, wgpu.WGPUShaderModuleDescriptor(
-        wgpu.WGPUShaderSourceWGSL(wgpu.WGPUChainedStruct(none, wgpu.WGPUSType_ShaderSourceWGSL), wgpu.wgpu_view(shader)), unnamed))
-    let pipeline = wgpu.wgpuDeviceCreateRenderPipeline(device, wgpu.WGPURenderPipelineDescriptor(none, unnamed, none,
-        wgpu.WGPUVertexState(none, code, wgpu.wgpu_view("corner"), 0, none, 0, none),
-        wgpu.WGPUPrimitiveState(none, wgpu.WGPUPrimitiveTopology_TriangleList, 0, wgpu.WGPUFrontFace_CCW, wgpu.WGPUCullMode_None, 0),
-        none,
-        wgpu.WGPUMultisampleState(none, 1, 4294967295, 0),
-        wgpu.WGPUFragmentState(none, code, wgpu.wgpu_view("pixel"), 0, none, 1,
-            wgpu.WGPUColorTargetState(none, format, none, wgpu.WGPUColorWriteMask_All))))
+        nextInChain: wgpu.WGPUShaderSourceWGSL(code: wgpu.wgpu_view(shader))))
+    let pipeline = wgpu.wgpuDeviceCreateRenderPipeline(device, wgpu.WGPURenderPipelineDescriptor(
+        vertex: wgpu.WGPUVertexState(module: code, entryPoint: wgpu.wgpu_view("corner")),
+        primitive: wgpu.WGPUPrimitiveState(topology: wgpu.WGPUPrimitiveTopology_TriangleList),
+        fragment: wgpu.WGPUFragmentState(
+            module: code,
+            entryPoint: wgpu.wgpu_view("pixel"),
+            targetCount: 1,
+            targets: wgpu.WGPUColorTargetState(format: format))))
     wgpu.wgpuShaderModuleRelease(code)
 
     // Sixteen bytes on the card for `turn`, and the binding that shows them to the shader.
-    let turn = wgpu.wgpuDeviceCreateBuffer(device, wgpu.WGPUBufferDescriptor(none, unnamed,
-        wgpu.WGPUBufferUsage_Uniform + wgpu.WGPUBufferUsage_CopyDst, 16, 0))
+    let turn = wgpu.wgpuDeviceCreateBuffer(device, wgpu.WGPUBufferDescriptor(
+        usage: wgpu.WGPUBufferUsage_Uniform + wgpu.WGPUBufferUsage_CopyDst,
+        size: 16))
     let layout = wgpu.wgpuRenderPipelineGetBindGroupLayout(pipeline, 0)
-    let bindings = wgpu.wgpuDeviceCreateBindGroup(device, wgpu.WGPUBindGroupDescriptor(none, unnamed, layout, 1,
-        wgpu.WGPUBindGroupEntry(none, 0, turn, 0, 16, none, none)))
+    let bindings = wgpu.wgpuDeviceCreateBindGroup(device, wgpu.WGPUBindGroupDescriptor(
+        layout: layout,
+        entryCount: 1,
+        entries: wgpu.WGPUBindGroupEntry(binding: 0, buffer: turn, size: 16)))
     wgpu.wgpuBindGroupLayoutRelease(layout)
 
     Gpu(instance, surface, device, wgpu.wgpuDeviceGetQueue(device), format, pipeline, turn, bindings)
@@ -133,10 +139,13 @@ fn frame(gpu, time, scratch) {
     let view = wgpu.wgpuTextureCreateView(target.texture, none)
 
     let encoder = wgpu.wgpuDeviceCreateCommandEncoder(gpu.device, none)
-    let pass = wgpu.wgpuCommandEncoderBeginRenderPass(encoder, wgpu.WGPURenderPassDescriptor(none, wgpu.wgpu_view(none), 1,
-        wgpu.WGPURenderPassColorAttachment(none, view, wgpu.WGPU_DEPTH_SLICE_UNDEFINED, none,
-            wgpu.WGPULoadOp_Clear, wgpu.WGPUStoreOp_Store, background(time)),
-        none, none, none))
+    let pass = wgpu.wgpuCommandEncoderBeginRenderPass(encoder, wgpu.WGPURenderPassDescriptor(
+        colorAttachmentCount: 1,
+        colorAttachments: wgpu.WGPURenderPassColorAttachment(
+            view: view,
+            loadOp: wgpu.WGPULoadOp_Clear,
+            storeOp: wgpu.WGPUStoreOp_Store,
+            clearValue: background(time))))
     wgpu.wgpuRenderPassEncoderSetPipeline(pass, gpu.pipeline)
     wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 0, gpu.bindings, 0, none)
     wgpu.wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0)

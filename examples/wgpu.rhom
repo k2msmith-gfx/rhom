@@ -9,9 +9,13 @@
 //   - An enum or a WGPUBool is a `u32`; flags and sizes are `u64`.
 //   - A descriptor is a struct, and is given where C wants a pointer to one.
 //     Give `none` for a pointer that C lets be null.
+//   - Every field has a default, so a struct is made by naming the fields
+//     that matter: `WGPUExtent3D(width: 256, height: 256)`. The default is
+//     nothing (0, `none`), or the WebGPU standard's own where that is
+//     something else, such as a `count` of 1 in WGPUMultisampleState.
 //   - `nextInChain` takes `none`, or a struct that starts with a
-//     WGPUChainedStruct, as in
-//     `WGPUShaderSourceWGSL(WGPUChainedStruct(none, WGPUSType_ShaderSourceWGSL), code)`.
+//     WGPUChainedStruct, as in `WGPUShaderSourceWGSL(code: wgpu_view(text))`.
+//     Such a struct's `chain` says by default which struct it is.
 //   - Text is a WGPUStringView: `wgpu_view("words")` makes one. Text that
 //     C gives to a callback is a WGPUStringViewFromC, which `wgpu_text`
 //     turns into a str. These two functions and that struct are the only
@@ -628,529 +632,627 @@ pub let WGPUNativeTextureFormat_P010 = 196616
 
 // Structs.
 
-pub struct WGPUStringView { data: cstr, length: u64 }
-pub struct WGPUStringViewFromC { data: ptr<void>, length: u64 }
-pub struct WGPUChainedStruct { next: ptr<void>, sType: u32 }
-pub struct WGPUChainedStructOut { next: ptr<void>, sType: u32 }
+pub struct WGPUStringView { data: cstr = none, length: u64 = -1 }
+pub struct WGPUStringViewFromC { data: ptr<void> = none, length: u64 = 0 }
+pub struct WGPUChainedStruct { next: ptr<void> = none, sType: u32 = 0 }
+pub struct WGPUChainedStructOut { next: ptr<void> = none, sType: u32 = 0 }
 pub struct WGPUBufferMapCallbackInfo {
-    nextInChain: ptr<void>,
-    mode: u32,
-    callback: fn(status: u32, message: WGPUStringViewFromC, userdata1: ptr<void>, userdata2: ptr<void>),
-    userdata1: ptr<void>,
-    userdata2: ptr<void>
+    nextInChain: ptr<void> = none,
+    mode: u32 = 0,
+    callback: fn(status: u32, message: WGPUStringViewFromC, userdata1: ptr<void>, userdata2: ptr<void>) = none,
+    userdata1: ptr<void> = none,
+    userdata2: ptr<void> = none
 }
 pub struct WGPUCompilationInfoCallbackInfo {
-    nextInChain: ptr<void>,
-    mode: u32,
-    callback: fn(status: u32, compilationInfo: ptr<void>, userdata1: ptr<void>, userdata2: ptr<void>),
-    userdata1: ptr<void>,
-    userdata2: ptr<void>
+    nextInChain: ptr<void> = none,
+    mode: u32 = 0,
+    callback: fn(status: u32, compilationInfo: ptr<void>, userdata1: ptr<void>, userdata2: ptr<void>) = none,
+    userdata1: ptr<void> = none,
+    userdata2: ptr<void> = none
 }
 pub struct WGPUCreateComputePipelineAsyncCallbackInfo {
-    nextInChain: ptr<void>,
-    mode: u32,
-    callback: fn(status: u32, pipeline: ptr<void>, message: WGPUStringViewFromC, userdata1: ptr<void>, userdata2: ptr<void>),
-    userdata1: ptr<void>,
-    userdata2: ptr<void>
+    nextInChain: ptr<void> = none,
+    mode: u32 = 0,
+    callback: fn(status: u32, pipeline: ptr<void>, message: WGPUStringViewFromC, userdata1: ptr<void>, userdata2: ptr<void>) = none,
+    userdata1: ptr<void> = none,
+    userdata2: ptr<void> = none
 }
 pub struct WGPUCreateRenderPipelineAsyncCallbackInfo {
-    nextInChain: ptr<void>,
-    mode: u32,
-    callback: fn(status: u32, pipeline: ptr<void>, message: WGPUStringViewFromC, userdata1: ptr<void>, userdata2: ptr<void>),
-    userdata1: ptr<void>,
-    userdata2: ptr<void>
+    nextInChain: ptr<void> = none,
+    mode: u32 = 0,
+    callback: fn(status: u32, pipeline: ptr<void>, message: WGPUStringViewFromC, userdata1: ptr<void>, userdata2: ptr<void>) = none,
+    userdata1: ptr<void> = none,
+    userdata2: ptr<void> = none
 }
 pub struct WGPUDeviceLostCallbackInfo {
-    nextInChain: ptr<void>,
-    mode: u32,
-    callback: fn(device: ptr<void>, reason: u32, message: WGPUStringViewFromC, userdata1: ptr<void>, userdata2: ptr<void>),
-    userdata1: ptr<void>,
-    userdata2: ptr<void>
+    nextInChain: ptr<void> = none,
+    mode: u32 = 0,
+    callback: fn(device: ptr<void>, reason: u32, message: WGPUStringViewFromC, userdata1: ptr<void>, userdata2: ptr<void>) = none,
+    userdata1: ptr<void> = none,
+    userdata2: ptr<void> = none
 }
 pub struct WGPUPopErrorScopeCallbackInfo {
-    nextInChain: ptr<void>,
-    mode: u32,
-    callback: fn(status: u32, type: u32, message: WGPUStringViewFromC, userdata1: ptr<void>, userdata2: ptr<void>),
-    userdata1: ptr<void>,
-    userdata2: ptr<void>
+    nextInChain: ptr<void> = none,
+    mode: u32 = 0,
+    callback: fn(status: u32, type: u32, message: WGPUStringViewFromC, userdata1: ptr<void>, userdata2: ptr<void>) = none,
+    userdata1: ptr<void> = none,
+    userdata2: ptr<void> = none
 }
 pub struct WGPUQueueWorkDoneCallbackInfo {
-    nextInChain: ptr<void>,
-    mode: u32,
-    callback: fn(status: u32, userdata1: ptr<void>, userdata2: ptr<void>),
-    userdata1: ptr<void>,
-    userdata2: ptr<void>
+    nextInChain: ptr<void> = none,
+    mode: u32 = 0,
+    callback: fn(status: u32, userdata1: ptr<void>, userdata2: ptr<void>) = none,
+    userdata1: ptr<void> = none,
+    userdata2: ptr<void> = none
 }
 pub struct WGPURequestAdapterCallbackInfo {
-    nextInChain: ptr<void>,
-    mode: u32,
-    callback: fn(status: u32, adapter: ptr<void>, message: WGPUStringViewFromC, userdata1: ptr<void>, userdata2: ptr<void>),
-    userdata1: ptr<void>,
-    userdata2: ptr<void>
+    nextInChain: ptr<void> = none,
+    mode: u32 = 0,
+    callback: fn(status: u32, adapter: ptr<void>, message: WGPUStringViewFromC, userdata1: ptr<void>, userdata2: ptr<void>) = none,
+    userdata1: ptr<void> = none,
+    userdata2: ptr<void> = none
 }
 pub struct WGPURequestDeviceCallbackInfo {
-    nextInChain: ptr<void>,
-    mode: u32,
-    callback: fn(status: u32, device: ptr<void>, message: WGPUStringViewFromC, userdata1: ptr<void>, userdata2: ptr<void>),
-    userdata1: ptr<void>,
-    userdata2: ptr<void>
+    nextInChain: ptr<void> = none,
+    mode: u32 = 0,
+    callback: fn(status: u32, device: ptr<void>, message: WGPUStringViewFromC, userdata1: ptr<void>, userdata2: ptr<void>) = none,
+    userdata1: ptr<void> = none,
+    userdata2: ptr<void> = none
 }
 pub struct WGPUUncapturedErrorCallbackInfo {
-    nextInChain: ptr<void>,
-    callback: fn(device: ptr<void>, type: u32, message: WGPUStringViewFromC, userdata1: ptr<void>, userdata2: ptr<void>),
-    userdata1: ptr<void>,
-    userdata2: ptr<void>
+    nextInChain: ptr<void> = none,
+    callback: fn(device: ptr<void>, type: u32, message: WGPUStringViewFromC, userdata1: ptr<void>, userdata2: ptr<void>) = none,
+    userdata1: ptr<void> = none,
+    userdata2: ptr<void> = none
 }
 pub struct WGPUAdapterInfo {
-    nextInChain: ptr<void>,
-    vendor: WGPUStringView,
-    architecture: WGPUStringView,
-    device: WGPUStringView,
-    description: WGPUStringView,
-    backendType: u32,
-    adapterType: u32,
-    vendorID: u32,
-    deviceID: u32
+    nextInChain: ptr<void> = none,
+    vendor: WGPUStringView = WGPUStringView(),
+    architecture: WGPUStringView = WGPUStringView(),
+    device: WGPUStringView = WGPUStringView(),
+    description: WGPUStringView = WGPUStringView(),
+    backendType: u32 = 0,
+    adapterType: u32 = 0,
+    vendorID: u32 = 0,
+    deviceID: u32 = 0
 }
 pub struct WGPUBindGroupEntry {
-    nextInChain: ptr<void>,
-    binding: u32,
-    buffer: ptr<void>,
-    offset: u64,
-    size: u64,
-    sampler: ptr<void>,
-    textureView: ptr<void>
+    nextInChain: ptr<void> = none,
+    binding: u32 = 0,
+    buffer: ptr<void> = none,
+    offset: u64 = 0,
+    size: u64 = -1,
+    sampler: ptr<void> = none,
+    textureView: ptr<void> = none
 }
-pub struct WGPUBlendComponent { operation: u32, srcFactor: u32, dstFactor: u32 }
+pub struct WGPUBlendComponent { operation: u32 = 0, srcFactor: u32 = 0, dstFactor: u32 = 0 }
 pub struct WGPUBufferBindingLayout {
-    nextInChain: ptr<void>,
-    type: u32,
-    hasDynamicOffset: u32,
-    minBindingSize: u64
+    nextInChain: ptr<void> = none,
+    type: u32 = 0,
+    hasDynamicOffset: u32 = 0,
+    minBindingSize: u64 = 0
 }
 pub struct WGPUBufferDescriptor {
-    nextInChain: ptr<void>,
-    label: WGPUStringView,
-    usage: u64,
-    size: u64,
-    mappedAtCreation: u32
+    nextInChain: ptr<void> = none,
+    label: WGPUStringView = WGPUStringView(),
+    usage: u64 = 0,
+    size: u64 = 0,
+    mappedAtCreation: u32 = 0
 }
-pub struct WGPUColor { r: f64, g: f64, b: f64, a: f64 }
-pub struct WGPUCommandBufferDescriptor { nextInChain: ptr<void>, label: WGPUStringView }
-pub struct WGPUCommandEncoderDescriptor { nextInChain: ptr<void>, label: WGPUStringView }
+pub struct WGPUColor { r: f64 = 0.0, g: f64 = 0.0, b: f64 = 0.0, a: f64 = 0.0 }
+pub struct WGPUCommandBufferDescriptor {
+    nextInChain: ptr<void> = none,
+    label: WGPUStringView = WGPUStringView()
+}
+pub struct WGPUCommandEncoderDescriptor {
+    nextInChain: ptr<void> = none,
+    label: WGPUStringView = WGPUStringView()
+}
 pub struct WGPUCompilationMessage {
-    nextInChain: ptr<void>,
-    message: WGPUStringView,
-    type: u32,
-    lineNum: u64,
-    linePos: u64,
-    offset: u64,
-    length: u64
+    nextInChain: ptr<void> = none,
+    message: WGPUStringView = WGPUStringView(),
+    type: u32 = 0,
+    lineNum: u64 = 0,
+    linePos: u64 = 0,
+    offset: u64 = 0,
+    length: u64 = 0
 }
 pub struct WGPUComputePassTimestampWrites {
-    querySet: ptr<void>,
-    beginningOfPassWriteIndex: u32,
-    endOfPassWriteIndex: u32
+    querySet: ptr<void> = none,
+    beginningOfPassWriteIndex: u32 = 0,
+    endOfPassWriteIndex: u32 = 0
 }
-pub struct WGPUConstantEntry { nextInChain: ptr<void>, key: WGPUStringView, value: f64 }
-pub struct WGPUExtent3D { width: u32, height: u32, depthOrArrayLayers: u32 }
-pub struct WGPUFuture { id: u64 }
+pub struct WGPUConstantEntry {
+    nextInChain: ptr<void> = none,
+    key: WGPUStringView = WGPUStringView(),
+    value: f64 = 0.0
+}
+pub struct WGPUExtent3D { width: u32 = 0, height: u32 = 1, depthOrArrayLayers: u32 = 1 }
+pub struct WGPUFuture { id: u64 = 0 }
 pub struct WGPUInstanceCapabilities {
-    nextInChain: ptr<void>,
-    timedWaitAnyEnable: u32,
-    timedWaitAnyMaxCount: u64
+    nextInChain: ptr<void> = none,
+    timedWaitAnyEnable: u32 = 0,
+    timedWaitAnyMaxCount: u64 = 0
 }
 pub struct WGPULimits {
-    nextInChain: ptr<void>,
-    maxTextureDimension1D: u32,
-    maxTextureDimension2D: u32,
-    maxTextureDimension3D: u32,
-    maxTextureArrayLayers: u32,
-    maxBindGroups: u32,
-    maxBindGroupsPlusVertexBuffers: u32,
-    maxBindingsPerBindGroup: u32,
-    maxDynamicUniformBuffersPerPipelineLayout: u32,
-    maxDynamicStorageBuffersPerPipelineLayout: u32,
-    maxSampledTexturesPerShaderStage: u32,
-    maxSamplersPerShaderStage: u32,
-    maxStorageBuffersPerShaderStage: u32,
-    maxStorageTexturesPerShaderStage: u32,
-    maxUniformBuffersPerShaderStage: u32,
-    maxUniformBufferBindingSize: u64,
-    maxStorageBufferBindingSize: u64,
-    minUniformBufferOffsetAlignment: u32,
-    minStorageBufferOffsetAlignment: u32,
-    maxVertexBuffers: u32,
-    maxBufferSize: u64,
-    maxVertexAttributes: u32,
-    maxVertexBufferArrayStride: u32,
-    maxInterStageShaderVariables: u32,
-    maxColorAttachments: u32,
-    maxColorAttachmentBytesPerSample: u32,
-    maxComputeWorkgroupStorageSize: u32,
-    maxComputeInvocationsPerWorkgroup: u32,
-    maxComputeWorkgroupSizeX: u32,
-    maxComputeWorkgroupSizeY: u32,
-    maxComputeWorkgroupSizeZ: u32,
-    maxComputeWorkgroupsPerDimension: u32
+    nextInChain: ptr<void> = none,
+    maxTextureDimension1D: u32 = 0,
+    maxTextureDimension2D: u32 = 0,
+    maxTextureDimension3D: u32 = 0,
+    maxTextureArrayLayers: u32 = 0,
+    maxBindGroups: u32 = 0,
+    maxBindGroupsPlusVertexBuffers: u32 = 0,
+    maxBindingsPerBindGroup: u32 = 0,
+    maxDynamicUniformBuffersPerPipelineLayout: u32 = 0,
+    maxDynamicStorageBuffersPerPipelineLayout: u32 = 0,
+    maxSampledTexturesPerShaderStage: u32 = 0,
+    maxSamplersPerShaderStage: u32 = 0,
+    maxStorageBuffersPerShaderStage: u32 = 0,
+    maxStorageTexturesPerShaderStage: u32 = 0,
+    maxUniformBuffersPerShaderStage: u32 = 0,
+    maxUniformBufferBindingSize: u64 = 0,
+    maxStorageBufferBindingSize: u64 = 0,
+    minUniformBufferOffsetAlignment: u32 = 0,
+    minStorageBufferOffsetAlignment: u32 = 0,
+    maxVertexBuffers: u32 = 0,
+    maxBufferSize: u64 = 0,
+    maxVertexAttributes: u32 = 0,
+    maxVertexBufferArrayStride: u32 = 0,
+    maxInterStageShaderVariables: u32 = 0,
+    maxColorAttachments: u32 = 0,
+    maxColorAttachmentBytesPerSample: u32 = 0,
+    maxComputeWorkgroupStorageSize: u32 = 0,
+    maxComputeInvocationsPerWorkgroup: u32 = 0,
+    maxComputeWorkgroupSizeX: u32 = 0,
+    maxComputeWorkgroupSizeY: u32 = 0,
+    maxComputeWorkgroupSizeZ: u32 = 0,
+    maxComputeWorkgroupsPerDimension: u32 = 0
 }
-pub struct WGPUMultisampleState { nextInChain: ptr<void>, count: u32, mask: u32, alphaToCoverageEnabled: u32 }
-pub struct WGPUOrigin3D { x: u32, y: u32, z: u32 }
+pub struct WGPUMultisampleState {
+    nextInChain: ptr<void> = none,
+    count: u32 = 1,
+    mask: u32 = 4294967295,
+    alphaToCoverageEnabled: u32 = 0
+}
+pub struct WGPUOrigin3D { x: u32 = 0, y: u32 = 0, z: u32 = 0 }
 pub struct WGPUPipelineLayoutDescriptor {
-    nextInChain: ptr<void>,
-    label: WGPUStringView,
-    bindGroupLayoutCount: u64,
-    bindGroupLayouts: ptr<void>
+    nextInChain: ptr<void> = none,
+    label: WGPUStringView = WGPUStringView(),
+    bindGroupLayoutCount: u64 = 0,
+    bindGroupLayouts: ptr<void> = none
 }
 pub struct WGPUPrimitiveState {
-    nextInChain: ptr<void>,
-    topology: u32,
-    stripIndexFormat: u32,
-    frontFace: u32,
-    cullMode: u32,
-    unclippedDepth: u32
+    nextInChain: ptr<void> = none,
+    topology: u32 = 0,
+    stripIndexFormat: u32 = 0,
+    frontFace: u32 = 0,
+    cullMode: u32 = 0,
+    unclippedDepth: u32 = 0
 }
-pub struct WGPUQuerySetDescriptor { nextInChain: ptr<void>, label: WGPUStringView, type: u32, count: u32 }
-pub struct WGPUQueueDescriptor { nextInChain: ptr<void>, label: WGPUStringView }
-pub struct WGPURenderBundleDescriptor { nextInChain: ptr<void>, label: WGPUStringView }
+pub struct WGPUQuerySetDescriptor {
+    nextInChain: ptr<void> = none,
+    label: WGPUStringView = WGPUStringView(),
+    type: u32 = 0,
+    count: u32 = 0
+}
+pub struct WGPUQueueDescriptor { nextInChain: ptr<void> = none, label: WGPUStringView = WGPUStringView() }
+pub struct WGPURenderBundleDescriptor {
+    nextInChain: ptr<void> = none,
+    label: WGPUStringView = WGPUStringView()
+}
 pub struct WGPURenderBundleEncoderDescriptor {
-    nextInChain: ptr<void>,
-    label: WGPUStringView,
-    colorFormatCount: u64,
-    colorFormats: ptr<void>,
-    depthStencilFormat: u32,
-    sampleCount: u32,
-    depthReadOnly: u32,
-    stencilReadOnly: u32
+    nextInChain: ptr<void> = none,
+    label: WGPUStringView = WGPUStringView(),
+    colorFormatCount: u64 = 0,
+    colorFormats: ptr<void> = none,
+    depthStencilFormat: u32 = 0,
+    sampleCount: u32 = 0,
+    depthReadOnly: u32 = 0,
+    stencilReadOnly: u32 = 0
 }
 pub struct WGPURenderPassDepthStencilAttachment {
-    view: ptr<void>,
-    depthLoadOp: u32,
-    depthStoreOp: u32,
-    depthClearValue: f32,
-    depthReadOnly: u32,
-    stencilLoadOp: u32,
-    stencilStoreOp: u32,
-    stencilClearValue: u32,
-    stencilReadOnly: u32
+    view: ptr<void> = none,
+    depthLoadOp: u32 = 0,
+    depthStoreOp: u32 = 0,
+    depthClearValue: f32 = 0.0,
+    depthReadOnly: u32 = 0,
+    stencilLoadOp: u32 = 0,
+    stencilStoreOp: u32 = 0,
+    stencilClearValue: u32 = 0,
+    stencilReadOnly: u32 = 0
 }
-pub struct WGPURenderPassMaxDrawCount { chain: WGPUChainedStruct, maxDrawCount: u64 }
+pub struct WGPURenderPassMaxDrawCount {
+    chain: WGPUChainedStruct = WGPUChainedStruct(sType: 3),
+    maxDrawCount: u64 = 0
+}
 pub struct WGPURenderPassTimestampWrites {
-    querySet: ptr<void>,
-    beginningOfPassWriteIndex: u32,
-    endOfPassWriteIndex: u32
+    querySet: ptr<void> = none,
+    beginningOfPassWriteIndex: u32 = 0,
+    endOfPassWriteIndex: u32 = 0
 }
 pub struct WGPURequestAdapterOptions {
-    nextInChain: ptr<void>,
-    featureLevel: u32,
-    powerPreference: u32,
-    forceFallbackAdapter: u32,
-    backendType: u32,
-    compatibleSurface: ptr<void>
+    nextInChain: ptr<void> = none,
+    featureLevel: u32 = 0,
+    powerPreference: u32 = 0,
+    forceFallbackAdapter: u32 = 0,
+    backendType: u32 = 0,
+    compatibleSurface: ptr<void> = none
 }
-pub struct WGPUSamplerBindingLayout { nextInChain: ptr<void>, type: u32 }
+pub struct WGPUSamplerBindingLayout { nextInChain: ptr<void> = none, type: u32 = 0 }
 pub struct WGPUSamplerDescriptor {
-    nextInChain: ptr<void>,
-    label: WGPUStringView,
-    addressModeU: u32,
-    addressModeV: u32,
-    addressModeW: u32,
-    magFilter: u32,
-    minFilter: u32,
-    mipmapFilter: u32,
-    lodMinClamp: f32,
-    lodMaxClamp: f32,
-    compare: u32,
-    maxAnisotropy: u16
+    nextInChain: ptr<void> = none,
+    label: WGPUStringView = WGPUStringView(),
+    addressModeU: u32 = 0,
+    addressModeV: u32 = 0,
+    addressModeW: u32 = 0,
+    magFilter: u32 = 0,
+    minFilter: u32 = 0,
+    mipmapFilter: u32 = 0,
+    lodMinClamp: f32 = 0.0,
+    lodMaxClamp: f32 = 32.0,
+    compare: u32 = 0,
+    maxAnisotropy: u16 = 1
 }
-pub struct WGPUShaderModuleDescriptor { nextInChain: ptr<void>, label: WGPUStringView }
-pub struct WGPUShaderSourceSPIRV { chain: WGPUChainedStruct, codeSize: u32, code: ptr<void> }
-pub struct WGPUShaderSourceWGSL { chain: WGPUChainedStruct, code: WGPUStringView }
-pub struct WGPUStencilFaceState { compare: u32, failOp: u32, depthFailOp: u32, passOp: u32 }
+pub struct WGPUShaderModuleDescriptor {
+    nextInChain: ptr<void> = none,
+    label: WGPUStringView = WGPUStringView()
+}
+pub struct WGPUShaderSourceSPIRV {
+    chain: WGPUChainedStruct = WGPUChainedStruct(sType: 1),
+    codeSize: u32 = 0,
+    code: ptr<void> = none
+}
+pub struct WGPUShaderSourceWGSL {
+    chain: WGPUChainedStruct = WGPUChainedStruct(sType: 2),
+    code: WGPUStringView = WGPUStringView()
+}
+pub struct WGPUStencilFaceState { compare: u32 = 0, failOp: u32 = 0, depthFailOp: u32 = 0, passOp: u32 = 0 }
 pub struct WGPUStorageTextureBindingLayout {
-    nextInChain: ptr<void>,
-    access: u32,
-    format: u32,
-    viewDimension: u32
+    nextInChain: ptr<void> = none,
+    access: u32 = 0,
+    format: u32 = 0,
+    viewDimension: u32 = 0
 }
-pub struct WGPUSupportedFeatures { featureCount: u64, features: ptr<void> }
-pub struct WGPUSupportedWGSLLanguageFeatures { featureCount: u64, features: ptr<void> }
+pub struct WGPUSupportedFeatures { featureCount: u64 = 0, features: ptr<void> = none }
+pub struct WGPUSupportedWGSLLanguageFeatures { featureCount: u64 = 0, features: ptr<void> = none }
 pub struct WGPUSurfaceCapabilities {
-    nextInChain: ptr<void>,
-    usages: u64,
-    formatCount: u64,
-    formats: ptr<void>,
-    presentModeCount: u64,
-    presentModes: ptr<void>,
-    alphaModeCount: u64,
-    alphaModes: ptr<void>
+    nextInChain: ptr<void> = none,
+    usages: u64 = 0,
+    formatCount: u64 = 0,
+    formats: ptr<void> = none,
+    presentModeCount: u64 = 0,
+    presentModes: ptr<void> = none,
+    alphaModeCount: u64 = 0,
+    alphaModes: ptr<void> = none
 }
 pub struct WGPUSurfaceConfiguration {
-    nextInChain: ptr<void>,
-    device: ptr<void>,
-    format: u32,
-    usage: u64,
-    width: u32,
-    height: u32,
-    viewFormatCount: u64,
-    viewFormats: ptr<void>,
-    alphaMode: u32,
-    presentMode: u32
+    nextInChain: ptr<void> = none,
+    device: ptr<void> = none,
+    format: u32 = 0,
+    usage: u64 = 0,
+    width: u32 = 0,
+    height: u32 = 0,
+    viewFormatCount: u64 = 0,
+    viewFormats: ptr<void> = none,
+    alphaMode: u32 = 0,
+    presentMode: u32 = 0
 }
-pub struct WGPUSurfaceDescriptor { nextInChain: ptr<void>, label: WGPUStringView }
-pub struct WGPUSurfaceSourceAndroidNativeWindow { chain: WGPUChainedStruct, window: ptr<void> }
-pub struct WGPUSurfaceSourceMetalLayer { chain: WGPUChainedStruct, layer: ptr<void> }
+pub struct WGPUSurfaceDescriptor { nextInChain: ptr<void> = none, label: WGPUStringView = WGPUStringView() }
+pub struct WGPUSurfaceSourceAndroidNativeWindow {
+    chain: WGPUChainedStruct = WGPUChainedStruct(sType: 8),
+    window: ptr<void> = none
+}
+pub struct WGPUSurfaceSourceMetalLayer {
+    chain: WGPUChainedStruct = WGPUChainedStruct(sType: 4),
+    layer: ptr<void> = none
+}
 pub struct WGPUSurfaceSourceWaylandSurface {
-    chain: WGPUChainedStruct,
-    display: ptr<void>,
-    surface: ptr<void>
+    chain: WGPUChainedStruct = WGPUChainedStruct(sType: 7),
+    display: ptr<void> = none,
+    surface: ptr<void> = none
 }
-pub struct WGPUSurfaceSourceWindowsHWND { chain: WGPUChainedStruct, hinstance: ptr<void>, hwnd: ptr<void> }
-pub struct WGPUSurfaceSourceXCBWindow { chain: WGPUChainedStruct, connection: ptr<void>, window: u32 }
-pub struct WGPUSurfaceSourceXlibWindow { chain: WGPUChainedStruct, display: ptr<void>, window: u64 }
-pub struct WGPUSurfaceTexture { nextInChain: ptr<void>, texture: ptr<void>, status: u32 }
-pub struct WGPUTexelCopyBufferLayout { offset: u64, bytesPerRow: u32, rowsPerImage: u32 }
+pub struct WGPUSurfaceSourceWindowsHWND {
+    chain: WGPUChainedStruct = WGPUChainedStruct(sType: 5),
+    hinstance: ptr<void> = none,
+    hwnd: ptr<void> = none
+}
+pub struct WGPUSurfaceSourceXCBWindow {
+    chain: WGPUChainedStruct = WGPUChainedStruct(sType: 9),
+    connection: ptr<void> = none,
+    window: u32 = 0
+}
+pub struct WGPUSurfaceSourceXlibWindow {
+    chain: WGPUChainedStruct = WGPUChainedStruct(sType: 6),
+    display: ptr<void> = none,
+    window: u64 = 0
+}
+pub struct WGPUSurfaceTexture { nextInChain: ptr<void> = none, texture: ptr<void> = none, status: u32 = 0 }
+pub struct WGPUTexelCopyBufferLayout {
+    offset: u64 = 0,
+    bytesPerRow: u32 = 4294967295,
+    rowsPerImage: u32 = 4294967295
+}
 pub struct WGPUTextureBindingLayout {
-    nextInChain: ptr<void>,
-    sampleType: u32,
-    viewDimension: u32,
-    multisampled: u32
+    nextInChain: ptr<void> = none,
+    sampleType: u32 = 0,
+    viewDimension: u32 = 0,
+    multisampled: u32 = 0
 }
 pub struct WGPUTextureViewDescriptor {
-    nextInChain: ptr<void>,
-    label: WGPUStringView,
-    format: u32,
-    dimension: u32,
-    baseMipLevel: u32,
-    mipLevelCount: u32,
-    baseArrayLayer: u32,
-    arrayLayerCount: u32,
-    aspect: u32,
-    usage: u64
+    nextInChain: ptr<void> = none,
+    label: WGPUStringView = WGPUStringView(),
+    format: u32 = 0,
+    dimension: u32 = 0,
+    baseMipLevel: u32 = 0,
+    mipLevelCount: u32 = 4294967295,
+    baseArrayLayer: u32 = 0,
+    arrayLayerCount: u32 = 4294967295,
+    aspect: u32 = 0,
+    usage: u64 = 0
 }
-pub struct WGPUVertexAttribute { format: u32, offset: u64, shaderLocation: u32 }
+pub struct WGPUVertexAttribute { format: u32 = 0, offset: u64 = 0, shaderLocation: u32 = 0 }
 pub struct WGPUBindGroupDescriptor {
-    nextInChain: ptr<void>,
-    label: WGPUStringView,
-    layout: ptr<void>,
-    entryCount: u64,
-    entries: ptr<WGPUBindGroupEntry>
+    nextInChain: ptr<void> = none,
+    label: WGPUStringView = WGPUStringView(),
+    layout: ptr<void> = none,
+    entryCount: u64 = 0,
+    entries: ptr<WGPUBindGroupEntry> = none
 }
 pub struct WGPUBindGroupLayoutEntry {
-    nextInChain: ptr<void>,
-    binding: u32,
-    visibility: u64,
-    buffer: WGPUBufferBindingLayout,
-    sampler: WGPUSamplerBindingLayout,
-    texture: WGPUTextureBindingLayout,
-    storageTexture: WGPUStorageTextureBindingLayout
+    nextInChain: ptr<void> = none,
+    binding: u32 = 0,
+    visibility: u64 = 0,
+    buffer: WGPUBufferBindingLayout = WGPUBufferBindingLayout(),
+    sampler: WGPUSamplerBindingLayout = WGPUSamplerBindingLayout(),
+    texture: WGPUTextureBindingLayout = WGPUTextureBindingLayout(),
+    storageTexture: WGPUStorageTextureBindingLayout = WGPUStorageTextureBindingLayout()
 }
-pub struct WGPUBlendState { color: WGPUBlendComponent, alpha: WGPUBlendComponent }
+pub struct WGPUBlendState {
+    color: WGPUBlendComponent = WGPUBlendComponent(),
+    alpha: WGPUBlendComponent = WGPUBlendComponent()
+}
 pub struct WGPUCompilationInfo {
-    nextInChain: ptr<void>,
-    messageCount: u64,
-    messages: ptr<WGPUCompilationMessage>
+    nextInChain: ptr<void> = none,
+    messageCount: u64 = 0,
+    messages: ptr<WGPUCompilationMessage> = none
 }
 pub struct WGPUComputePassDescriptor {
-    nextInChain: ptr<void>,
-    label: WGPUStringView,
-    timestampWrites: ptr<WGPUComputePassTimestampWrites>
+    nextInChain: ptr<void> = none,
+    label: WGPUStringView = WGPUStringView(),
+    timestampWrites: ptr<WGPUComputePassTimestampWrites> = none
 }
 pub struct WGPUDepthStencilState {
-    nextInChain: ptr<void>,
-    format: u32,
-    depthWriteEnabled: u32,
-    depthCompare: u32,
-    stencilFront: WGPUStencilFaceState,
-    stencilBack: WGPUStencilFaceState,
-    stencilReadMask: u32,
-    stencilWriteMask: u32,
-    depthBias: i32,
-    depthBiasSlopeScale: f32,
-    depthBiasClamp: f32
+    nextInChain: ptr<void> = none,
+    format: u32 = 0,
+    depthWriteEnabled: u32 = 0,
+    depthCompare: u32 = 0,
+    stencilFront: WGPUStencilFaceState = WGPUStencilFaceState(),
+    stencilBack: WGPUStencilFaceState = WGPUStencilFaceState(),
+    stencilReadMask: u32 = 4294967295,
+    stencilWriteMask: u32 = 4294967295,
+    depthBias: i32 = 0,
+    depthBiasSlopeScale: f32 = 0.0,
+    depthBiasClamp: f32 = 0.0
 }
 pub struct WGPUDeviceDescriptor {
-    nextInChain: ptr<void>,
-    label: WGPUStringView,
-    requiredFeatureCount: u64,
-    requiredFeatures: ptr<void>,
-    requiredLimits: ptr<WGPULimits>,
-    defaultQueue: WGPUQueueDescriptor,
-    deviceLostCallbackInfo: WGPUDeviceLostCallbackInfo,
-    uncapturedErrorCallbackInfo: WGPUUncapturedErrorCallbackInfo
+    nextInChain: ptr<void> = none,
+    label: WGPUStringView = WGPUStringView(),
+    requiredFeatureCount: u64 = 0,
+    requiredFeatures: ptr<void> = none,
+    requiredLimits: ptr<WGPULimits> = none,
+    defaultQueue: WGPUQueueDescriptor = WGPUQueueDescriptor(),
+    deviceLostCallbackInfo: WGPUDeviceLostCallbackInfo = WGPUDeviceLostCallbackInfo(),
+    uncapturedErrorCallbackInfo: WGPUUncapturedErrorCallbackInfo = WGPUUncapturedErrorCallbackInfo()
 }
-pub struct WGPUFutureWaitInfo { future: WGPUFuture, completed: u32 }
-pub struct WGPUInstanceDescriptor { nextInChain: ptr<void>, features: WGPUInstanceCapabilities }
+pub struct WGPUFutureWaitInfo { future: WGPUFuture = WGPUFuture(), completed: u32 = 0 }
+pub struct WGPUInstanceDescriptor {
+    nextInChain: ptr<void> = none,
+    features: WGPUInstanceCapabilities = WGPUInstanceCapabilities()
+}
 pub struct WGPUProgrammableStageDescriptor {
-    nextInChain: ptr<void>,
-    module: ptr<void>,
-    entryPoint: WGPUStringView,
-    constantCount: u64,
-    constants: ptr<WGPUConstantEntry>
+    nextInChain: ptr<void> = none,
+    module: ptr<void> = none,
+    entryPoint: WGPUStringView = WGPUStringView(),
+    constantCount: u64 = 0,
+    constants: ptr<WGPUConstantEntry> = none
 }
 pub struct WGPURenderPassColorAttachment {
-    nextInChain: ptr<void>,
-    view: ptr<void>,
-    depthSlice: u32,
-    resolveTarget: ptr<void>,
-    loadOp: u32,
-    storeOp: u32,
-    clearValue: WGPUColor
+    nextInChain: ptr<void> = none,
+    view: ptr<void> = none,
+    depthSlice: u32 = 4294967295,
+    resolveTarget: ptr<void> = none,
+    loadOp: u32 = 0,
+    storeOp: u32 = 0,
+    clearValue: WGPUColor = WGPUColor()
 }
-pub struct WGPUTexelCopyBufferInfo { layout: WGPUTexelCopyBufferLayout, buffer: ptr<void> }
-pub struct WGPUTexelCopyTextureInfo { texture: ptr<void>, mipLevel: u32, origin: WGPUOrigin3D, aspect: u32 }
+pub struct WGPUTexelCopyBufferInfo {
+    layout: WGPUTexelCopyBufferLayout = WGPUTexelCopyBufferLayout(),
+    buffer: ptr<void> = none
+}
+pub struct WGPUTexelCopyTextureInfo {
+    texture: ptr<void> = none,
+    mipLevel: u32 = 0,
+    origin: WGPUOrigin3D = WGPUOrigin3D(),
+    aspect: u32 = 0
+}
 pub struct WGPUTextureDescriptor {
-    nextInChain: ptr<void>,
-    label: WGPUStringView,
-    usage: u64,
-    dimension: u32,
-    size: WGPUExtent3D,
-    format: u32,
-    mipLevelCount: u32,
-    sampleCount: u32,
-    viewFormatCount: u64,
-    viewFormats: ptr<void>
+    nextInChain: ptr<void> = none,
+    label: WGPUStringView = WGPUStringView(),
+    usage: u64 = 0,
+    dimension: u32 = 0,
+    size: WGPUExtent3D = WGPUExtent3D(),
+    format: u32 = 0,
+    mipLevelCount: u32 = 1,
+    sampleCount: u32 = 1,
+    viewFormatCount: u64 = 0,
+    viewFormats: ptr<void> = none
 }
 pub struct WGPUVertexBufferLayout {
-    stepMode: u32,
-    arrayStride: u64,
-    attributeCount: u64,
-    attributes: ptr<WGPUVertexAttribute>
+    stepMode: u32 = 0,
+    arrayStride: u64 = 0,
+    attributeCount: u64 = 0,
+    attributes: ptr<WGPUVertexAttribute> = none
 }
 pub struct WGPUBindGroupLayoutDescriptor {
-    nextInChain: ptr<void>,
-    label: WGPUStringView,
-    entryCount: u64,
-    entries: ptr<WGPUBindGroupLayoutEntry>
+    nextInChain: ptr<void> = none,
+    label: WGPUStringView = WGPUStringView(),
+    entryCount: u64 = 0,
+    entries: ptr<WGPUBindGroupLayoutEntry> = none
 }
 pub struct WGPUColorTargetState {
-    nextInChain: ptr<void>,
-    format: u32,
-    blend: ptr<WGPUBlendState>,
-    writeMask: u64
+    nextInChain: ptr<void> = none,
+    format: u32 = 0,
+    blend: ptr<WGPUBlendState> = none,
+    writeMask: u64 = 15
 }
 pub struct WGPUComputePipelineDescriptor {
-    nextInChain: ptr<void>,
-    label: WGPUStringView,
-    layout: ptr<void>,
-    compute: WGPUProgrammableStageDescriptor
+    nextInChain: ptr<void> = none,
+    label: WGPUStringView = WGPUStringView(),
+    layout: ptr<void> = none,
+    compute: WGPUProgrammableStageDescriptor = WGPUProgrammableStageDescriptor()
 }
 pub struct WGPURenderPassDescriptor {
-    nextInChain: ptr<void>,
-    label: WGPUStringView,
-    colorAttachmentCount: u64,
-    colorAttachments: ptr<WGPURenderPassColorAttachment>,
-    depthStencilAttachment: ptr<WGPURenderPassDepthStencilAttachment>,
-    occlusionQuerySet: ptr<void>,
-    timestampWrites: ptr<WGPURenderPassTimestampWrites>
+    nextInChain: ptr<void> = none,
+    label: WGPUStringView = WGPUStringView(),
+    colorAttachmentCount: u64 = 0,
+    colorAttachments: ptr<WGPURenderPassColorAttachment> = none,
+    depthStencilAttachment: ptr<WGPURenderPassDepthStencilAttachment> = none,
+    occlusionQuerySet: ptr<void> = none,
+    timestampWrites: ptr<WGPURenderPassTimestampWrites> = none
 }
 pub struct WGPUVertexState {
-    nextInChain: ptr<void>,
-    module: ptr<void>,
-    entryPoint: WGPUStringView,
-    constantCount: u64,
-    constants: ptr<WGPUConstantEntry>,
-    bufferCount: u64,
-    buffers: ptr<WGPUVertexBufferLayout>
+    nextInChain: ptr<void> = none,
+    module: ptr<void> = none,
+    entryPoint: WGPUStringView = WGPUStringView(),
+    constantCount: u64 = 0,
+    constants: ptr<WGPUConstantEntry> = none,
+    bufferCount: u64 = 0,
+    buffers: ptr<WGPUVertexBufferLayout> = none
 }
 pub struct WGPUFragmentState {
-    nextInChain: ptr<void>,
-    module: ptr<void>,
-    entryPoint: WGPUStringView,
-    constantCount: u64,
-    constants: ptr<WGPUConstantEntry>,
-    targetCount: u64,
-    targets: ptr<WGPUColorTargetState>
+    nextInChain: ptr<void> = none,
+    module: ptr<void> = none,
+    entryPoint: WGPUStringView = WGPUStringView(),
+    constantCount: u64 = 0,
+    constants: ptr<WGPUConstantEntry> = none,
+    targetCount: u64 = 0,
+    targets: ptr<WGPUColorTargetState> = none
 }
 pub struct WGPURenderPipelineDescriptor {
-    nextInChain: ptr<void>,
-    label: WGPUStringView,
-    layout: ptr<void>,
-    vertex: WGPUVertexState,
-    primitive: WGPUPrimitiveState,
-    depthStencil: ptr<WGPUDepthStencilState>,
-    multisample: WGPUMultisampleState,
-    fragment: ptr<WGPUFragmentState>
+    nextInChain: ptr<void> = none,
+    label: WGPUStringView = WGPUStringView(),
+    layout: ptr<void> = none,
+    vertex: WGPUVertexState = WGPUVertexState(),
+    primitive: WGPUPrimitiveState = WGPUPrimitiveState(),
+    depthStencil: ptr<WGPUDepthStencilState> = none,
+    multisample: WGPUMultisampleState = WGPUMultisampleState(),
+    fragment: ptr<WGPUFragmentState> = none
 }
 pub struct WGPUInstanceExtras {
-    chain: WGPUChainedStruct,
-    backends: u64,
-    flags: u64,
-    dx12ShaderCompiler: u32,
-    gles3MinorVersion: u32,
-    glFenceBehaviour: u32,
-    dxcPath: WGPUStringView,
-    dxcMaxShaderModel: u32,
-    dx12PresentationSystem: u32,
-    budgetForDeviceCreation: ptr<void>,
-    budgetForDeviceLoss: ptr<void>
+    chain: WGPUChainedStruct = WGPUChainedStruct(sType: 196614),
+    backends: u64 = 0,
+    flags: u64 = 0,
+    dx12ShaderCompiler: u32 = 0,
+    gles3MinorVersion: u32 = 0,
+    glFenceBehaviour: u32 = 0,
+    dxcPath: WGPUStringView = WGPUStringView(),
+    dxcMaxShaderModel: u32 = 0,
+    dx12PresentationSystem: u32 = 0,
+    budgetForDeviceCreation: ptr<void> = none,
+    budgetForDeviceLoss: ptr<void> = none
 }
-pub struct WGPUDeviceExtras { chain: WGPUChainedStruct, tracePath: WGPUStringView }
+pub struct WGPUDeviceExtras {
+    chain: WGPUChainedStruct = WGPUChainedStruct(sType: 196609),
+    tracePath: WGPUStringView = WGPUStringView()
+}
 pub struct WGPUNativeLimits {
-    chain: WGPUChainedStructOut,
-    maxPushConstantSize: u32,
-    maxNonSamplerBindings: u32
+    chain: WGPUChainedStructOut = WGPUChainedStruct(sType: 196610),
+    maxPushConstantSize: u32 = 0,
+    maxNonSamplerBindings: u32 = 0
 }
-pub struct WGPUPushConstantRange { stages: u64, start: u32, end: u32 }
+pub struct WGPUPushConstantRange { stages: u64 = 0, start: u32 = 0, end: u32 = 0 }
 pub struct WGPUPipelineLayoutExtras {
-    chain: WGPUChainedStruct,
-    pushConstantRangeCount: u64,
-    pushConstantRanges: ptr<WGPUPushConstantRange>
+    chain: WGPUChainedStruct = WGPUChainedStruct(sType: 196611),
+    pushConstantRangeCount: u64 = 0,
+    pushConstantRanges: ptr<WGPUPushConstantRange> = none
 }
-pub struct WGPUShaderDefine { name: WGPUStringView, value: WGPUStringView }
+pub struct WGPUShaderDefine {
+    name: WGPUStringView = WGPUStringView(),
+    value: WGPUStringView = WGPUStringView()
+}
 pub struct WGPUShaderSourceGLSL {
-    chain: WGPUChainedStruct,
-    stage: u64,
-    code: WGPUStringView,
-    defineCount: u32,
-    defines: ptr<WGPUShaderDefine>
+    chain: WGPUChainedStruct = WGPUChainedStruct(sType: 196612),
+    stage: u64 = 0,
+    code: WGPUStringView = WGPUStringView(),
+    defineCount: u32 = 0,
+    defines: ptr<WGPUShaderDefine> = none
 }
-pub struct WGPUShaderModuleDescriptorSpirV { label: WGPUStringView, sourceSize: u32, source: ptr<void> }
+pub struct WGPUShaderModuleDescriptorSpirV {
+    label: WGPUStringView = WGPUStringView(),
+    sourceSize: u32 = 0,
+    source: ptr<void> = none
+}
 pub struct WGPURegistryReport {
-    numAllocated: u64,
-    numKeptFromUser: u64,
-    numReleasedFromUser: u64,
-    elementSize: u64
+    numAllocated: u64 = 0,
+    numKeptFromUser: u64 = 0,
+    numReleasedFromUser: u64 = 0,
+    elementSize: u64 = 0
 }
 pub struct WGPUHubReport {
-    adapters: WGPURegistryReport,
-    devices: WGPURegistryReport,
-    queues: WGPURegistryReport,
-    pipelineLayouts: WGPURegistryReport,
-    shaderModules: WGPURegistryReport,
-    bindGroupLayouts: WGPURegistryReport,
-    bindGroups: WGPURegistryReport,
-    commandBuffers: WGPURegistryReport,
-    renderBundles: WGPURegistryReport,
-    renderPipelines: WGPURegistryReport,
-    computePipelines: WGPURegistryReport,
-    pipelineCaches: WGPURegistryReport,
-    querySets: WGPURegistryReport,
-    buffers: WGPURegistryReport,
-    textures: WGPURegistryReport,
-    textureViews: WGPURegistryReport,
-    samplers: WGPURegistryReport
+    adapters: WGPURegistryReport = WGPURegistryReport(),
+    devices: WGPURegistryReport = WGPURegistryReport(),
+    queues: WGPURegistryReport = WGPURegistryReport(),
+    pipelineLayouts: WGPURegistryReport = WGPURegistryReport(),
+    shaderModules: WGPURegistryReport = WGPURegistryReport(),
+    bindGroupLayouts: WGPURegistryReport = WGPURegistryReport(),
+    bindGroups: WGPURegistryReport = WGPURegistryReport(),
+    commandBuffers: WGPURegistryReport = WGPURegistryReport(),
+    renderBundles: WGPURegistryReport = WGPURegistryReport(),
+    renderPipelines: WGPURegistryReport = WGPURegistryReport(),
+    computePipelines: WGPURegistryReport = WGPURegistryReport(),
+    pipelineCaches: WGPURegistryReport = WGPURegistryReport(),
+    querySets: WGPURegistryReport = WGPURegistryReport(),
+    buffers: WGPURegistryReport = WGPURegistryReport(),
+    textures: WGPURegistryReport = WGPURegistryReport(),
+    textureViews: WGPURegistryReport = WGPURegistryReport(),
+    samplers: WGPURegistryReport = WGPURegistryReport()
 }
-pub struct WGPUGlobalReport { surfaces: WGPURegistryReport, hub: WGPUHubReport }
-pub struct WGPUInstanceEnumerateAdapterOptions { nextInChain: ptr<void>, backends: u64 }
+pub struct WGPUGlobalReport {
+    surfaces: WGPURegistryReport = WGPURegistryReport(),
+    hub: WGPUHubReport = WGPUHubReport()
+}
+pub struct WGPUInstanceEnumerateAdapterOptions { nextInChain: ptr<void> = none, backends: u64 = 0 }
 pub struct WGPUBindGroupEntryExtras {
-    chain: WGPUChainedStruct,
-    buffers: ptr<void>,
-    bufferCount: u64,
-    samplers: ptr<void>,
-    samplerCount: u64,
-    textureViews: ptr<void>,
-    textureViewCount: u64
+    chain: WGPUChainedStruct = WGPUChainedStruct(sType: 196615),
+    buffers: ptr<void> = none,
+    bufferCount: u64 = 0,
+    samplers: ptr<void> = none,
+    samplerCount: u64 = 0,
+    textureViews: ptr<void> = none,
+    textureViewCount: u64 = 0
 }
-pub struct WGPUBindGroupLayoutEntryExtras { chain: WGPUChainedStruct, count: u32 }
+pub struct WGPUBindGroupLayoutEntryExtras {
+    chain: WGPUChainedStruct = WGPUChainedStruct(sType: 196616),
+    count: u32 = 0
+}
 pub struct WGPUQuerySetDescriptorExtras {
-    chain: WGPUChainedStruct,
-    pipelineStatistics: ptr<void>,
-    pipelineStatisticCount: u64
+    chain: WGPUChainedStruct = WGPUChainedStruct(sType: 196617),
+    pipelineStatistics: ptr<void> = none,
+    pipelineStatisticCount: u64 = 0
 }
-pub struct WGPUSurfaceConfigurationExtras { chain: WGPUChainedStruct, desiredMaximumFrameLatency: u32 }
-pub struct WGPUSurfaceSourceSwapChainPanel { chain: WGPUChainedStruct, panelNative: ptr<void> }
-pub struct WGPUPrimitiveStateExtras { chain: WGPUChainedStruct, polygonMode: u32, conservative: u32 }
+pub struct WGPUSurfaceConfigurationExtras {
+    chain: WGPUChainedStruct = WGPUChainedStruct(sType: 196618),
+    desiredMaximumFrameLatency: u32 = 0
+}
+pub struct WGPUSurfaceSourceSwapChainPanel {
+    chain: WGPUChainedStruct = WGPUChainedStruct(sType: 196619),
+    panelNative: ptr<void> = none
+}
+pub struct WGPUPrimitiveStateExtras {
+    chain: WGPUChainedStruct = WGPUChainedStruct(sType: 196620),
+    polygonMode: u32 = 0,
+    conservative: u32 = 0
+}
 
 // Functions.
 

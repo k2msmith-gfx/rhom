@@ -24,9 +24,13 @@ HEAD = """// WebGPU, the C interface to the graphics card, as a Rhom module: all
 //   - An enum or a WGPUBool is a `u32`; flags and sizes are `u64`.
 //   - A descriptor is a struct, and is given where C wants a pointer to one.
 //     Give `none` for a pointer that C lets be null.
+//   - Every field has a default, so a struct is made by naming the fields
+//     that matter: `WGPUExtent3D(width: 256, height: 256)`. The default is
+//     nothing (0, `none`), or the WebGPU standard's own where that is
+//     something else, such as a `count` of 1 in WGPUMultisampleState.
 //   - `nextInChain` takes `none`, or a struct that starts with a
-//     WGPUChainedStruct, as in
-//     `WGPUShaderSourceWGSL(WGPUChainedStruct(none, WGPUSType_ShaderSourceWGSL), code)`.
+//     WGPUChainedStruct, as in `WGPUShaderSourceWGSL(code: wgpu_view(text))`.
+//     Such a struct's `chain` says by default which struct it is.
 //   - Text is a WGPUStringView: `wgpu_view("words")` makes one. Text that
 //     C gives to a callback is a WGPUStringViewFromC, which `wgpu_text`
 //     turns into a str. These two functions and that struct are the only
@@ -130,6 +134,38 @@ def cbtype(name):
         ps.append("%s: %s" % (safe(n), ctype(t, False)))
     return "fn(" + ", ".join(ps) + ")"
 
+# What a field holds when it is not given: nothing (0, none), except where
+# the WebGPU standard's own default is something else.
+STANDARD = {
+    ("WGPUStringView", "length"): "-1",                         # WGPU_STRLEN
+    ("WGPUExtent3D", "height"): "1",
+    ("WGPUExtent3D", "depthOrArrayLayers"): "1",
+    ("WGPUTextureDescriptor", "mipLevelCount"): "1",
+    ("WGPUTextureDescriptor", "sampleCount"): "1",
+    ("WGPUTextureViewDescriptor", "mipLevelCount"): "4294967295",    # WGPU_MIP_LEVEL_COUNT_UNDEFINED
+    ("WGPUTextureViewDescriptor", "arrayLayerCount"): "4294967295",  # WGPU_ARRAY_LAYER_COUNT_UNDEFINED
+    ("WGPURenderPassColorAttachment", "depthSlice"): "4294967295",   # WGPU_DEPTH_SLICE_UNDEFINED
+    ("WGPUTexelCopyBufferLayout", "bytesPerRow"): "4294967295",      # WGPU_COPY_STRIDE_UNDEFINED
+    ("WGPUTexelCopyBufferLayout", "rowsPerImage"): "4294967295",
+    ("WGPUBindGroupEntry", "size"): "-1",                       # WGPU_WHOLE_SIZE
+    ("WGPUMultisampleState", "count"): "1",
+    ("WGPUMultisampleState", "mask"): "4294967295",
+    ("WGPUColorTargetState", "writeMask"): "15",                # WGPUColorWriteMask_All
+    ("WGPUDepthStencilState", "stencilReadMask"): "4294967295",
+    ("WGPUDepthStencilState", "stencilWriteMask"): "4294967295",
+    ("WGPUSamplerDescriptor", "lodMaxClamp"): "32.0",
+    ("WGPUSamplerDescriptor", "maxAnisotropy"): "1",
+}
+stypes = dict(n_v for items in enums.values() for n_v in items if n_v[0].startswith("WGPUSType_"))
+def default(struct, field, rhom):
+    if (struct, field) in STANDARD: return STANDARD[(struct, field)]
+    # A struct that goes in a chain says which struct it is.
+    if field == "chain" and "WGPUSType_" + struct[4:] in stypes: return "WGPUChainedStruct(sType: %d)" % int(stypes["WGPUSType_" + struct[4:]], 0)
+    if rhom in ("f32", "f64"): return "0.0"
+    if rhom[0] in "ui" and rhom[1:].isdigit(): return "0"
+    if rhom == "cstr" or rhom.startswith("ptr<") or rhom.startswith("fn("): return "none"
+    return rhom + "()"
+
 out = []
 sizes = []
 out.append("// Flags, which are added together, and the values of each enum.\n")
@@ -154,7 +190,7 @@ for name, fields in structs:
     fs = []
     for f in fields:
         t, n = split(f)
-        fs.append("%s: %s" % (safe(n), ctype(t, True)))
+        fs.append("%s: %s = %s" % (safe(n), ctype(t, True), default(name, n, ctype(t, True))))
     done.add(name)
     one = "pub struct %s { %s }" % (name, ", ".join(fs))
     if len(one) > 110:
@@ -162,7 +198,7 @@ for name, fields in structs:
     out.append(one)
     sizes.append(name)
     if name == "WGPUStringView":
-        out.append("pub struct WGPUStringViewFromC { data: ptr<void>, length: u64 }")
+        out.append("pub struct WGPUStringViewFromC { data: ptr<void> = none, length: u64 = 0 }")
 out.append("\n// Functions.\n")
 for ret, name, args in funcs:
     if name == "wgpuGetProcAddress": continue

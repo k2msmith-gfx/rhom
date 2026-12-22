@@ -246,6 +246,13 @@ pub struct StructDef {
     pub c: Vec<Option<crate::ffi::CType>>,
     /// The struct as C lays it out, worked out when first asked for; or why it cannot be.
     pub layout: std::sync::OnceLock<Result<crate::cstruct::Layout, String>>,
+    /// The default of each field as written, for one that has one. A
+    /// definition with the same fields and other defaults replaces these.
+    pub defaults: std::sync::Mutex<Vec<Option<String>>>,
+    /// For each default, its value if it is written out (`0`, `"mesh"`,
+    /// `none`), or else a function of no arguments that gives it. Set when
+    /// the definition runs.
+    pub thunks: std::sync::Mutex<Vec<crate::value::Value>>,
     /// False once the struct has been defined again with other fields. Values
     /// made before that keep this definition.
     pub current: AtomicBool,
@@ -258,6 +265,7 @@ impl StructDef {
 
     /// The declaration, as `describe` shows it.
     pub fn heading(&self) -> String {
+        let defaults = self.defaults();
         let fields: Vec<String> = self
             .fields
             .iter()
@@ -268,8 +276,24 @@ impl StructDef {
                 _ if *ty == Ty::Any => name.clone(),
                 _ => format!("{name}: {}", ty.name()),
             })
+            .zip(&defaults)
+            .map(|(field, default)| match default {
+                Some(text) => format!("{field} = {text}"),
+                None => field,
+            })
             .collect();
         format!("struct {} {{ {} }}", self.name, fields.join(", "))
+    }
+
+    /// The default of a field, worked out now, if the field has one. It may be an error.
+    pub fn default_value(&self, index: usize) -> Option<crate::value::Value> {
+        self.defaults.lock().unwrap_or_else(|e| e.into_inner()).get(index)?.as_ref()?;
+        let held = self.thunks.lock().unwrap_or_else(|e| e.into_inner()).get(index).copied()?;
+        Some(if held.tag == crate::value::FN { crate::runtime::call(held, &[]) } else { held })
+    }
+
+    pub fn defaults(&self) -> Vec<Option<String>> {
+        self.defaults.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 }
 
