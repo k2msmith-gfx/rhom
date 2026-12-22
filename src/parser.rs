@@ -210,7 +210,7 @@ impl Parser {
             }),
             (Tok::Sym(":"), "`{`") => Some("the body of a block goes between braces: `if x > 0 { ... }`".into()),
             (Tok::Sym("="), "`{`") => Some("`=` assigns; to compare two values write `==`".into()),
-            (Tok::Kw("else"), _) => Some("`else` must follow the `}` of its `if` on the same line: `} else {`".into()),
+            (Tok::Kw("else"), _) => Some("`else` follows the `}` of an `if`; at the prompt each line runs when it is whole, so there write `} else {` on one line".into()),
             (Tok::Sym("="), "end of line" | "end of line or `}`") => {
                 Some("only a name can be assigned to; to compare two values write `==`".into())
             }
@@ -606,6 +606,10 @@ impl Parser {
                 self.next();
                 let cond = Box::new(self.expr()?);
                 let then = Box::new(self.block()?);
+                // `else` may start the next line: no statement can start with it.
+                if *self.peek() == Tok::Newline && matches!(self.toks.get(self.i + 1).map(|t| &t.tok), Some(Tok::Kw("else"))) {
+                    self.next();
+                }
                 let els = if self.eat_kw("else") {
                     Some(Box::new(if self.at_kw("if") { self.primary()? } else { self.block()? }))
                 } else {

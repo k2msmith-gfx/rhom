@@ -1209,6 +1209,12 @@ let t = Node(1, Node(2, Node(3)), Node(4))
     }
 
     #[test]
+    fn else_on_the_next_line() {
+        assert_eq!(run("fn f(x) {\n    if x < 0 {\n        \"neg\"\n    }\n    else if x == 0 {\n        \"zero\"\n    }\n    // a comment between\n    else {\n        \"pos\"\n    }\n}\n(f(-1), f(0), f(3))"), "(\"neg\", \"zero\", \"pos\")");
+        assert!(report("else { 1 }").contains("hint: `else` follows the `}` of an `if`"));
+    }
+
+    #[test]
     fn length_as_a_function() {
         assert_eq!(run("let a = [1, 2, 3]\nfn f(s: str) -> int { s.len() + len(s) }\n(a.len(), len(a), \"héllo\".len(), f(\"ab\"), [4] |> len)"), "(3, 3, 6, 4, 1)");
         assert!(report("\"abc\".chars()").contains("error: `chars` is a part of a str that is read, not a function\n  at test.rhom:1:6"));
@@ -2071,8 +2077,8 @@ let t = Node(1, Node(2, Node(3)), Node(4))
             "error: expected end of line, found `area`\n  at test.rhom:1:5\n  1 | def area(r) { r }\n    |     ^\n  hint: a function is defined with `fn`: `fn name(a, b) { ... }`");
         reports(&mut wrong, "let x = 3\nif x = 3 { 1 }",
             "error: expected `{`, found `=`\n  at test.rhom:2:6\n  2 | if x = 3 { 1 }\n    |      ^\n  hint: `=` assigns; to compare two values write `==`");
-        reports(&mut wrong, "if true { 1 }\nelse { 2 }",
-            "error: expected an expression, found `else`\n  at test.rhom:2:1\n  2 | else { 2 }\n    | ^\n  hint: `else` must follow the `}` of its `if` on the same line: `} else {`");
+        reports(&mut wrong, "let x = 1\nelse { 2 }",
+            "error: expected an expression, found `else`\n  at test.rhom:2:1\n  2 | else { 2 }\n    | ^\n  hint: `else` follows the `}` of an `if`; at the prompt each line runs when it is whole, so there write `} else {` on one line");
         reports(&mut wrong, "let name = \"Ada",
             "error: this string has no closing quote\n  at test.rhom:1:12\n  1 | let name = \"Ada\n    |            ^\n  hint: add `\"` where the text ends; a string cannot continue onto the next line");
         reports(&mut wrong, "let ok = true and false",
