@@ -57,7 +57,7 @@ let out = pixels |> map(brighten(1.2)) |> filter(visible)
 - **Bindings:** `let` is immutable; `var` is the opt-in for mutation. `x += y` is `x = x + y`, and so are `-=`, `*=`, `/=`, `%=` and `++=`; the left side may be a name, a field or an element, as in `a[i] += 1`, and it is read and then written, so what is inside its brackets runs twice.
 - **Functions:** `fn` with a name defines a global function; `fn` without a name is a closure value. Functions are ordinary values that can be stored, passed and returned.
 - **Pipelines:** `a |> f(b)` means `f(a, b)`. `|>` binds more loosely than arithmetic and `++` and more tightly than comparisons, `&&` and `||`, as in Elixir, so `xs |> sum > 3` compares the sum and `a + b |> f` passes the total.
-- **Pattern matching:** `match` destructures tuples, structs, optionals and tagged unions.
+- **Pattern matching:** `match` destructures tuples, structs, optionals and enums (tagged unions).
 - **Data shapes:** tuples `(a, b)`, optionals `T?` with `none`, arrays `[T]`, maps, and tagged unions declared with `enum`.
 
 ### Loops
@@ -232,6 +232,27 @@ let grey = (sky + ground).luminance()
 - **Named values and defaults:** a field may have a default, `struct Rect { x: i32 = 0, y: i32 = 0, w: i32, h: i32 }`. A struct is made from values without names for its first fields, then named ones in any order: `Rect(1, 2, w: 3, h: 4)`, `Rect(w: 3, h: 4)`. A field that is given no value takes its default, which is worked out each time it is needed, so `points: [int] = []` gives every value its own array. Leaving out a field that has no default is an error.
 - **Named arguments:** a function with one definition takes the same: `fn sphere(radius: float, colour = white, shiny = false)` is called as `sphere(2.0)`, `sphere(2.0, shiny: true)` or `sphere(colour: red, radius: 1.0)`. A function whose parameters have defaults has one definition only: a second one in the same text is an error, and one sent later takes the first one's place whatever its parameters. A default cannot use the other parameters. A built-in function with a fixed number of parameters takes names as well, `image(width: 480, height: 320)`; the names are the ones `describe` shows. Functions with several definitions, functions that take any number of values (`print`, `vec3`) and functions without a name take their arguments in order.
 - **Layout:** a struct whose fields are all typed is stored packed, with C layout. Today a struct keeps 16 bytes for each field, and a `vec2`, `vec3`, `vec4`, `quat` or `mat2` field keeps its floats in those 16 bytes rather than in an object of their own, so a struct of vectors is one object on the heap.
+- **Enums:** `enum` declares a type whose values are each one of its kinds:
+
+  ```
+  enum Shape {
+      Circle(radius: float)
+      Rect(w: float, h: float)
+      Empty
+  }
+
+  fn area(s: Shape) -> float {
+      match s {
+          Circle(r) => 3.14159 * r * r
+          Rect(w, h) => w * h
+          Empty => 0.0
+      }
+  }
+  ```
+
+  Each kind is a struct of its own, with fields as a struct has them (types, defaults, named values), so `Circle(2)` makes one and `c.radius` reads it. A kind without fields is one value, written without brackets: `Empty`. The enum's name is a type: a `Circle` can be given where a `Shape` is declared, and a `Shape` where a `Circle` is declared if it is one when the code runs. A field of a `Shape` is read when the code runs, from whichever kind it is. `Shape(...)` is an error that names the kinds. An enum may hold itself: `enum Tree { Leaf, Node(left: Tree, value: int, right: Tree) }`.
+- **Patterns of structs:** `Circle(r)` in a `match` or a `let` fits a value of that kind or struct, and takes its first fields apart with patterns of their own; fewer patterns than fields leave the last fields out. `Empty` alone fits that value. A `match` on a value whose type is an enum, or whose arms name its kinds, must handle every kind or end with an arm that takes anything (`_` or a name); otherwise it is an error before the code runs that names the kinds left out.
+- **Enums in the live image:** an enum defined again with the same kinds and fields keeps its definitions, so the values made before still belong to it. With other kinds or fields it gets new ones: values made before keep the old definitions, as a struct's do, and a kind it no longer has is no longer a name. The kinds are names of the module, like structs: another module imports them by name, `import geo { Shape, Circle }`, or writes `geo.Circle(2)`; a pattern names a kind without the module.
 - **Methods:** a function may have several definitions that differ by the number or the types of their parameters. A call picks the most specific definition for all its arguments. The return type does not distinguish two definitions.
 - **Adding and replacing:** a definition with the same parameter types as an existing one replaces it; any other combination adds a case.
 - **Call sugar:** `x.f(y)` means `f(x, y)`, so any function whose first parameter is a struct reads as a method of it. When no function `f` is defined and x has a field `f`, it calls the function the field holds instead, so `button.on_click(e)` works for `struct Button { on_click }`. `(x.f)(y)` always calls the field.

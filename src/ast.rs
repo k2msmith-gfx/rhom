@@ -43,6 +43,8 @@ pub enum ExprKind {
     Return(Option<Box<Expr>>),
     // The rest are only forms at the top level of a file or at the prompt.
     Struct(Box<StructDecl>),
+    /// `enum Shape { Circle(r: float), Empty }`
+    Enum(Box<EnumDecl>),
     /// `pub` before a definition: other modules may use the name.
     Pub(Box<Expr>),
     /// `import a.b`, `import a.b as c`, `import a.b { x, y }`
@@ -88,6 +90,17 @@ pub struct StructDecl {
     pub fields: Vec<Param>,
 }
 
+/// An enum: a type whose values are each one of its kinds, the variants.
+/// Each variant is a struct of its own.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EnumDecl {
+    pub name: String,
+    /// What the `///` lines before it say.
+    pub doc: Option<String>,
+    /// Each with where it is written. One with no fields is a single value, such as `Empty`.
+    pub variants: Vec<(StructDecl, Pos)>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct FnDef {
     pub name: Option<String>,
@@ -129,6 +142,8 @@ pub enum Pattern {
     /// A literal: number, string, bool or `none`.
     Literal(Box<Expr>),
     Tuple(Vec<Pattern>),
+    /// `Circle(r)`: a struct, or a variant of an enum, with patterns for its first fields.
+    Struct(String, Vec<Pattern>),
 }
 
 impl std::fmt::Display for Type {

@@ -124,7 +124,7 @@ fn defined_names(form: &Expr) -> Vec<String> {
     fn bound(pattern: &Pattern, out: &mut Vec<String>) {
         match pattern {
             Pattern::Bind(name) => out.push(name.clone()),
-            Pattern::Tuple(parts) => parts.iter().for_each(|p| bound(p, out)),
+            Pattern::Tuple(parts) | Pattern::Struct(_, parts) => parts.iter().for_each(|p| bound(p, out)),
             Pattern::Wildcard | Pattern::Literal(_) => {}
         }
     }
@@ -132,6 +132,10 @@ fn defined_names(form: &Expr) -> Vec<String> {
     match &bare(form).kind {
         ExprKind::Fn(def) => names.extend(def.name.clone()),
         ExprKind::Struct(decl) => names.push(decl.name.clone()),
+        ExprKind::Enum(decl) => {
+            names.push(decl.name.clone());
+            names.extend(decl.variants.iter().map(|(v, _)| v.name.clone()));
+        }
         ExprKind::Extern(decl) => names.push(decl.name.clone()),
         ExprKind::Let { pattern, .. } => bound(pattern, &mut names),
         _ => {}
@@ -614,6 +618,7 @@ impl Image {
         Ok(match &bare(form).kind {
             ExprKind::Fn(def) if def.name.is_some() => def.name.clone(),
             ExprKind::Struct(decl) => Some(decl.name.clone()),
+            ExprKind::Enum(decl) => Some(decl.name.clone()),
             ExprKind::Let { .. } | ExprKind::Assign { .. } => None,
             _ if v.tag == NONE => None,
             _ => Some(v.repr()),
@@ -1215,6 +1220,41 @@ let t = Node(1, Node(2, Node(3)), Node(4))
         assert_eq!(run(src), "(10, 30, 20, 3, \"called\", \"ok\")");
         assert!(report("struct S { f = 3 }\nS().f(1)").contains("error: this is an int, and only a function can be called"));
         assert!(report("struct S { g }\nS(1).nothing(2)").contains("error: `nothing` is not defined"));
+    }
+
+    #[test]
+    fn enums() {
+        let shape = "enum Shape {\n    Circle(radius: float)\n    Rect(w: float, h: float)\n    Empty\n}\n";
+        let area = "fn area(s: Shape) -> float {\n    match s {\n        Circle(r) => 3.0 * r * r\n        Rect(w, h) => w * h\n        Empty => 0.0\n    }\n}\n";
+        assert_eq!(run(&format!("{shape}{area}(area(Circle(1)), area(Rect(2, 3)), area(Empty), Empty, Circle(2), Rect(1, 2) == Rect(1, 2))")), "(3.0, 6.0, 0.0, Empty, Circle(2.0), true)");
+        // An enum that holds itself, kinds in an array, and a field read when the kind is found at run time.
+        let tree = "enum Tree { Leaf, Node(left: Tree, value: int, right: Tree) }\nfn sum(t: Tree) -> int {\n    match t {\n        Leaf => 0\n        Node(l, v, r) => sum(l) + v + sum(r)\n    }\n}\n";
+        assert_eq!(run(&format!("{tree}sum(Node(Node(Leaf, 1, Leaf), 2, Node(Leaf, 3, Leaf)))")), "6");
+        assert_eq!(run(&format!("{shape}var all: [Shape] = [Empty]\npush(all, Circle(3))\nlet s: Shape = Rect(1, 2)\n(all, s.w, Empty())")), "([Empty, Circle(3.0)], 1.0, Empty)");
+        // A struct is taken apart by a pattern too.
+        assert_eq!(run("struct P { x: int, y: int }\nlet P(a, b) = P(1, 2)\nmatch P(3, 4) { P(x) => x }"), "3");
+        assert!(report(&format!("{shape}fn area(s: Shape) -> float {{\n    match s {{\n        Circle(r) => r\n    }}\n}}"))
+            .contains("error: this `match` does not handle every kind of `Shape`: `Rect` and `Empty` are missing\n  at test.rhom:7:5\n  7 |     match s {\n    |     ^\n  hint: add an arm for each, as in `Rect(w, h) => ...`, or end with `_ => ...` for the rest"));
+        assert!(report(&format!("{shape}Shape(1)")).contains("error: `Shape` is an enum, so a value of it is one of its kinds\n  at test.rhom:6:1\n  6 | Shape(1)\n    | ^\n  hint: make one of them: `Circle(...)`, `Rect(...)` or `Empty`"));
+        assert!(report(&format!("{shape}fn f(s: Shape) {{ s }}\nf(3)")).contains("error: argument 1 of `f` must be a Shape, but this is an int"));
+        assert!(report(&format!("{shape}match Circle(1.0) {{ Circle(r, q) => r }}")).contains("error: `Circle` has 1 field, but this pattern has 2 parts"));
+        assert!(report("enum Colour { }").contains("error: `enum Colour` has no kinds"));
+        assert!(report("enum Colour { Red, Red }").contains("error: `Red` is named twice in `enum Colour`"));
+        assert!(report("enum Colour { Red { x: int } }").contains("hint: the fields of a kind of enum go between brackets: `Red(x: float, y: float)`"));
+    }
+
+    #[test]
+    fn enums_defined_again() {
+        let (_turn, image) = image();
+        let shape = "enum Shape { Circle(r: float), Empty }";
+        result(&image, &format!("{shape}\nlet a = Circle(2.0)\nfn area(s: Shape) -> float {{\n    match s {{\n        Circle(r) => r * r\n        Empty => 0.0\n    }}\n}}"));
+        // The same kinds: values made before are still of the enum.
+        result(&image, shape);
+        assert_eq!(result(&image, "area(a)"), "4.0");
+        // Other kinds: values made before keep the old definition, and a kind that went is no longer a name.
+        result(&image, "enum Shape { Square(side: float), Empty }");
+        assert_eq!(result(&image, "match a { Circle(r) => r\n _ => -1 }"), "error: `Circle` is not a struct or a kind of an enum");
+        assert_eq!(result(&image, "fn side(s: Shape) -> float {\n    match s {\n        Square(x) => x\n        Empty => 0.0\n    }\n}\nside(Square(3))"), "3.0");
     }
 
     #[test]
@@ -1868,7 +1908,7 @@ let t = Node(1, Node(2, Node(3)), Node(4))
             ("fn f(v: shapes.Vec2) { v }", "error: `shapes` is not a module imported here\n  at test.rhom:1:6\n  1 | fn f(v: shapes.Vec2) { v }\n    |      ^\n  hint: import the module at the top of the file; then `shapes.Vec2` names its type"),
             ("let size = 1\nimport scene.geometry { size }", "error: this module already defines `size`\n  at test.rhom:2:25\n  2 | import scene.geometry { size }\n    |                         ^\n  hint: import `scene.geometry` without the braces and write `geometry.size`"),
             ("fn f() {\n    import scene.geometry\n}", "error: an `import` can only be at the top level of a file, not inside a function or a block\n  at test.rhom:2:5\n  2 |     import scene.geometry\n    |     ^\n  hint: put the imports at the top of the file"),
-            ("pub 3", "error: expected `fn`, `struct`, `let`, `var` or `extern fn`, found `3`\n  at test.rhom:1:5\n  1 | pub 3\n    |     ^\n  hint: `pub` goes before a definition, to let other modules use it: `pub fn area(r) { ... }`"),
+            ("pub 3", "error: expected `fn`, `struct`, `enum`, `let`, `var` or `extern fn`, found `3`\n  at test.rhom:1:5\n  1 | pub 3\n    |     ^\n  hint: `pub` goes before a definition, to let other modules use it: `pub fn area(r) { ... }`"),
             ("reload nowhere", "error: the module `nowhere` was not loaded from a file, so it cannot be reloaded\n  at test.rhom:1:1\n  1 | reload nowhere\n    | ^"),
         ] {
             let actual = match image.eval_in(src, "test.rhom", "app") {
@@ -2189,7 +2229,7 @@ let t = Node(1, Node(2, Node(3)), Node(4))
         reports(&mut wrong, "fn area(r: float) -> float { r * r }\nlet size = \"big\"\nprint(area(size))",
             "error: argument 1 of `area` must be a float, but this is a str\n  at test.rhom:3:12\n  3 | print(area(size))\n    |            ^\n  note: `area` is defined as `fn area(r: float) -> float`\n  hint: to read a number from text use `int(...)` or `float(...)`");
         reports(&mut wrong, "fn area(r: float) -> float { r * r }\nlet f = area\nf(none)",
-            "error: parameter `r` of `area` must be a float, but this is none\n  at test.rhom:3:1\n  3 | f(none)\n    | ^\n  note: `area` is defined as `fn area(r: float) -> float`\n  hint: the value is `none`: perhaps a function ended without giving a value, or an `if` has no `else`");
+            "error: parameter `r` of `area` must be a float, but this is none\n  at test.rhom:3:1\n  3 | f(none)\n    | ^\n  note: `area` is defined as `fn area(r: float) -> float`\n  hint: the value is `none`: perhaps a map has no such key, a function ended without giving a value, or an `if` has no `else`");
         reports(&mut wrong, "fn area(w, h) { w * h }\nlet a = area(3)",
             "error: `area` takes 2 arguments, but this call gives it 1\n  at test.rhom:2:9\n  2 | let a = area(3)\n    |         ^\n  note: `area` is defined as `fn area(w, h)`");
         reports(&mut wrong, "let n = 5\nn(2)",
@@ -2451,7 +2491,7 @@ let t = Node(1, Node(2, Node(3)), Node(4))
             ("fn f(x: i32) { x }", "error: `i32` is a type for an `extern fn` or a field of a struct only\n  at test.rhom:7:6\n  7 | fn f(x: i32) { x }\n    |      ^\n  hint: here write `int`: Rhom has one kind of int, and `i32` says how C stores it"),
             ("fn f(x: f32) { x }", "error: `f32` is a type for an `extern fn` or a field of a struct only\n  at test.rhom:7:6\n  7 | fn f(x: f32) { x }\n    |      ^\n  hint: here write `float`: Rhom has one kind of float, and `f32` says how C stores it"),
             ("extern fn sqrtf(v: vec3) -> f32", "error: `vec3` cannot be passed to C by itself yet\n  at test.rhom:7:17\n  7 | extern fn sqrtf(v: vec3) -> f32\n    |                 ^\n  hint: declare the parameter `ptr<f32>` and give the vector or matrix: C then gets the address of its floats; or put it in a struct"),
-            ("pub extern ffs(n: i32) -> i32", "error: expected `fn`, `struct`, `let`, `var` or `extern fn`, found `extern`\n  at test.rhom:7:5\n  7 | pub extern ffs(n: i32) -> i32\n    |     ^\n  hint: `pub` goes before a definition, to let other modules use it: `pub fn area(r) { ... }`"),
+            ("pub extern ffs(n: i32) -> i32", "error: expected `fn`, `struct`, `enum`, `let`, `var` or `extern fn`, found `extern`\n  at test.rhom:7:5\n  7 | pub extern ffs(n: i32) -> i32\n    |     ^\n  hint: `pub` goes before a definition, to let other modules use it: `pub fn area(r) { ... }`"),
         ] {
             reports(&mut wrong, &format!("{small}{src}"), expected);
         }

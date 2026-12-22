@@ -200,8 +200,8 @@ impl Ty {
         match self {
             Ty::Any => Some(0),
             Ty::Float if v.tag == value::INT => Some(1),
-            Ty::Struct(def) => (v.tag == value::STRUCT && std::ptr::eq(v.as_struct().def, def)).then_some(2),
-            Ty::Maybe(def) => (v.tag == value::NONE || (v.tag == value::STRUCT && std::ptr::eq(v.as_struct().def, def))).then_some(2),
+            Ty::Struct(def) => (v.tag == value::STRUCT && def.admits(v.as_struct().def)).then_some(2),
+            Ty::Maybe(def) => (v.tag == value::NONE || (v.tag == value::STRUCT && def.admits(v.as_struct().def))).then_some(2),
             Ty::Array(elem) => (v.tag == value::ARRAY && std::ptr::eq(v.as_array().elem, elem)).then_some(2),
             Ty::Map(types) => (v.tag == value::MAP && std::ptr::eq(v.as_map().types, types)).then_some(2),
             ty => (v.tag == ty.tag()).then_some(2),
@@ -217,6 +217,10 @@ impl Ty {
             // A `Node` is always a `Node?`; a `Node?` is a `Node` unless it is none.
             (Ty::Maybe(a), Ty::Struct(b)) if std::ptr::eq(a, b) => Fit::Yes(1),
             (Ty::Struct(a), Ty::Maybe(b)) if std::ptr::eq(a, b) => Fit::Maybe,
+            // A `Circle` is a `Shape`; a `Shape` may be a `Circle`.
+            (Ty::Struct(a) | Ty::Maybe(a), Ty::Struct(b)) if a.admits(b) => Fit::Yes(1),
+            (Ty::Maybe(a), Ty::Maybe(b)) if a.admits(b) => Fit::Yes(1),
+            (Ty::Struct(a) | Ty::Maybe(a), Ty::Struct(b) | Ty::Maybe(b)) if b.admits(a) => Fit::Maybe,
             (param, arg) if param == arg => Fit::Yes(2),
             _ => Fit::No,
         }
@@ -364,12 +368,31 @@ pub struct StructDef {
     /// False once the struct has been defined again with other fields. Values
     /// made before that keep this definition.
     pub current: AtomicBool,
+    /// An enum, not a struct: it has no fields and no values of its own, and
+    /// a value of any of its `variants` is one of it.
+    pub enumeration: bool,
+    /// For an enum, its kinds, each a struct; set once its declaration has been read.
+    pub variants: Late<Vec<&'static StructDef>>,
+    /// For a kind of an enum, the enum.
+    pub owner: std::sync::OnceLock<&'static StructDef>,
 }
 
 impl StructDef {
     /// A struct whose fields are set later.
     pub fn new(name: &str, module: &str) -> &'static StructDef {
-        Box::leak(Box::new(StructDef {
+        Box::leak(Box::new(Self::fresh(name, module)))
+    }
+
+    /// An enum whose kinds are set later.
+    pub fn new_enum(name: &str, module: &str) -> &'static StructDef {
+        let def = Box::leak(Box::new(StructDef { enumeration: true, ..Self::fresh(name, module) }));
+        def.fields.set(Vec::new());
+        def.c.set(Vec::new());
+        def
+    }
+
+    fn fresh(name: &str, module: &str) -> StructDef {
+        StructDef {
             name: name.to_string(),
             module: module.to_string(),
             fields: Late::new(),
@@ -379,7 +402,21 @@ impl StructDef {
             docs: Default::default(),
             thunks: Default::default(),
             current: AtomicBool::new(true),
-        }))
+            enumeration: false,
+            variants: Late::new(),
+            owner: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// Whether a value of `other` is a value of this type: the same struct,
+    /// or a kind of this enum.
+    pub fn admits(&self, other: &StructDef) -> bool {
+        std::ptr::eq(self, other) || (self.enumeration && other.owner.get().is_some_and(|o| std::ptr::eq(*o, self)))
+    }
+
+    /// A kind of an enum with no fields, such as `Empty`: a single value, written without brackets.
+    pub fn unit(&self) -> bool {
+        self.owner.get().is_some() && self.fields.is_empty()
     }
 
     pub fn field(&self, name: &str) -> Option<usize> {
@@ -388,6 +425,22 @@ impl StructDef {
 
     /// The declaration, as `describe` shows it.
     pub fn heading(&self) -> String {
+        if self.enumeration {
+            let kinds: Vec<String> = self.variants.iter().map(|v| v.kind_heading()).collect();
+            return format!("enum {} {{ {} }}", self.name, kinds.join(", "));
+        }
+        if let Some(owner) = self.owner.get() {
+            return owner.heading();
+        }
+        format!("struct {} {{ {} }}", self.name, self.field_headings().join(", "))
+    }
+
+    /// A kind of an enum as its declaration writes it: `Circle(r: float)`, or `Empty`.
+    fn kind_heading(&self) -> String {
+        if self.fields.is_empty() { self.name.clone() } else { format!("{}({})", self.name, self.field_headings().join(", ")) }
+    }
+
+    fn field_headings(&self) -> Vec<String> {
         let defaults = self.defaults();
         let fields: Vec<String> = self
             .fields
@@ -405,7 +458,7 @@ impl StructDef {
                 None => field,
             })
             .collect();
-        format!("struct {} {{ {} }}", self.name, fields.join(", "))
+        fields
     }
 
     /// What the `///` lines say about the struct, then a line for each field they describe.

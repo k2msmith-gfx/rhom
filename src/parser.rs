@@ -318,8 +318,8 @@ impl Parser {
                 let inner = self.top_level()?.expect("an `extern fn` starts here");
                 return Ok(Some(Expr { kind: ExprKind::Pub(Box::new(inner)), pos }));
             }
-            if !(self.at_kw("fn") || self.at_kw("struct") || self.at_kw("let") || self.at_kw("var")) {
-                return self.unexpected::<Option<Expr>>("`fn`, `struct`, `let`, `var` or `extern fn`").map_err(|d| d.hint("`pub` goes before a definition, to let other modules use it: `pub fn area(r) { ... }`"));
+            if !(self.at_kw("fn") || self.at_kw("struct") || self.at_kw("enum") || self.at_kw("let") || self.at_kw("var")) {
+                return self.unexpected::<Option<Expr>>("`fn`, `struct`, `enum`, `let`, `var` or `extern fn`").map_err(|d| d.hint("`pub` goes before a definition, to let other modules use it: `pub fn area(r) { ... }`"));
             }
             let inner = self.statement()?;
             if matches!(&inner.kind, ExprKind::Fn(def) if def.name.is_none()) {
@@ -332,7 +332,12 @@ impl Parser {
                 return self.unexpected::<Option<Expr>>("`{`").map_err(|d| d.hint(format!("the fields of a struct go between braces: `struct {name} {{ x: float, y: float }}`")));
             }
             self.expect("{")?;
-            let mut fields = Vec::new();
+            let fields = self.fields("}")?;
+            ExprKind::Struct(Box::new(StructDecl { name, doc: None, fields }))
+        } else if self.eat_kw("enum") {
+            let name = self.ident()?;
+            self.expect("{")?;
+            let mut variants: Vec<(StructDecl, Pos)> = Vec::new();
             loop {
                 self.skip_newlines();
                 if self.eat("}") {
@@ -340,16 +345,25 @@ impl Parser {
                 }
                 let pos = self.pos();
                 let doc = self.docs.get(&self.i).cloned();
-                let field = self.ident()?;
-                let ty = if self.eat(":") { Some(self.ty()?) } else { None };
-                let default = if self.eat("=") { Some(self.expr()?) } else { None };
-                fields.push(Param { name: field, pos, mutable: false, ty, default, doc });
-                // Fields are separated by commas, by line ends, or by both.
+                let variant = self.ident()?;
+                if self.at("{") {
+                    return self.unexpected::<Option<Expr>>("`(`, `,` or a line end")
+                        .map_err(|d| d.hint(format!("the fields of a kind of enum go between brackets: `{variant}(x: float, y: float)`")));
+                }
+                let fields = if self.eat("(") { self.fields(")")? } else { Vec::new() };
+                if variants.iter().any(|(v, _)| v.name == variant) {
+                    return Err(Diagnostic::new(format!("`{variant}` is named twice in `enum {name}`"), pos).hint("give each kind its own name"));
+                }
+                variants.push((StructDecl { name: variant, doc, fields }, pos));
+                // Kinds are separated by commas, by line ends, or by both.
                 if !self.eat(",") && !self.at("}") && *self.peek() != Tok::Newline {
                     return self.unexpected("`,` or `}`");
                 }
             }
-            ExprKind::Struct(Box::new(StructDecl { name, doc: None, fields }))
+            if variants.is_empty() {
+                return Err(Diagnostic::new(format!("`enum {name}` has no kinds"), pos).hint(format!("list the kinds it can be between the braces: `enum {name} {{ Red, Green, Blue }}`")));
+            }
+            ExprKind::Enum(Box::new(EnumDecl { name, doc: None, variants }))
         } else if self.eat_kw("import") {
             let module = self.module_path()?;
             let alias = if matches!(self.peek(), Tok::Ident(s) if s == "as") {
@@ -434,6 +448,28 @@ impl Parser {
         Ok(Some(Expr { kind, pos }))
     }
 
+    /// The fields of a struct or of a kind of enum, up to `close`: each a
+    /// name, perhaps a type and a default, separated by commas, by line
+    /// ends, or by both.
+    fn fields(&mut self, close: &str) -> R<Vec<Param>> {
+        let mut fields = Vec::new();
+        loop {
+            self.skip_newlines();
+            if self.eat(close) {
+                return Ok(fields);
+            }
+            let pos = self.pos();
+            let doc = self.docs.get(&self.i).cloned();
+            let field = self.ident()?;
+            let ty = if self.eat(":") { Some(self.ty()?) } else { None };
+            let default = if self.eat("=") { Some(self.expr()?) } else { None };
+            fields.push(Param { name: field, pos, mutable: false, ty, default, doc });
+            if !self.eat(",") && !self.at(close) && *self.peek() != Tok::Newline {
+                return self.unexpected(&format!("`,` or `{close}`"));
+            }
+        }
+    }
+
     fn statement(&mut self) -> R<Expr> {
         let doc = self.docs.get(&self.i).cloned();
         let mut form = self.plain_statement()?;
@@ -446,6 +482,7 @@ impl Parser {
             match inner {
                 ExprKind::Fn(def) if def.name.is_some() => def.doc = Some(doc),
                 ExprKind::Struct(decl) => decl.doc = Some(doc),
+                ExprKind::Enum(decl) => decl.doc = Some(doc),
                 ExprKind::Extern(decl) => decl.doc = Some(doc),
                 _ => {}
             }
@@ -840,6 +877,10 @@ impl Parser {
 
     fn pattern(&mut self) -> R<Pattern> {
         let pos = self.pos();
+        // At the end of the input there is no token to step back over below, and the input is not finished.
+        if *self.peek() == Tok::Eof {
+            return self.unexpected("a pattern");
+        }
         let literal = |kind| Ok(Pattern::Literal(Box::new(Expr { kind, pos })));
         if self.eat("(") {
             return Ok(Pattern::Tuple(self.list(")", Self::pattern)?));
@@ -857,6 +898,7 @@ impl Parser {
             Tok::Kw("false") => literal(ExprKind::Bool(false)),
             Tok::Kw("none") => literal(ExprKind::None),
             Tok::Ident(s) if s == "_" => Ok(Pattern::Wildcard),
+            Tok::Ident(s) if self.eat("(") => Ok(Pattern::Struct(s, self.list(")", Self::pattern)?)),
             Tok::Ident(s) => Ok(Pattern::Bind(s)),
             _ => {
                 self.i -= 1;
@@ -939,7 +981,7 @@ fn fill(var a: [float], v: float) { a }
 
     #[test]
     fn incomplete_input_is_distinguished_from_errors() {
-        for src in ["fn area(r) {", "let x = 1 +", "f(1,", "[1, 2"] {
+        for src in ["fn area(r) {", "let x = 1 +", "f(1,", "[1, 2", "match x { 1 => 2\n", "match s {\n    Circle(r) => r\n"] {
             assert!(parse(src).unwrap_err().incomplete, "{src}");
         }
         for src in ["let = 3", "f(1))", "1 = 2", "fn f() { a b }"] {

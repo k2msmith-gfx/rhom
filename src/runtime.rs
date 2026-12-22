@@ -756,7 +756,7 @@ pub extern "C" fn rhom_none_field(name: *const String, def: *const StructDef, at
 
 /// Whether a value is an instance of a struct, in `bits`.
 pub extern "C" fn rhom_instance(v: Value, def: *const StructDef) -> Value {
-    Value { tag: NONE, bits: (v.tag == STRUCT && std::ptr::eq(v.as_struct().def, def)) as u64 }
+    Value { tag: NONE, bits: (v.tag == STRUCT && unsafe { &*def }.admits(v.as_struct().def)) as u64 }
 }
 
 /// A value of the wrong type came back where compiled code relies on the
@@ -786,12 +786,16 @@ pub fn expected(what: &str, want: Kind, found: Kind) -> (String, Option<String>)
             want.name()
         )),
         (STRUCT, STRUCT) if stale(found) => Some(format!("`{0}` was defined again after this value was made; make the value again", found.name())),
-        (_, NONE) => Some("the value is `none`: perhaps a function ended without giving a value, or an `if` has no `else`".into()),
+        (_, NONE) => Some("the value is `none`: perhaps a map has no such key, a function ended without giving a value, or an `if` has no `else`".into()),
         (INT, FLOAT) => Some("a float is not turned into an int automatically; `int(...)` drops the part after the point".into()),
         (INT | FLOAT, STR) => Some("to read a number from text use `int(...)` or `float(...)`".into()),
         (STR, _) => Some("turn the value into text with `str(...)`".into()),
         (BOOL, INT | FLOAT) => Some("compare the number with something, for example `n != 0`".into()),
         (_, FN) => Some("this is a function itself; to use its result, call it: `name(...)`".into()),
+        (STRUCT, _) if want.def.is_some_and(|d| d.enumeration) => Some(enum_made(want.def.unwrap()).1),
+        (STRUCT, STRUCT) if found.def.is_some_and(|d| d.owner.get().is_some()) => {
+            Some(format!("`{0}` is a kind of `{1}`, which is not a {2}", found.name(), found.def.unwrap().owner.get().unwrap().name, want.name()))
+        }
         (STRUCT, _) => Some(format!("make one with `{}(...)`", want.name())),
         (ARRAY, ARRAY) if found.elem.is_some_and(|e| *e == Ty::Any) => Some(format!(
             "this array can hold values of any type; make it with `{0}()` and `push`, or `{0}(n, value)`, so that it holds only {1} values",
@@ -1136,6 +1140,10 @@ unsafe extern "C" fn construct(c: *const Closure, argc: u64, argv: *const Value)
 /// Make a struct from values in the order written: unnamed ones for the
 /// first fields, then named ones. A field given no value takes its default.
 fn make(def: &'static StructDef, args: &[Value], names: &[Option<String>], at: u64) -> Value {
+    if def.enumeration {
+        let (msg, hint) = enum_made(def);
+        return raise(Raised { msg, at: at & POSITION, hint: Some(hint), callee: Some(def.name.clone()), ..Raised::default() });
+    }
     let wrong = |msg: String, hint: Option<String>| raise(Raised { msg, at: at & POSITION, hint, callee: Some(def.name.clone()), ..Raised::default() });
     let mut given: Vec<Option<Value>> = vec![None; def.fields.len()];
     let unnamed = names.iter().take_while(|n| n.is_none()).count();
@@ -1254,6 +1262,38 @@ pub extern "C" fn rhom_define_struct(def: *const StructDef, global: *const Globa
     let inner = Value { tag: NONE, bits: def as *const StructDef as u64 };
     unsafe { &*global }.set(Value::function(construct, def.fields.len() as u64, Some(&def.name), vec![inner]));
     Value::NONE
+}
+
+/// A kind of an enum with no fields: its name holds its one value.
+pub extern "C" fn rhom_define_unit(def: *const StructDef, global: *const Global) -> Value {
+    let def: &'static StructDef = unsafe { &*def };
+    unsafe { &*global }.set(Value::structure(def, Vec::new()));
+    Value::NONE
+}
+
+/// An enum's name: a type, which makes no value itself.
+pub extern "C" fn rhom_define_enum(def: *const StructDef, global: *const Global) -> Value {
+    let def: &'static StructDef = unsafe { &*def };
+    let inner = Value { tag: NONE, bits: def as *const StructDef as u64 };
+    unsafe { &*global }.set(Value::function(no_value_of_enum, VARIADIC, Some(&def.name), vec![inner]));
+    Value::NONE
+}
+
+unsafe extern "C" fn no_value_of_enum(c: *const Closure, _: u64, _: *const Value) -> Value {
+    let def: &'static StructDef = &*((*(*c).captures).bits as *const StructDef);
+    let (msg, hint) = enum_made(def);
+    raise(Raised { msg, hint: Some(hint), callee: Some(def.name.clone()), ..Raised::default() })
+}
+
+/// The message and hint for trying to make a value of an enum itself.
+pub fn enum_made(def: &StructDef) -> (String, String) {
+    let kinds: Vec<String> = def.variants.iter().map(|v| if v.fields.is_empty() { format!("`{}`", v.name) } else { format!("`{}(...)`", v.name) }).collect();
+    let list = match kinds.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+        None => String::new(),
+    };
+    (format!("`{}` is an enum, so a value of it is one of its kinds", def.name), format!("make one of them: {list}"))
 }
 
 /// Make a struct from values the compiler has already checked.

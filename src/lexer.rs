@@ -43,7 +43,7 @@ pub struct Lexed {
 
 const KEYWORDS: &[&str] = &[
     "let", "var", "fn", "if", "else", "match", "while", "loop", "for", "in", "break", "continue",
-    "return", "true", "false", "none", "struct", "import", "pub",
+    "return", "true", "false", "none", "struct", "enum", "import", "pub",
 ];
 
 /// The operators that, at the start of a line, continue the line before.

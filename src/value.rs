@@ -280,6 +280,8 @@ impl Value {
                 if items.len() == 1 { format!("({},)", items[0]) } else { format!("({})", items.join(", ")) }
             }
             // A struct is shown as the call that makes it.
+            // A kind of an enum with no fields is shown by its name.
+            STRUCT if self.as_struct().def.unit() => self.as_struct().def.name.clone(),
             STRUCT => {
                 let items: Vec<String> = self.fields().iter().map(Value::repr).collect();
                 format!("{}({})", self.as_struct().def.name, items.join(", "))

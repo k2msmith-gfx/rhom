@@ -123,11 +123,19 @@ impl Globals {
                 ExprKind::Pub(inner) => inner,
                 _ => form,
             };
-            if let ExprKind::Struct(decl) = &form.kind {
-                let key = (module.to_string(), decl.name.clone());
-                if self.get(module, &decl.name).and_then(|g| g.strukt).is_none() && !self.ahead.contains_key(&key) {
-                    self.ahead.insert(key, StructDef::new(&decl.name, module));
+            let mut expect = |name: &str, make: fn(&str, &str) -> &'static StructDef| {
+                let key = (module.to_string(), name.to_string());
+                if self.get(module, name).and_then(|g| g.strukt).is_none() && !self.ahead.contains_key(&key) {
+                    self.ahead.insert(key, make(name, module));
                 }
+            };
+            match &form.kind {
+                ExprKind::Struct(decl) => expect(&decl.name, StructDef::new),
+                ExprKind::Enum(decl) => {
+                    expect(&decl.name, StructDef::new_enum);
+                    decl.variants.iter().for_each(|(v, _)| expect(&v.name, StructDef::new));
+                }
+                _ => {}
             }
         }
     }
@@ -442,7 +450,8 @@ impl<'c, 'g> Codegen<'c, 'g> {
         let found = self.globals.get(&module, name).and_then(|g| g.strukt);
         // A field may name a struct that the same text declares further on.
         let ahead = || self.defining.and_then(|_| self.globals.ahead.get(&(self.home.clone(), name.to_string())).copied());
-        Ok(found.or_else(ahead))
+        // While a declaration is read, a name it declares means the new definition.
+        Ok(ahead().or(found))
     }
 
     /// The type an annotation names.
@@ -929,6 +938,10 @@ impl<'c, 'g> Codegen<'c, 'g> {
             (Ty::Int, Ty::Float) => Ok(self.b.build_signed_int_to_float(tv.v.into_int_value(), self.f64t, "f")?.into()),
             // A `Node` is a `Node?` as it is; a `Node?` is a `Node` once it is known not to be none.
             (Ty::Struct(a), Ty::Maybe(b)) if std::ptr::eq(a, b) => Ok(tv.v),
+            // A `Circle` is a `Shape` as it is.
+            (Ty::Struct(a), Ty::Struct(b) | Ty::Maybe(b)) | (Ty::Maybe(a), Ty::Maybe(b)) if b.admits(a) => Ok(tv.v),
+            // A `Shape` is a `Circle` only if the code finds it is one when it runs.
+            (Ty::Struct(a) | Ty::Maybe(a), Ty::Struct(b) | Ty::Maybe(b)) if !std::ptr::eq(a, b) && a.admits(b) => self.coerce(any(self.boxed(tv)?), to, what, pos),
             (Ty::Maybe(a), Ty::Struct(b)) if std::ptr::eq(a, b) => {
                 let bits = tv.v.into_int_value();
                 let fine = self.b.build_int_compare(IntPredicate::NE, bits, self.int(0), "not_none")?;
@@ -1236,6 +1249,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
             }
             ExprKind::Fn(def) if top && def.name.is_some() => self.define(def, body.pos)?,
             ExprKind::Struct(decl) if top => self.define_struct(decl)?,
+            ExprKind::Enum(decl) if top => self.define_enum(decl, body.pos)?,
             _ => self.expr(body)?,
         };
         let result = self.coerce(result, rty, &format!("the result of {shown}"), body.pos)?;
@@ -1496,7 +1510,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
         Ok(match CType::from_type(ty, &structs) {
             // C cannot hold a struct inside itself.
             // Nor can it lay out a struct whose fields are not known yet.
-            Ok(CType::Struct(def)) if self.defining.is_some_and(|d| std::ptr::eq(d, def.0)) || !def.0.fields.is_set() => (Ty::Struct(def.0), None),
+            Ok(CType::Struct(def)) if self.defining.is_some_and(|d| std::ptr::eq(d, def.0)) || !def.0.fields.is_set() || def.0.enumeration || def.0.owner.get().is_some() => (Ty::Struct(def.0), None),
             Ok(c @ (CType::CStr | CType::Ptr(_) | CType::Callback(_))) => (Ty::Any, Some(c)),
             Ok(c @ (CType::F32 | CType::F64)) => (Ty::Float, Some(c)),
             Ok(CType::Bool) => (Ty::Bool, Some(CType::Bool)),
@@ -1513,7 +1527,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
         // A field may be of the struct's own type. Read against the old
         // definition first: the same fields as before, and values made
         // earlier still belong to the struct.
-        let def = match old {
+        let def = match old.filter(|d| !d.enumeration && d.owner.get().is_none()) {
             Some(old) if self.struct_fields(decl, old)? == (old.fields.clone(), old.c.clone()) => old,
             _ => {
                 if let Some(old) = old {
@@ -1521,7 +1535,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 }
                 // A struct declared earlier in the same text may have named this one already.
                 let key = (self.home.clone(), decl.name.clone());
-                let made = self.globals.ahead.get(&key).copied().unwrap_or_else(|| StructDef::new(&decl.name, &self.home));
+                let made = self.globals.ahead.get(&key).copied().filter(|d| !d.enumeration && !d.fields.is_set()).unwrap_or_else(|| StructDef::new(&decl.name, &self.home));
                 let (fields, c) = self.struct_fields(decl, made)?;
                 self.globals.ahead.remove(&key);
                 made.fields.set(fields);
@@ -1529,6 +1543,13 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 made
             }
         };
+        self.publish_struct(decl, def)?;
+        Ok(self.none())
+    }
+
+    /// Give a struct, or a kind of an enum, its name: the function that makes
+    /// one, with the defaults of its fields and what its `///` lines say.
+    fn publish_struct(&mut self, decl: &StructDecl, def: &'static StructDef) -> R<&'static Global> {
         // What a field holds when a value is made without it.
         let thunks = self.default_values(&decl.fields)?;
         let texts: Vec<Option<String>> = decl.fields.iter().map(|f| f.default.as_ref().map(Expr::shown)).collect();
@@ -1544,6 +1565,104 @@ impl<'c, 'g> Codegen<'c, 'g> {
         let global = info.global;
         let thunks = self.values(&thunks)?;
         self.rt(rt::rhom_define_struct as *const () as usize, &[self.addr(def), self.addr(global), self.to_int(thunks)?])?;
+        Ok(global)
+    }
+
+    /// A top-level `enum`. Each kind is a struct whose `owner` is the enum.
+    /// Defined again with the same kinds and fields, it keeps its old
+    /// definitions, so values made earlier still belong to it; otherwise
+    /// they keep the old ones and the name has new ones.
+    fn define_enum(&mut self, decl: &EnumDecl, pos: Pos) -> R<TV<'c>> {
+        let home = self.home.clone();
+        if let Some((_, at)) = decl.variants.iter().find(|(v, _)| v.name == decl.name) {
+            return Err(Diagnostic::new(format!("`{}` is the name of the enum and of one of its kinds", decl.name), *at)
+                .hint(format!("give the kind another name, or the enum one such as `{}Kind`", decl.name)));
+        }
+        let old = self.globals.get(&home, &decl.name).filter(|g| g.declared).and_then(|g| g.strukt).filter(|d| d.enumeration);
+        let same = match old {
+            Some(old) if old.variants.len() == decl.variants.len() && old.variants.iter().zip(&decl.variants).all(|(d, (v, _))| d.name == v.name) => {
+                let mut same = true;
+                for (kind, (v, _)) in old.variants.iter().zip(&decl.variants) {
+                    same = same && self.struct_fields(v, kind)? == (kind.fields.clone(), kind.c.clone());
+                }
+                same
+            }
+            _ => false,
+        };
+        let def = match old {
+            Some(old) if same => old,
+            _ => {
+                if let Some(old) = old {
+                    old.current.store(false, Ordering::Release);
+                    old.variants.iter().for_each(|v| v.current.store(false, Ordering::Release));
+                }
+                let key = |name: &str| (home.clone(), name.to_string());
+                let def = self.globals.ahead.get(&key(&decl.name)).copied().filter(|d| d.enumeration && !d.variants.is_set()).unwrap_or_else(|| StructDef::new_enum(&decl.name, &home));
+                let kinds: Vec<&'static StructDef> = decl
+                    .variants
+                    .iter()
+                    .map(|(v, _)| self.globals.ahead.get(&key(&v.name)).copied().filter(|d| !d.enumeration && !d.fields.is_set() && d.owner.get().is_none()).unwrap_or_else(|| StructDef::new(&v.name, &home)))
+                    .collect();
+                // While the fields are read, the enum's name and its kinds' names mean the new definitions.
+                let names: Vec<&str> = std::iter::once(decl.name.as_str()).chain(decl.variants.iter().map(|(v, _)| v.name.as_str())).collect();
+                for (name, d) in names.iter().zip(std::iter::once(def).chain(kinds.iter().copied())) {
+                    self.globals.ahead.insert(key(name), d);
+                }
+                let mut read = Ok(());
+                let mut fields = Vec::new();
+                for ((v, _), kind) in decl.variants.iter().zip(&kinds) {
+                    match self.struct_fields(v, kind) {
+                        Ok(f) => fields.push(f),
+                        Err(d) => {
+                            read = Err(d);
+                            break;
+                        }
+                    }
+                }
+                for name in &names {
+                    self.globals.ahead.remove(&key(name));
+                }
+                read?;
+                for (kind, (f, c)) in kinds.iter().zip(fields) {
+                    kind.fields.set(f);
+                    kind.c.set(c);
+                    let _ = kind.owner.set(def);
+                }
+                def.variants.set(kinds);
+                def
+            }
+        };
+        // A kind that the enum had before and has no more is no longer a name.
+        if let Some(old) = old.filter(|_| !same) {
+            for kind in old.variants.iter() {
+                if !decl.variants.iter().any(|(v, _)| v.name == kind.name) {
+                    let info = self.globals.info(&home, &kind.name);
+                    if info.strukt.is_some_and(|d| std::ptr::eq(d, *kind)) {
+                        info.declared = false;
+                        info.strukt = None;
+                        info.global.clear();
+                    }
+                }
+            }
+        }
+        for ((v, _), kind) in decl.variants.iter().zip(def.variants.iter()) {
+            let global = self.publish_struct(v, kind)?;
+            // A kind without fields is one value, which its name holds.
+            if kind.fields.is_empty() {
+                self.rt(rt::rhom_define_unit as *const () as usize, &[self.addr(*kind), self.addr(global)])?;
+            }
+        }
+        *def.docs.lock().unwrap_or_else(|e| e.into_inner()) = (decl.doc.clone(), Vec::new());
+        let public = self.public;
+        let info = self.globals.info(&home, &decl.name);
+        info.declared = true;
+        info.mutable = false;
+        info.public = public;
+        info.generic = None;
+        info.strukt = Some(def);
+        let global = info.global;
+        self.mark(pos)?;
+        self.rt(rt::rhom_define_enum as *const () as usize, &[self.addr(def), self.addr(global)])?;
         Ok(self.none())
     }
 
@@ -1783,8 +1902,12 @@ impl<'c, 'g> Codegen<'c, 'g> {
             let (cases, _, _) = self.cases_of(generic);
             matches!(&cases[..], [case] if case.has_defaults() && args.len() < case.params.len())
         });
-        if !named && !short && !def.is_some_and(|d| args.len() < d.fields.len()) {
+        if !named && !short && !def.is_some_and(|d| args.len() < d.fields.len() || d.enumeration || d.unit()) {
             return Ok(None);
+        }
+        if let Some(def) = def.filter(|d| d.enumeration) {
+            let (msg, hint) = rt::enum_made(def);
+            return Err(Diagnostic::new(msg, pos).hint(hint));
         }
         let names: Vec<Option<String>> = args.iter().map(|a| match &a.kind { ExprKind::Named { name, .. } => Some(name.clone()), _ => None }).collect();
         let unnamed = names.iter().take_while(|n| n.is_none()).count();
@@ -1862,6 +1985,11 @@ impl<'c, 'g> Codegen<'c, 'g> {
             _ => object,
         };
         let object = self.not_none(object, name, pos)?;
+        // Which kind an enum is, and so what fields it has, is found when the code runs.
+        let object = match object.ty {
+            Ty::Struct(def) if def.enumeration => any(self.boxed(object)?),
+            _ => object,
+        };
         match object.ty {
             Ty::Struct(def) => {
                 let Some(index) = def.field(name) else {
@@ -1928,6 +2056,13 @@ impl<'c, 'g> Codegen<'c, 'g> {
     /// A copy of a struct with one field given a new value.
     fn with_field(&mut self, object: TV<'c>, name: &str, v: TV<'c>, value_pos: Pos, pos: Pos) -> R<TV<'c>> {
         let object = self.not_none(object, name, pos)?;
+        if let Ty::Struct(def) = object.ty {
+            if def.enumeration {
+                let changed = self.with_field(any(self.boxed(object)?), name, v, value_pos, pos)?;
+                let v = self.coerce(changed, object.ty, "the changed value", pos)?;
+                return Ok(TV { ty: object.ty, v });
+            }
+        }
         match object.ty {
             Ty::Struct(def) => {
                 let Some(index) = def.field(name) else {
@@ -2071,6 +2206,11 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 let global = info.global;
                 self.write_global(global, self.boxed(checked)?)?;
             }
+            // A kind of an enum with no fields, such as `Empty`, is a value to compare with.
+            Pattern::Bind(name) if self.unit_named(name).is_some() => {
+                let def = self.unit_named(name).unwrap();
+                self.struct_pattern(def, &[], tv, fail, mutable, global, pos)?;
+            }
             Pattern::Bind(name) => {
                 // A `let` or a `var` takes the type of its value, unless one is declared.
                 // A `var` keeps that type: what is assigned to it later must fit it.
@@ -2094,6 +2234,13 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 self.b.build_conditional_branch(matched, ok, fail)?;
                 self.at(ok);
             }
+            Pattern::Struct(name, parts) => {
+                let Some(def) = self.struct_named(name, pos)? else {
+                    let d = Diagnostic::new(format!("`{name}` is not a struct or a kind of an enum"), pos);
+                    return Err(d.hint("a pattern with brackets names a struct or a kind of an enum, as in `Circle(r) => ...`"));
+                };
+                self.struct_pattern(def, parts, tv, fail, mutable, global, pos)?;
+            }
             Pattern::Tuple(parts) => {
                 let [tag, bits] = self.words(self.boxed(tv)?)?;
                 let found = self.rt(rt::rhom_tuple_items as *const () as usize, &[tag, bits, self.int(parts.len() as u64)])?;
@@ -2110,6 +2257,86 @@ impl<'c, 'g> Codegen<'c, 'g> {
             }
         }
         Ok(())
+    }
+
+    /// The kind of an enum with no fields that a name in a pattern means, if it means one.
+    fn unit_named(&self, name: &str) -> Option<&'static StructDef> {
+        if self.lookup(name).is_some() {
+            return None;
+        }
+        let home = self.globals.home_of(&self.home, name);
+        self.globals.get(&home, name).filter(|g| g.declared).and_then(|g| g.strukt).filter(|d| d.unit())
+    }
+
+    /// `Circle(r)`: whether the value is a `Circle`, and then patterns for its first fields.
+    #[allow(clippy::too_many_arguments)]
+    fn struct_pattern(&mut self, def: &'static StructDef, parts: &[Pattern], tv: TV<'c>, fail: BasicBlock<'c>, mutable: bool, global: bool, pos: Pos) -> R<()> {
+        if def.enumeration {
+            let (_, kinds) = rt::enum_made(def);
+            return Err(Diagnostic::new(format!("`{}` is the enum itself, and a pattern names one of its kinds", def.name), pos).hint(kinds.replace("make one of them", "write one of them")));
+        }
+        if parts.len() > def.fields.len() {
+            let fields = match def.fields.len() {
+                0 => "no fields".to_string(),
+                1 => "1 field".to_string(),
+                n => format!("{n} fields"),
+            };
+            let mut d = Diagnostic::new(format!("`{}` has {fields}, but this pattern has {} parts", def.name, parts.len()), pos)
+                .hint("give a pattern for each field, in order; leave the last ones out, or write `_` for one you do not need");
+            d.note = Some(format!("`{}` is defined as `{}`", def.name, def.heading()));
+            return Err(d);
+        }
+        let [tag, bits] = self.words(self.boxed(tv)?)?;
+        let answer = self.rt(rt::rhom_instance as *const () as usize, &[tag, bits, self.addr(def)])?;
+        let is = self.b.build_int_compare(IntPredicate::NE, self.bits(answer)?, self.int(0), "is")?;
+        let ok = self.block("matched");
+        self.b.build_conditional_branch(is, ok, fail)?;
+        self.at(ok);
+        let whole = TV { ty: Ty::Struct(def), v: bits.into() };
+        for (i, part) in parts.iter().enumerate() {
+            let field = self.field(whole, &def.fields[i].0, pos)?;
+            self.pattern(part, field, fail, mutable, global, None, pos)?;
+        }
+        Ok(())
+    }
+
+    /// A `match` on an enum must handle each of its kinds, or end with an arm that takes anything.
+    fn exhaustive(&self, subject: Ty, arms: &[(Pattern, Expr)], pos: Pos) -> R<()> {
+        let anything = |p: &Pattern| matches!(p, Pattern::Wildcard) || matches!(p, Pattern::Bind(n) if self.unit_named(n).is_none());
+        if arms.iter().any(|(p, _)| anything(p)) {
+            return Ok(());
+        }
+        // The kind an arm names, and whether it takes every value of that kind.
+        let named = |p: &Pattern| -> Option<(&'static StructDef, bool)> {
+            match p {
+                Pattern::Struct(name, parts) => self.struct_named(name, pos).ok().flatten().map(|d| (d, parts.iter().all(anything))),
+                Pattern::Bind(name) => self.unit_named(name).map(|d| (d, true)),
+                _ => None,
+            }
+        };
+        let owner = match subject {
+            Ty::Struct(d) | Ty::Maybe(d) if d.enumeration => Some(d),
+            // A value known to be one kind need not be matched against the others.
+            Ty::Struct(_) | Ty::Maybe(_) => None,
+            _ => arms.iter().find_map(|(p, _)| named(p)).and_then(|(d, _)| d.owner.get().copied()),
+        };
+        let Some(owner) = owner else { return Ok(()) };
+        let missing: Vec<&'static StructDef> =
+            owner.variants.iter().copied().filter(|k| !arms.iter().any(|(p, _)| named(p).is_some_and(|(d, all)| all && std::ptr::eq(d, *k)))).collect();
+        let Some(first) = missing.first() else { return Ok(()) };
+        let names: Vec<String> = missing.iter().map(|k| format!("`{}`", k.name)).collect();
+        let (list, verb) = match names.split_last() {
+            Some((last, [])) => (last.clone(), "is"),
+            Some((last, rest)) => (format!("{} and {last}", rest.join(", ")), "are"),
+            None => unreachable!(),
+        };
+        let example = if first.fields.is_empty() {
+            first.name.clone()
+        } else {
+            format!("{}({})", first.name, first.fields.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", "))
+        };
+        Err(Diagnostic::new(format!("this `match` does not handle every kind of `{}`: {list} {verb} missing", owner.name), pos)
+            .hint(format!("add an arm for each, as in `{example} => ...`, or end with `_ => ...` for the rest")))
     }
 
     /// A `let` or `var`: the pattern must fit, or it is a run-time error.
@@ -2573,6 +2800,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
             }
             ExprKind::Match { subject, arms } => {
                 let v = self.expr(subject)?;
+                self.exhaustive(v.ty, arms, pos)?;
                 let mut results = Vec::new();
                 for (pat, body) in arms {
                     let next = self.block("next_arm");
@@ -2700,6 +2928,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
             ExprKind::Array(items) => self.array_literal(items, None)?,
             ExprKind::Map(pairs) => self.map_literal(pairs, None)?,
             ExprKind::Struct(_) => return top_only("a `struct`", "move the `struct` out, above the function that uses it"),
+            ExprKind::Enum(_) => return top_only("an `enum`", "move the `enum` out, above the function that uses it"),
             ExprKind::Pub(_) => return top_only("`pub`", "only a definition at the top level of a file can be used by other modules"),
             ExprKind::Import { .. } => return top_only("an `import`", "put the imports at the top of the file"),
             ExprKind::In(_) | ExprKind::Reload(_) | ExprKind::Reset(_) => return top_only("this", "type it at the prompt on a line of its own"),
@@ -2749,6 +2978,7 @@ fn children(e: &Expr) -> Vec<&Expr> {
         | ExprKind::Name(_)
         | ExprKind::Continue
         | ExprKind::Struct(_)
+        | ExprKind::Enum(_)
         | ExprKind::Import { .. }
         | ExprKind::In(_)
         | ExprKind::Reload(_)
@@ -2794,7 +3024,7 @@ fn free_names(def: &FnDef) -> Vec<String> {
                 Pattern::Bind(name) => {
                     self.scopes.last_mut().unwrap().insert(name.clone());
                 }
-                Pattern::Tuple(parts) => parts.iter().for_each(|p| self.bind(p)),
+                Pattern::Tuple(parts) | Pattern::Struct(_, parts) => parts.iter().for_each(|p| self.bind(p)),
                 Pattern::Wildcard | Pattern::Literal(_) => {}
             }
         }
