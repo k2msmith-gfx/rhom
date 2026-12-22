@@ -144,7 +144,7 @@ let near  = pts |> filter(fn(p) { length(p) < 1.0 })
 let total = grid |> fold(0.0, fn(a, b) { a + b })
 ```
 
-- **Size:** `a.len` is the element count. `push`, `pop`, `insert`, `remove`, `clear` and `reserve` change it; growth doubles the capacity.
+- **Size:** `a.len` is the element count; `len(a)`, and so `a.len()`, is the same. `push`, `pop`, `insert`, `remove`, `clear` and `reserve` change it; growth doubles the capacity. A part that is read, such as `s.chars` or `img.width`, written with brackets gets a hint to drop them.
 - **Element types:** `[vec3]`, `[float]` and `[Vertex]` store elements inline with no tags. `[any]` stores tagged values and can mix types.
 - **Functional operations:** `map`, `filter`, `fold`, `zip`, `sort` and `reverse` return new arrays and leave the original alone. `sort(a)` orders numbers or strs; `sort(a, before)` takes a function that says whether its first value comes before its second, and keeps equal ones in their order.
 - **Concatenation:** `++` joins two arrays. `+` is kept for arithmetic, so it can mean element-wise addition on numeric arrays.

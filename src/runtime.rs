@@ -651,6 +651,11 @@ pub unsafe extern "C" fn rhom_method(global: *const Global, argc: u64, argv: *co
             return if f.tag == FN { call(f, &args[1..]) } else { rhom_not_callable(f, at) };
         }
     }
+    // `s.chars()` for `s.chars`: a part that is read, not called.
+    if crate::graphics::field(x, &global.name).is_ok_and(|found| found.is_some()) {
+        let name = &global.name;
+        return fail(format!("`{name}` is a part of {} that is read, not a function", Kind::of(x).a()), at, Some(&format!("write `.{name}` without the brackets")));
+    }
     rhom_unbound(global, at)
 }
 

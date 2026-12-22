@@ -411,6 +411,20 @@ unsafe extern "C" fn builtin_copy(_: *const Closure, _: u64, argv: *const Value)
     array_arg("copy", argv).and_then(|a| array_from(*a.elem, &a.values())).unwrap_or_else(|e| e)
 }
 
+/// `len(x)`, which `x.len()` calls: the same as `x.len`.
+unsafe extern "C" fn builtin_len(_: *const Closure, _: u64, argv: *const Value) -> Value {
+    let v = *argv;
+    match v.tag {
+        ARRAY => Value::int(v.as_array().len as i64),
+        STR => Value::int(v.as_str().len() as i64),
+        _ => fail(
+            format!("`len` is the length of an array or a str, but this is {}", Kind::of(v).a()),
+            0,
+            Some("an image has `.width` and `.height`; a struct has the fields it was declared with"),
+        ),
+    }
+}
+
 unsafe extern "C" fn builtin_reverse(_: *const Closure, _: u64, argv: *const Value) -> Value {
     array_arg("reverse", argv)
         .and_then(|a| {
@@ -1347,6 +1361,7 @@ pub fn builtins() -> Vec<Entry> {
         ("remove", "fn remove(array, index)", "Take the element at index out of an array and return it.", 2, builtin_remove),
         ("clear", "fn clear(array)", "Remove every element of an array.", 1, builtin_clear),
         ("copy", "fn copy(array)", "A new array with the same elements.", 1, builtin_copy),
+        ("len", "fn len(x)", "How many elements an array has, or how many bytes a str has: the same as `x.len`.", 1, builtin_len),
         ("reverse", "fn reverse(array)", "A new array with the elements in the opposite order.", 1, builtin_reverse),
         ("sort", "fn sort(array, before)", "A new array in order: numbers from small to large, strs as a dictionary has them. `before(x, y)`, if given, says whether x comes before y, as in `sort(people, fn(a, b) { a.age < b.age })`.", VARIADIC, builtin_sort),
         ("map", "fn map(array, f)", "A new array of f(x) for each element x.", 2, builtin_map),
@@ -1384,6 +1399,7 @@ pub fn result_type(name: &str, args: &[Ty]) -> Option<Ty> {
         ("abs" | "min" | "max", _) if args.iter().all(|t| *t == Ty::Int) => Ty::Int,
         ("abs" | "min" | "max", _) if args.iter().all(|t| number(t) || t.floats() > 0) => shape.unwrap_or(Ty::Float),
         ("copy" | "reverse" | "filter" | "sort", [array @ Ty::Array(_), ..]) => *array,
+        ("len", [Ty::Array(_) | Ty::Str]) => Ty::Int,
         ("split", [Ty::Str, Ty::Str]) => array_of(Ty::Str),
         ("trim" | "upper" | "lower", [Ty::Str]) | ("replace", [Ty::Str, Ty::Str, Ty::Str]) | ("join", [_, Ty::Str]) => Ty::Str,
         ("starts_with" | "ends_with" | "contains", [Ty::Str, Ty::Str]) => Ty::Bool,

@@ -1209,6 +1209,14 @@ let t = Node(1, Node(2, Node(3)), Node(4))
     }
 
     #[test]
+    fn length_as_a_function() {
+        assert_eq!(run("let a = [1, 2, 3]\nfn f(s: str) -> int { s.len() + len(s) }\n(a.len(), len(a), \"héllo\".len(), f(\"ab\"), [4] |> len)"), "(3, 3, 6, 4, 1)");
+        assert!(report("\"abc\".chars()").contains("error: `chars` is a part of a str that is read, not a function\n  at test.rhom:1:6"));
+        assert!(report("image(2, 3).width()").contains("hint: write `.width` without the brackets"));
+        assert!(report("len(3)").contains("error: `len` is the length of an array or a str, but this is an int"));
+    }
+
+    #[test]
     fn text_and_sorting() {
         // `{expr}` in a string, with a format after a colon; `\{` is a brace itself.
         assert_eq!(run("let n = 3\nlet ms = 2.34567\n(\"frame {n}: {ms:.2} ms\", \"{\"a\" ++ \"!\"} {[1, 2][1]}\", \"a \\{b\\}\", \"{n * 2}{n}\", str(1.0 / 3, \".3\"))"), "(\"frame 3: 2.35 ms\", \"a! 2\", \"a {b}\", \"63\", \"0.333\")");
