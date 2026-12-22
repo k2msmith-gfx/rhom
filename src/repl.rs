@@ -262,7 +262,7 @@ mod tests {
         // `,abort` gives up: the error unwinds, already shown. The end of input does the same.
         let (result, text) = with_break_prompt(&image, "total(1, \"two\")", &["nonsense +", ",frame 7", ",abort"]);
         assert_eq!(result, Err("`*` is not defined for an int and a str (shown at the break prompt: true)".to_string()));
-        assert!(text.ends_with("error: expected an expression, found end of input\n  at <break>:1:11\n  1 | nonsense +\n    |           ^\nerror: `,frame` needs a number from 0 to 2\n"), "{text}");
+        assert!(text.ends_with("error: expected an expression, found end of input\n  at <break>:1:11\n  1 | nonsense +\n    |           ^\n  hint: the line ends after `+`, which needs a value on its right\nerror: `,frame` needs a number from 0 to 2\n"), "{text}");
         assert!(with_break_prompt(&image, "total(1, \"two\")", &[]).0.is_err());
         // A typed function: the value given must have the type the code relies on.
         image.eval("fn ratio(a: int, b: int) -> int { a / b }", "shapes.rhom").unwrap();

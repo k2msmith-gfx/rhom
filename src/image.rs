@@ -1209,6 +1209,34 @@ let t = Node(1, Node(2, Node(3)), Node(4))
     }
 
     #[test]
+    fn hints_for_mistakes_students_make() {
+        for (src, hint) in [
+            ("x++", "Rhom has no `++` that adds one: write `x += 1`"),
+            ("let x = 1\nx--", "Rhom has no `--` that takes one away: write `x -= 1`"),
+            ("let = 3", "after `let` comes the new name"),
+            ("fn f(x) -> { x }", "after `->` comes the type of the result"),
+            ("if true { 1 } else 2", "`else` is followed by a block"),
+            ("let x = 1\nx ? 1 : 2", "Rhom has no `? :`"),
+            ("1 === 1", "compare with `==`; Rhom has no `===`"),
+            ("print \"hi\"", "to call `print`, put the values in brackets"),
+            ("print(\"a\" \"b\")", "the values between brackets are separated by commas"),
+            ("let a = [1 2]", "the elements of an array are separated by commas"),
+            ("match 1 { 1 -> 2 }", "each case of a `match` is written `pattern => value`"),
+            ("fn f(x, x) { x }", "give each parameter its own name"),
+            ("import", "the module's name goes after `import`"),
+            ("let x: = 1", "a type goes after the colon"),
+            ("1 +", "the line ends after `+`, which needs a value on its right"),
+            ("let f = (x) => x * 2", "a function without a name is written `fn(x) { x * 2 }`"),
+            ("let f = |x| x * 2", "a function without a name is written `fn(x) { x * 2 }`"),
+            ("let x = 1 let y = 2", "each statement goes on a line of its own"),
+            ("fn g() {\n var x = 1\n x++\n x\n}\ng()", "to add one to a number write `x += 1`"),
+        ] {
+            let r = report(src);
+            assert!(r.lines().any(|l| l.starts_with("  hint: ") && l.contains(hint)), "{src}:\n{r}");
+        }
+    }
+
+    #[test]
     fn else_on_the_next_line() {
         assert_eq!(run("fn f(x) {\n    if x < 0 {\n        \"neg\"\n    }\n    else if x == 0 {\n        \"zero\"\n    }\n    // a comment between\n    else {\n        \"pos\"\n    }\n}\n(f(-1), f(0), f(3))"), "(\"neg\", \"zero\", \"pos\")");
         assert!(report("else { 1 }").contains("hint: `else` follows the `}` of an `if`"));

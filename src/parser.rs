@@ -224,8 +224,38 @@ impl Parser {
             (Tok::Sym(")" | "]" | "}"), _) => Some(format!("there is no opening bracket for this {}; remove it, or add the opening one", describe(found))),
             _ => previous.and_then(word).or_else(|| word(found)).map(str::to_string),
         };
-        d.hint = hint;
+        d.hint = hint.or_else(|| self.likely_meant(found, wanted));
         Err(d)
+    }
+
+    /// A hint for a mistake that a student often makes, from the token found,
+    /// what was wanted, and the tokens before.
+    fn likely_meant(&self, found: &Tok, wanted: &str) -> Option<String> {
+        let back = |n: usize| self.i.checked_sub(n).map(|i| &self.toks[i].tok);
+        let ended = matches!(found, Tok::Eof | Tok::Newline);
+        let value = matches!(found, Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Template(_) | Tok::Ident(_));
+        Some(match (found, wanted, back(1)) {
+            (_, "an expression", Some(Tok::Sym("++"))) if ended => "Rhom has no `++` that adds one: write `x += 1`; `++` joins strs and arrays".into(),
+            (_, "an expression", Some(Tok::Sym("-"))) if ended && back(2) == Some(&Tok::Sym("-")) => "Rhom has no `--` that takes one away: write `x -= 1`".into(),
+            (_, "an expression", Some(Tok::Sym(op))) if ended => format!("the line ends after `{op}`, which needs a value on its right"),
+            (Tok::Sym("="), "an expression", Some(Tok::Sym(op @ ("==" | "!=")))) => format!("compare with `{op}`; Rhom has no `{op}=`, since `==` never converts one type to another"),
+            (Tok::Sym("|"), "an expression", _) => "a function without a name is written `fn(x) { x * 2 }`".into(),
+            (Tok::Sym("=>"), _, _) => "`=>` is for the cases of a `match`; a function without a name is written `fn(x) { x * 2 }`".into(),
+            (Tok::Sym("?"), _, _) => "Rhom has no `? :`, because `if` gives a value: `if x { 1 } else { 2 }`".into(),
+            (Tok::Sym("->" | ":"), "`=>`", _) => "each case of a `match` is written `pattern => value`".into(),
+            (_, "a pattern", Some(Tok::Kw(word @ ("let" | "var")))) => format!("after `{word}` comes the new name, then `=` and its value: `{word} x = 3`"),
+            (_, "a name", Some(Tok::Sym("->"))) => "after `->` comes the type of the result, as in `-> float`; with no type, leave the `->` out".into(),
+            (_, "a name", Some(Tok::Sym(":"))) => "a type goes after the colon, as in `let x: int = 1`; or leave out both".into(),
+            (_, "a name", Some(Tok::Kw("import"))) => "the module's name goes after `import`, as in `import math`".into(),
+            (_, "a name", Some(Tok::Sym("."))) => "after `.` comes the name of a field or a function, as in `p.x` or `xs.len()`".into(),
+            (_, "`{`", Some(Tok::Kw("else"))) => "`else` is followed by a block, as in `else { 2 }`, or by another `if`".into(),
+            (_, "`{`", _) => "a block goes between braces here: `{ ... }`".into(),
+            (_, "`,` or `)`", _) if value => "the values between brackets are separated by commas: `f(a, b)`".into(),
+            (_, "`]`" | "`,` or `]`", _) if value => "the elements of an array are separated by commas: `[1, 2]`".into(),
+            (Tok::Kw(_), "end of line" | "end of line or `}`", _) => "each statement goes on a line of its own".into(),
+            (_, "end of line" | "end of line or `}`", Some(Tok::Ident(name))) if value => format!("to call `{name}`, put the values in brackets: `{name}(...)`"),
+            _ => return None,
+        })
     }
 
     fn ident(&mut self) -> R<String> {
@@ -747,6 +777,11 @@ impl Parser {
             let default = if p.eat("=") { Some(p.expr()?) } else { None };
             Ok(Param { name, pos, mutable, ty, default, doc: None })
         })?;
+        for (i, p) in params.iter().enumerate() {
+            if params[..i].iter().any(|q| q.name == p.name) {
+                return Err(Diagnostic::new(format!("the parameter `{}` is named twice", p.name), p.pos).hint("give each parameter its own name"));
+            }
+        }
         let ret = if self.eat("->") { Some(self.ty()?) } else { None };
         let body = self.block()?;
         Ok(Expr { kind: ExprKind::Fn(Box::new(FnDef { name, doc: None, params, ret, body })), pos })

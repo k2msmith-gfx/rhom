@@ -456,6 +456,8 @@ pub fn no_binary(op: &str, a: Kind, b: Kind) -> (String, Option<String>) {
         "to join text use `++`, and turn the other value into text with `str(...)`".into()
     } else if op == "++" && either(ARRAY) {
         "`++` joins two arrays; to add one value to an array use `push(array, value)`".into()
+    } else if op == "++" && !either(STR) {
+        "`++` joins strs and arrays; to add one to a number write `x += 1` (a line that ends with `++` carries on to the next)".into()
     } else if op == "++" {
         "`++` joins two strings; turn the other value into text with `str(...)`".into()
     } else if BITWISE.contains(&op) && a.tag == BOOL && b.tag == BOOL {
