@@ -80,7 +80,26 @@ fn a_gpu_example_sent_over_swank_opens_its_window() {
     assert!(loaded.starts_with("(:return (:ok (:values (\"main\") :module \"cube\")) 1)"), "{loaded}");
     // `run` gives the number of frames drawn: 0 when the window did not open.
     let drawn = c.eval("run(3)", "cube", "<test>", 2);
+    assert!(drawn.starts_with("(:return (:ok (:values (\"3\") :module \"cube\")) 2)"), "{drawn}");
+
+    // A run that goes on until its window is closed is stopped, as vel's Run
+    // does before it runs the file again: the loop ends, and closes the window.
+    c.send("(:emacs-rex (RHOM::EVAL \"run()\" \"cube\" \"<test>\") \"main\" :REPL-THREAD 3)");
+    std::thread::sleep(Duration::from_millis(1500));
+    c.send("(:emacs-rex (RHOM::STOP-WINDOWS) \"main\" T 4)");
+    let mut answers = Vec::new();
+    while answers.len() < 2 {
+        let m = c.message();
+        if m.starts_with("(:return") {
+            answers.push(m);
+        }
+    }
+    answers.sort_by_key(|m| m.ends_with(" 4)"));
+    assert!(answers[0].starts_with("(:return (:ok (:values (\"") && answers[0].ends_with(" 3)"), "the run ended: {answers:?}");
+    assert_eq!(answers[1], "(:return (:ok \"stopped\") 4)");
+    // Nothing runs there now.
+    c.send("(:emacs-rex (RHOM::STOP-WINDOWS) \"main\" T 5)");
+    assert_eq!(c.message(), "(:return (:ok \"none\") 5)");
     rhom.kill().ok();
     rhom.wait().ok();
-    assert!(drawn.starts_with("(:return (:ok (:values (\"3\") :module \"cube\")) 2)"), "{drawn}");
 }
