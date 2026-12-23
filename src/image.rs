@@ -447,6 +447,88 @@ impl Image {
         }
     }
 
+    /// A packed position as (the name its text was given under, line,
+    /// column): what an editor needs to open the file there.
+    pub fn source_place(&self, at: u64) -> Option<(String, u32, u32)> {
+        let (source, pos) = runtime::unpack(at);
+        let state = self.state();
+        let (name, _) = state.sources.get(source.checked_sub(1)? as usize)?;
+        (pos.line > 0).then(|| (name.clone(), pos.line, pos.col))
+    }
+
+    /// Where the functions, structs and enums called `name` were defined:
+    /// (the module, how it begins as `fn area`, the source's name, line,
+    /// column), those of `module` first. `geo.area` is looked for as `area`
+    /// in the module `geo`.
+    pub fn definition_sites(&self, module: &str, name: &str) -> Vec<(String, String, String, u32, u32)> {
+        let (want_module, name) = match name.rsplit_once('.') {
+            Some((m, n)) => (Some(m), n),
+            None => (None, name),
+        };
+        let state = self.state();
+        let mut out: Vec<(String, String, String, u32, u32)> = state
+            .definitions
+            .iter()
+            .filter(|d| d.name == name && want_module.is_none_or(|m| d.key.0 == m || d.key.0.ends_with(&format!(".{m}"))))
+            .filter_map(|d| {
+                let (file, _) = state.sources.get(d.source.checked_sub(1)? as usize)?;
+                let what = match &bare(&d.form).kind {
+                    ExprKind::Fn(_) => "fn",
+                    ExprKind::Struct(_) => "struct",
+                    _ => "enum",
+                };
+                Some((d.key.0.clone(), format!("{what} {name}"), file.clone(), d.form.pos.line, d.form.pos.col))
+            })
+            .collect();
+        out.sort_by_key(|d| d.0 != module);
+        out
+    }
+
+    /// The module a file's text is compiled in when an editor sends it: the
+    /// loaded module whose file it is, else its path below the program's
+    /// directory, dotted (`scene/geometry.rhom` is `scene.geometry`), else
+    /// the file's name.
+    pub fn module_for(&self, path: &Path) -> String {
+        let abs = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+        let file = abs(path);
+        let state = self.state();
+        if let Some((name, _)) = state.globals.modules.iter().find(|(_, m)| m.file.as_deref().map(abs).as_ref() == Some(&file)) {
+            return name.clone();
+        }
+        if let Ok(rel) = file.strip_prefix(abs(&state.root)) {
+            let parts: Vec<String> = rel.with_extension("").components().filter_map(|c| c.as_os_str().to_str().map(String::from)).collect();
+            if !parts.is_empty() {
+                return parts.join(".");
+            }
+        }
+        path.file_stem().map_or("main".to_string(), |s| s.to_string_lossy().into_owned())
+    }
+
+    /// Evaluate a source text in a module and return the value of its last
+    /// form, pinned so the collector keeps it: the caller unpins it.
+    pub fn eval_value(&self, src: &str, name: &str, module: &str) -> Result<Value, Diagnostic> {
+        let source = self.add_source(name, src);
+        let with_source = |mut d: Diagnostic| {
+            d.source = source;
+            d
+        };
+        let forms = parse(src).map_err(with_source)?;
+        self.settle(&words(src))?;
+        let _evaluating = gc::active();
+        let mut module = module.to_string();
+        let mut last = Value::NONE;
+        for (i, form) in forms.iter().enumerate() {
+            let definition = matches!(bare(form).kind, ExprKind::Fn(_) | ExprKind::Struct(_) | ExprKind::Enum(_) | ExprKind::Let { .. } | ExprKind::Reload(_) | ExprKind::Reset(_) | ExprKind::Import { .. } | ExprKind::Seal(_) | ExprKind::Lib { .. } | ExprKind::In(_));
+            if i + 1 == forms.len() && !definition {
+                last = self.run(form, source, &module, Vec::new())?;
+            } else {
+                self.eval_form(form, source, &mut module, false)?;
+            }
+        }
+        gc::pin(last);
+        Ok(last)
+    }
+
     /// The running functions as lines, innermost first: `[0] area  at scene.rhom:3:8`.
     pub fn backtrace(&self, trace: &[(String, u64)]) -> Vec<String> {
         let width = trace.iter().map(|(name, _)| name.len()).max().unwrap_or(0);

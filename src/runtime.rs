@@ -111,6 +111,9 @@ pub struct Raised {
 /// What the break prompt answers: a value to continue with, or `None` to abort.
 pub type BreakHandler = Box<dyn FnMut(&Raised, &[LiveFrame]) -> Option<Value>>;
 
+/// Where a thread's output goes instead of standard output: see `set_output_sink`.
+pub type OutputSink = Box<dyn FnMut(&str)>;
+
 thread_local! {
     /// The innermost frame record of this thread.
     static FRAMES: Cell<*mut FrameRecord> = const { Cell::new(std::ptr::null_mut()) };
@@ -126,6 +129,9 @@ thread_local! {
     static BEGAN: Cell<u64> = const { Cell::new(0) };
     /// When set, `print` appends here and not to standard output.
     static CAPTURED: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// When set, and nothing is being captured, `print` hands its text here
+    /// as it is printed: an editor's Swank connection shows it at once.
+    static SINK: RefCell<Option<OutputSink>> = const { RefCell::new(None) };
     /// How many `try`s this thread is inside. While it is more than 0 an error
     /// goes to the `try`, so it does not stop at the break prompt.
     static TRYING: Cell<u32> = const { Cell::new(0) };
@@ -449,6 +455,12 @@ pub extern "C" fn rhom_safepoint() -> Value {
 /// Collect what this thread prints from now on, for a client that cannot see standard output.
 pub fn capture_output() {
     CAPTURED.with(|c| *c.borrow_mut() = Some(String::new()));
+}
+
+/// Send what this thread prints to `sink` as it is printed, or (with
+/// `None`) to standard output again.
+pub fn set_output_sink(sink: Option<OutputSink>) {
+    SINK.with(|s| *s.borrow_mut() = sink);
 }
 
 /// Stop collecting, and return what was printed.
@@ -1610,6 +1622,11 @@ pub(crate) fn say(line: &str) {
 pub(crate) fn write_out(text: &str) {
     CAPTURED.with(|c| match c.borrow_mut().as_mut() {
         Some(captured) => captured.push_str(text),
+        None if SINK.with(|s| s.borrow().is_some()) => SINK.with(|s| {
+            if let Some(sink) = s.borrow_mut().as_mut() {
+                sink(text);
+            }
+        }),
         None => {
             use std::io::Write;
             let mut out = std::io::stdout().lock();

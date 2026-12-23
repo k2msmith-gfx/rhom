@@ -20,6 +20,7 @@ mod repl;
 mod runtime;
 mod serve;
 mod session;
+mod swank;
 mod threads;
 mod types;
 mod value;
@@ -38,6 +39,7 @@ usage: rhom                         a prompt on an empty image
        rhom packages                list the packages that come with Rhom
        rhom -e CODE                 evaluate and print
        rhom [run FILE] --serve ADDR also serve the REPL protocol, e.g. on 127.0.0.1:4005
+       rhom [run FILE] --swank ADDR also serve Swank, SLIME's protocol, for an editor such as vel
 options:
        --break   stop at the break prompt on an error, also when input is not a terminal
        -O        faster code, whose locals the break prompt cannot show";
@@ -73,6 +75,7 @@ fn new_package(name: &str) -> Result<(), String> {
 
 fn main() {
     let (mut file, mut code, mut addr) = (None, None, None);
+    let mut swank_addr: Option<String> = None;
     let (mut break_always, mut locals) = (false, true);
     let mut args = std::env::args().skip(1).peekable();
     match args.peek().map(String::as_str) {
@@ -99,6 +102,7 @@ fn main() {
         match arg.as_str() {
             "-e" => code = Some(args.next().unwrap_or_else(|| usage())),
             "--serve" => addr = Some(args.next().unwrap_or_else(|| usage())),
+            "--swank" => swank_addr = Some(args.next().unwrap_or_else(|| usage())),
             "--break" => break_always = true,
             "-O" => locals = false,
             path if !path.starts_with('-') && file.is_none() => file = Some(arg),
@@ -119,6 +123,13 @@ fn main() {
         match serve::serve(image.clone(), addr) {
             Ok(bound) => eprintln!("rhom: serving on {bound}"),
             Err(e) => die(format!("--serve {addr}: {e}")),
+        }
+    }
+    if let Some(addr) = &swank_addr {
+        match swank::serve(image.clone(), addr) {
+            // An editor that starts Rhom reads this line to learn the port.
+            Ok(bound) => eprintln!("rhom: swank on {bound}"),
+            Err(e) => die(format!("--swank {addr}: {e}")),
         }
     }
     if break_always {
@@ -142,7 +153,7 @@ fn main() {
                 eprintln!("{}", image.render(&d));
             }
             // A served image outlives a failure of its program: it can be fixed from an editor.
-            if addr.is_none() {
+            if addr.is_none() && swank_addr.is_none() {
                 exit(1);
             }
         }
@@ -161,10 +172,11 @@ fn main() {
     }
 
     let session = Session::new(image.clone(), &module);
-    let prompt = file.is_none() && code.is_none() && (addr.is_none() || std::io::stdin().is_terminal());
+    let served = addr.is_some() || swank_addr.is_some();
+    let prompt = file.is_none() && code.is_none() && (!served || std::io::stdin().is_terminal());
     if prompt {
         repl::run(&session);
-    } else if addr.is_some() {
+    } else if served {
         // Nothing more to do on this thread; the image lives until it is killed.
         loop {
             std::thread::park();
