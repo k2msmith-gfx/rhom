@@ -6,7 +6,7 @@
 //
 // Run it from the folder that holds rhom; `file` and `world` below are where
 // the model and the panorama are looked for from there. It writes
-// helmet-path.png. `samples` and `depth` in `main` trade time for a cleaner
+// target/renders/helmet-path.png. `samples` and `depth` in `main` trade time for a cleaner
 // picture, and `exposure` makes it lighter or darker.
 //
 // The package `bvh` finds what each ray meets; the package `pathtrace` does
@@ -55,5 +55,5 @@ fn main() {
     let start = clock()
     pathtrace.render(scene, img, samples, depth, vec3(0.0, 0.35, 3.6), vec3(0, 0.05, 0), tracer)
     print(width, "x", height, "with", samples, "samples and depth", depth, "drawn in", round((clock() - start) * 10) / 10, "s")
-    img.save("helmet-path.png")
+    img.save("target/renders/helmet-path.png")
 }

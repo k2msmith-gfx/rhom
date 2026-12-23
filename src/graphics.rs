@@ -1437,6 +1437,12 @@ unsafe extern "C" fn builtin_save(_: *const Closure, _: u64, argv: *const Value)
     } else {
         return fail(format!("`save` writes .png and .ppm files, but the name is {path:?}"), 0, Some("end the name with `.png`"));
     };
+    // The folders it names are made, as `target/renders/scene.png` needs.
+    if let Some(dir) = std::path::Path::new(path).parent().filter(|d| !d.as_os_str().is_empty()) {
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            return fail(format!("the folder {} cannot be made for {path}: {e}", dir.display()), 0, None);
+        }
+    }
     // Written under another name first, so that a viewer never sees half a file.
     let partial = format!("{path}.part");
     match std::fs::write(&partial, bytes).and_then(|_| std::fs::rename(&partial, path)) {
@@ -1492,7 +1498,7 @@ pub fn builtins() -> Vec<Entry> {
         ("filter", "fn filter(array, f)", "A new array of the elements x for which f(x) is true.", 2, builtin_filter),
         ("fold", "fn fold(array, start, f)", "Combine the elements into one value: f(f(start, a), b) and so on.", 3, builtin_fold),
         ("image", "fn image(width, height)", "A new black image. `img[x, y]` reads and assigns a pixel; (0, 0) is the top left.", 2, builtin_image),
-        ("save", "fn save(image, path)", "Write an image to a .png or .ppm file. Colour parts run from 0 to 1.", 2, builtin_save),
+        ("save", "fn save(image, path)", "Write an image to a .png or .ppm file, making the folders its name needs. Colour parts run from 0 to 1.", 2, builtin_save),
     ]
 }
 
