@@ -39,6 +39,11 @@ const BREAK_HELP: &str = "  ,frames       the functions that are running, innerm
   ,return EXPR  go on, with the value of EXPR in place of what failed
   ,restart N    call the function of frame N again, as it is defined now, with the arguments it was given
   ,abort        give up the evaluation and go back to the prompt (so does Ctrl-D)
+After Ctrl-C or a step, the code can go on:
+  ,continue     go on running
+  ,step         go on, and stop at the next function called or loop turn
+  ,next         the same, but over the functions this one calls
+  ,out          go on, and stop when this function has returned
 Anything else is evaluated in the selected frame: its variables can be read and assigned.";
 
 /// The break prompt. It runs inside the operation that failed, so every
@@ -52,10 +57,13 @@ pub fn break_prompt(image: &Image, error: &Raised, frames: &[LiveFrame], out: &m
             let _ = writeln!(out, "  {line}");
         }
     };
-    let _ = writeln!(out, "break: {}", error.msg);
+    let _ = writeln!(out, "break: {}", if error.paused && error.msg == "step" { "stopped at a step" } else { &error.msg });
     show_frames(out);
     if let Some(hint) = &error.hint {
         let _ = writeln!(out, "  hint: {hint}");
+    }
+    if error.paused {
+        let _ = writeln!(out, "  ,continue goes on; ,step ,next ,out go on a step; ,abort gives up");
     }
     let mut selected = 0;
     loop {
@@ -75,6 +83,19 @@ pub fn break_prompt(image: &Image, error: &Raised, frames: &[LiveFrame], out: &m
         match name {
             "" => {}
             ",abort" => return None,
+            ",continue" | ",step" | ",next" | ",out" if !error.paused => {
+                let _ = writeln!(out, "error: the code cannot go on from an error; `{name}` is for a stop after Ctrl-C or a step. Use ,return EXPR or ,abort");
+            }
+            ",continue" => return Some(Value::NONE),
+            ",step" | ",next" | ",out" => {
+                let mode = match name {
+                    ",step" => runtime::Step::Into,
+                    ",next" => runtime::Step::Over,
+                    _ => runtime::Step::Out,
+                };
+                runtime::step(mode, frames.len());
+                return Some(Value::NONE);
+            }
             ",restart" => match arg.parse::<usize>() {
                 Ok(n) if n < frames.len() => {
                     if frames[n].info.again.is_some() {
@@ -336,6 +357,30 @@ mod tests {
         let d = image.eval("ratio(7, 0)", "test.rhom").unwrap_err();
         assert!(!d.broke && d.trace.len() == 2);
     }
+    #[test]
+    fn ctrl_c_stops_at_the_break_prompt_which_steps_and_goes_on() {
+        let (_turn, image) = crate::image::tests::image();
+        let image = Arc::new(image);
+        // Nearly all the time goes in `count`'s loop, so that is where Ctrl-C stops it.
+        image.eval("fn count(n) {\n    var i = 0\n    while i < n { i = i + 1 }\n    i\n}\nfn spin(turns) {\n    var k = 0\n    while k < turns {\n        k = k + 1\n        count(40000000)\n    }\n    k\n}", "spin.rhom").unwrap();
+        let interrupter = std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            runtime::interrupt();
+        });
+        // A step in `count` stops at its loop's next turn; out of it, at `spin`'s loop; then it goes on to the end.
+        let (result, text) = with_break_prompt(&image, "spin(3)", &[",step", ",out", ",locals", ",continue"]);
+        interrupter.join().unwrap();
+        assert_eq!(result, Ok(Some("3".into())), "{text}");
+        let breaks: Vec<&str> = text.lines().filter(|l| l.starts_with("break: ") || l.starts_with("  [0] ")).collect();
+        assert_eq!(breaks[..2], ["break: interrupted", "  [0] count      at spin.rhom:3:13"], "{text}");
+        assert_eq!(breaks[2..4], ["break: stopped at a step", "  [0] count      at spin.rhom:3:13"], "{text}");
+        assert_eq!(breaks[4..6], ["break: stopped at a step", "  [0] spin       at spin.rhom:8:13"], "{text}");
+        assert!(text.contains("  k = "), "{text}");
+        // An error cannot be stepped from.
+        let (result, text) = with_break_prompt(&image, "count(\"x\")", &[",continue", ",abort"]);
+        assert!(result.is_err() && text.contains("error: the code cannot go on from an error"), "{text}");
+    }
+
     #[test]
     fn an_error_in_try_does_not_break() {
         let (_turn, image) = crate::image::tests::image();

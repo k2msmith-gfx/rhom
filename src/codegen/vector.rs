@@ -701,7 +701,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
         self.b.build_unconditional_branch(head)?;
 
         self.at(head);
-        self.safepoint()?;
+        self.safepoint(pos)?;
         let i = self.b.build_load(self.i64t, counter, "i")?.into_int_value();
         let limit = match (&over, limit) {
             // An array may grow or shrink while the loop runs.

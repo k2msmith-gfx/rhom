@@ -48,11 +48,16 @@ fn file_error(doing: &str, path: &str, e: std::io::Error) -> Value {
 }
 
 unsafe extern "C" fn builtin_input(_: *const Closure, argc: u64, argv: *const Value) -> Value {
-    match args(argc, argv) {
-        [] => {}
-        [prompt] => write_out(&prompt.display()),
+    let prompt = match args(argc, argv) {
+        [] => String::new(),
+        [prompt] => prompt.display(),
         more => return fail(format!("`input` takes a prompt or nothing, but it was given {} values", more.len()), 0, Some("as in `input(\"your name? \")`")),
+    };
+    // An editor connected over Swank asks its user.
+    if let Some(line) = crate::runtime::read_from_source(&prompt) {
+        return line.map_or(Value::NONE, Value::str);
     }
+    write_out(&prompt);
     let mut line = String::new();
     match std::io::stdin().read_line(&mut line) {
         Ok(0) => Value::NONE,

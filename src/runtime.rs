@@ -97,6 +97,9 @@ pub struct Raised {
     /// The function that was called wrongly. The image shows how it is defined.
     pub callee: Option<String>,
     pub interrupted: bool,
+    /// Not an error: the code stopped at a safe point, interrupted or at a
+    /// step, and goes on as if nothing happened when the break says so.
+    pub paused: bool,
     /// The functions that were running, innermost first, each with the packed position it had reached.
     pub trace: Vec<(String, u64)>,
     /// The code cannot go on from this error with a value in its place.
@@ -113,6 +116,10 @@ pub type BreakHandler = Box<dyn FnMut(&Raised, &[LiveFrame]) -> Option<Value>>;
 
 /// Where a thread's output goes instead of standard output: see `set_output_sink`.
 pub type OutputSink = Box<dyn FnMut(&str)>;
+
+/// Where a thread's `input()` reads a line instead of standard input, given
+/// the prompt: see `set_input_source`.
+pub type InputSource = Box<dyn FnMut(&str) -> Option<String>>;
 
 thread_local! {
     /// The innermost frame record of this thread.
@@ -132,6 +139,10 @@ thread_local! {
     /// When set, and nothing is being captured, `print` hands its text here
     /// as it is printed: an editor's Swank connection shows it at once.
     static SINK: RefCell<Option<OutputSink>> = const { RefCell::new(None) };
+    /// When set, `input()` asks it for a line: an editor's Swank connection asks its user.
+    static INPUT: RefCell<Option<InputSource>> = const { RefCell::new(None) };
+    /// What this thread is stepping to, and how many frames it had then: see `step`.
+    static STEPPING: Cell<Option<(Step, usize)>> = const { Cell::new(None) };
     /// How many `try`s this thread is inside. While it is more than 0 an error
     /// goes to the `try`, so it does not stop at the break prompt.
     static TRYING: Cell<u32> = const { Cell::new(0) };
@@ -346,6 +357,66 @@ pub fn take_error() -> Raised {
 /// bit 1 (`gc::COLLECT`) a collection.
 pub static SAFEPOINT: AtomicU32 = AtomicU32::new(0);
 const INTERRUPT: u32 = 1;
+/// Some thread is stepping: see `step`. Bit 1 is `gc::COLLECT`.
+const STEP: u32 = 4;
+/// How many threads are stepping; the flag is lowered when none is.
+static STEPPERS: AtomicU32 = AtomicU32::new(0);
+
+/// Where a step stops: at the next safe point (a function entered, a
+/// loop's next turn); at the next one in this function or a caller, so a
+/// call is stepped over; or at the next one in a caller.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Step {
+    Into,
+    Over,
+    Out,
+}
+
+/// Stop this thread at a step, `depth` being how many of its frames
+/// there were where it was asked for: the break that asked goes on, and
+/// the break comes back at the step's safe point.
+pub fn step(mode: Step, depth: usize) {
+    if STEPPING.replace(Some((mode, depth))).is_none() {
+        STEPPERS.fetch_add(1, Ordering::AcqRel);
+    }
+    SAFEPOINT.fetch_or(STEP, Ordering::AcqRel);
+}
+
+/// This thread steps no more.
+fn stop_stepping() {
+    if STEPPING.take().is_some() && STEPPERS.fetch_sub(1, Ordering::AcqRel) == 1 {
+        SAFEPOINT.fetch_and(!STEP, Ordering::AcqRel);
+    }
+}
+
+/// The break handler, for a stop that is not an error: an interrupt or a
+/// step. The code goes on when the handler gives a value; when it gives
+/// none, or there is no handler, the evaluation is given up as interrupted.
+fn pause(msg: &str) -> Value {
+    let frames = live_frames();
+    let mut stop = Raised {
+        msg: msg.to_string(),
+        at: frames.first().map_or(0, |f| f.at),
+        interrupted: true,
+        paused: true,
+        fatal: true,
+        trace: frames.iter().map(|f| (f.info.name.clone(), f.at)).collect(),
+        ..Raised::default()
+    };
+    let handler = if TRYING.get() == 0 { BREAK.with(|b| b.borrow_mut().take()) } else { None };
+    if let Some(mut handler) = handler {
+        let answer = handler(&stop, &frames);
+        BREAK.with(|b| *b.borrow_mut() = Some(handler));
+        if answer.is_some() {
+            return Value::NONE;
+        }
+        stop.broke = true;
+    }
+    // Given up: reported as an interrupt always was, with no place of its own.
+    let given_up = Raised { msg: "interrupted".into(), interrupted: true, fatal: true, broke: stop.broke, ..Raised::default() };
+    LAST_ERROR.with(|e| *e.borrow_mut() = Some(given_up));
+    Value { tag: ERROR, bits: 0 }
+}
 
 // An interrupt stops every evaluation that is running when it is requested,
 // and no later one. Each interrupt starts a new epoch; an evaluation that
@@ -421,6 +492,7 @@ pub fn leave_eval(saved: Evaluation) {
     if DEPTH.get() == 0 {
         RUNNING.fetch_sub(1, Ordering::AcqRel);
         interrupted();
+        stop_stepping();
     }
     if saved.activated {
         gc::deactivate();
@@ -445,11 +517,26 @@ pub fn stop_requested() -> Option<Value> {
 
 pub extern "C" fn rhom_safepoint() -> Value {
     gc::safepoint();
-    if SAFEPOINT.load(Ordering::Acquire) & INTERRUPT != 0 && interrupted() {
-        raise(Raised { msg: "interrupted".into(), interrupted: true, fatal: true, ..Raised::default() })
-    } else {
-        Value::NONE
+    let flags = SAFEPOINT.load(Ordering::Acquire);
+    if flags & INTERRUPT != 0 && interrupted() {
+        stop_stepping();
+        return pause("interrupted");
     }
+    if flags & STEP != 0 {
+        if let Some((mode, depth)) = STEPPING.get() {
+            let now = live_frames().len();
+            let reached = match mode {
+                Step::Into => true,
+                Step::Over => now <= depth,
+                Step::Out => now < depth,
+            };
+            if reached {
+                stop_stepping();
+                return pause("step");
+            }
+        }
+    }
+    Value::NONE
 }
 
 /// Collect what this thread prints from now on, for a client that cannot see standard output.
@@ -461,6 +548,21 @@ pub fn capture_output() {
 /// `None`) to standard output again.
 pub fn set_output_sink(sink: Option<OutputSink>) {
     SINK.with(|s| *s.borrow_mut() = sink);
+}
+
+/// Read this thread's `input()` lines from `source`, or (with `None`) from
+/// standard input again.
+pub fn set_input_source(source: Option<InputSource>) {
+    INPUT.with(|i| *i.borrow_mut() = source);
+}
+
+/// A line from this thread's input source, given the prompt: `None` when
+/// there is no source; `Some(None)` when it has no more lines.
+pub fn read_from_source(prompt: &str) -> Option<Option<String>> {
+    let mut source = INPUT.with(|i| i.borrow_mut().take())?;
+    let line = source(prompt);
+    INPUT.with(|i| *i.borrow_mut() = Some(source));
+    Some(line)
 }
 
 /// Stop collecting, and return what was printed.

@@ -484,6 +484,71 @@ impl Image {
         out
     }
 
+    /// Where the definitions in the image use `name`, for an editor's
+    /// cross-references: each as (module, what it is, file, line, column).
+    /// `kind` is what is looked for: "calls" (the functions that call it),
+    /// "references" (that use it in any way), "sets" (that assign it), or
+    /// "calls-who" (the calls made inside the function `name` itself).
+    /// `geo.area` is `area` of the module geo, as a call writes it.
+    pub fn uses_of(&self, kind: &str, name: &str) -> Vec<(String, String, String, u32, u32)> {
+        let (want_module, name) = match name.rsplit_once('.') {
+            Some((m, n)) => (Some(m), n),
+            None => (None, name),
+        };
+        // `area`, or `geo.area` for a module that may be it.
+        let names = |e: &Expr| -> Option<String> {
+            match &e.kind {
+                ExprKind::Name(n) => Some(n.clone()),
+                ExprKind::Field { object, name } => match &object.kind {
+                    ExprKind::Name(m) => Some(format!("{m}.{name}")),
+                    _ => None,
+                },
+                _ => None,
+            }
+        };
+        let is_it = |used: &str| {
+            let (m, n) = used.rsplit_once('.').map_or((None, used), |(m, n)| (Some(m), n));
+            n == name && (want_module.is_none() || m.is_none() || m == want_module)
+        };
+        let state = self.state();
+        let mut out = Vec::new();
+        for d in &state.definitions {
+            let ExprKind::Fn(def) = &bare(&d.form).kind else { continue };
+            if kind == "calls-who" && (d.name != name || want_module.is_some_and(|m| d.key.0 != m && !d.key.0.ends_with(&format!(".{m}")))) {
+                continue;
+            }
+            let Some((file, _)) = d.source.checked_sub(1).and_then(|i| state.sources.get(i as usize)) else { continue };
+            let mut found: Vec<(String, Pos)> = Vec::new();
+            let mut todo = vec![&def.body];
+            while let Some(e) = todo.pop() {
+                match &e.kind {
+                    ExprKind::Call { callee, .. } => match names(callee) {
+                        Some(n) if kind == "calls-who" => found.push((format!("calls {n}"), callee.pos)),
+                        Some(n) if kind == "calls" && is_it(&n) => found.push((format!("fn {}", d.name), callee.pos)),
+                        _ => {}
+                    },
+                    ExprKind::Assign { target, .. } if kind == "sets" => {
+                        if names(target).is_some_and(|n| is_it(&n)) {
+                            found.push((format!("fn {}", d.name), target.pos));
+                        }
+                    }
+                    ExprKind::Name(n) if kind == "references" && is_it(n) => found.push((format!("fn {}", d.name), e.pos)),
+                    ExprKind::Field { .. } if kind == "references" && names(e).is_some_and(|n| n.contains('.') && is_it(&n)) => {
+                        found.push((format!("fn {}", d.name), e.pos));
+                        continue;
+                    }
+                    _ => {}
+                }
+                let mut inside = crate::codegen::children(e);
+                inside.reverse();
+                todo.extend(inside);
+            }
+            found.sort_by_key(|(_, p)| (p.line, p.col));
+            out.extend(found.into_iter().map(|(what, p)| (d.key.0.clone(), what, file.clone(), p.line, p.col)));
+        }
+        out
+    }
+
     /// The module a file's text is compiled in when an editor sends it: the
     /// loaded module whose file it is, else its path below the program's
     /// directory, dotted (`scene/geometry.rhom` is `scene.geometry`), else

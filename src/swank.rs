@@ -228,12 +228,19 @@ struct Worker {
     /// The ids of the requests being run on this thread, innermost last.
     running: RefCell<Vec<i64>>,
     next_tag: Cell<i64>,
+    /// How many breaks deep it is: a break's own evaluation may break again.
+    level: Cell<i64>,
+    /// `throw-to-toplevel` was asked at an inner break: every break leaves.
+    unwinding: Cell<bool>,
 }
 
 /// The process's first thread, once it has nothing else to do: see `lend_main_thread`.
 type MainJob = Box<dyn FnOnce() + Send>;
 static MAIN: Mutex<Option<mpsc::Sender<MainJob>>> = Mutex::new(None);
 static MAIN_BUSY: AtomicBool = AtomicBool::new(false);
+/// How long a send waits for the one before it on the main thread: past
+/// this, that one is a program that keeps the thread, and sends run beside it.
+const MAIN_PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Give this thread -- the process's first, with its program done or never
 /// given -- to the Swank workers: a send runs here when it is free. On macOS
@@ -262,23 +269,33 @@ fn free_main_thread() -> Option<mpsc::Sender<MainJob>> {
 }
 
 fn worker(shared: Arc<Shared>, queue: mpsc::Receiver<Job>, main_queue: mpsc::Receiver<Job>) {
-    let fresh = |thread, queue| Worker { shared: shared.clone(), thread, queue, running: RefCell::new(Vec::new()), next_tag: Cell::new(0) };
+    let fresh = |thread, queue| Worker { shared: shared.clone(), thread, queue, running: RefCell::new(Vec::new()), next_tag: Cell::new(0), level: Cell::new(0), unwinding: Cell::new(false) };
     let mut w = fresh(WORKER, queue);
     // The worker a send on the main thread runs as: away while one runs there,
     // so the sends after it -- new definitions for a window's loop -- run here.
     let mut on_main = Some(fresh(MAIN_THREAD, main_queue));
     let (home, returned) = mpsc::channel::<Worker>();
+    // When the send on the main thread began.
+    let mut away_since = std::time::Instant::now();
     while let Ok(job) = w.queue.recv() {
         if let Job::Rex { form, package, id } = job {
+            // Sends run in the order they came: this one waits for the one on
+            // the main thread -- a definition, say -- unless that one has run
+            // for long enough to be a program that keeps it (a window's loop).
             if on_main.is_none() {
-                on_main = returned.try_recv().ok();
+                let left = MAIN_PATIENCE.saturating_sub(away_since.elapsed());
+                on_main = returned.recv_timeout(left).ok();
             }
             let main = if on_main.is_some() { free_main_thread() } else { None };
             match (main, on_main.take()) {
                 (Some(main), Some(m)) => {
                     let home = home.clone();
+                    away_since = std::time::Instant::now();
                     let job: MainJob = Box::new(move || {
-                        let _ = home.send(run_rex(m, &form, &package, id));
+                        let m = run_rex(m, &form, &package, id);
+                        // Free before the worker is home, so the next send can have it.
+                        MAIN_BUSY.store(false, Ordering::Release);
+                        let _ = home.send(m);
                     });
                     if main.send(job).is_err() {
                         MAIN_BUSY.store(false, Ordering::Release);
@@ -299,15 +316,27 @@ fn run_rex(w: Worker, form: &Datum, package: &str, id: i64) -> Worker {
     let out = w.shared.out.clone();
     runtime::set_output_sink(Some(Box::new(move |t: &str| out.output(t))));
     let w = Rc::new(w);
+    w.unwinding.set(false);
     {
         let w = w.clone();
         runtime::set_break_handler(Some(Box::new(move |error, frames| break_loop(&w, error, frames))));
+    }
+    {
+        // `input()` asks in the editor's minibuffer, its prompt and the line
+        // given written to the output as a terminal would show them.
+        let w = w.clone();
+        runtime::set_input_source(Some(Box::new(move |prompt: &str| {
+            let line = ask(&w, if prompt.is_empty() { "input: " } else { prompt }, "the code is waiting for a line of input");
+            w.shared.out.output(&format!("{prompt}{}\n", line.as_deref().unwrap_or("")));
+            line
+        })));
     }
     w.running.borrow_mut().push(id);
     let answer = answer(&w.shared, form, &module_of(package), None);
     w.running.borrow_mut().pop();
     w.shared.out.ret(answer, id);
     runtime::set_break_handler(None);
+    runtime::set_input_source(None);
     runtime::set_output_sink(None);
     Rc::try_unwrap(w).ok().expect("the break handler is gone, and with it its share of the worker")
 }
@@ -320,32 +349,62 @@ struct Break<'a> {
 /// The break: tell the client, then serve its requests here, inside the
 /// failed operation, until one of them ends it. Returns the value to go on
 /// with, or `None` to give up the evaluation (or call a frame again).
-fn break_loop(w: &Worker, error: &Raised, frames: &[LiveFrame]) -> Option<Value> {
+fn break_loop(w: &Rc<Worker>, error: &Raised, frames: &[LiveFrame]) -> Option<Value> {
+    let level = w.level.get() + 1;
+    w.level.set(level);
+    // What the break evaluates may break again, a level deeper. (The runtime
+    // puts this break's own handler back when it returns.)
+    {
+        let inner = w.clone();
+        runtime::set_break_handler(Some(Box::new(move |error, frames| break_loop(&inner, error, frames))));
+    }
+    let answer = serve_break(w, error, frames, level);
+    w.level.set(level - 1);
+    answer
+}
+
+fn serve_break(w: &Worker, error: &Raised, frames: &[LiveFrame], level: i64) -> Option<Value> {
     let out = w.shared.out.clone();
     let image = &w.shared.image;
     let b = Break { frames };
     let restarts = restart_names(error);
-    let mut message = error.msg.clone();
+    let stepped = error.paused && error.msg == "step";
+    let mut message = if stepped { "stopped at a step".to_string() } else { error.msg.clone() };
     if let Some(hint) = &error.hint {
         message.push_str(&format!("\nhint: {hint}"));
     }
+    if error.paused {
+        message.push_str("\nThe code can go on (c), or go on a step: into the next call or loop turn (s), over a call (x), out of this function (o).");
+    }
     let place = frames.first().map_or("?".to_string(), |f| image.place(f.at));
+    let what = if stepped { "step" } else if error.paused { "interrupted" } else { "error" };
     let pending: Vec<String> = w.running.borrow().iter().rev().map(i64::to_string).collect();
     out.send(&format!(
-        "(:debug {} 1 ({} {} nil) {} {} {})",
+        "(:debug {} {level} ({} {} nil) {} {} {})",
         w.thread,
         lq(&message),
-        lq(&format!("   [error at {place}]")),
+        lq(&format!("   [{what} at {place}]")),
         list_of(restarts.iter().map(|(n, d)| format!("({} {})", lq(n), lq(d)))),
         frames_list(image, frames, 0, 20),
         list_of(pending),
     ));
-    out.send(&format!("(:debug-activate {} 1 nil)", w.thread));
+    out.send(&format!("(:debug-activate {} {level} nil)", w.thread));
     let leave = |id: i64, reply: Result<String, String>| {
-        out.send(&format!("(:debug-return {} 1 nil)", w.thread));
+        out.send(&format!("(:debug-return {} {level} nil)", w.thread));
         out.ret(reply, id);
     };
+    let go_on = |id: i64, step: Option<(runtime::Step, usize)>| {
+        if let Some((mode, frame)) = step {
+            runtime::step(mode, frames.len() - frame.min(frames.len()));
+        }
+        leave(id, Ok("nil".into()));
+        Some(Value::NONE)
+    };
     loop {
+        if w.unwinding.get() {
+            out.send(&format!("(:debug-return {} {level} nil)", w.thread));
+            return None;
+        }
         // While the programmer thinks, the collector need not wait for this thread.
         let job = {
             let _waiting = gc::waiting();
@@ -370,6 +429,7 @@ fn break_loop(w: &Worker, error: &Raised, frames: &[LiveFrame]) -> Option<Value>
                         }
                         None => out.ret(Err("no value was given".into()), id),
                     },
+                    Some("CONTINUE") => return go_on(id, None),
                     Some(_) => {
                         leave(id, Ok("nil".into()));
                         return None;
@@ -378,8 +438,23 @@ fn break_loop(w: &Worker, error: &Raised, frames: &[LiveFrame]) -> Option<Value>
                 }
             }
             "throw-to-toplevel" | "sldb-abort" => {
+                // Out of every break, not only this one.
+                w.unwinding.set(level > 1 && call == "throw-to-toplevel");
                 leave(id, Ok("nil".into()));
                 return None;
+            }
+            "sldb-continue" if error.paused => return go_on(id, None),
+            "sldb-step" | "sldb-next" | "sldb-out" if error.paused => {
+                let mode = match call.as_str() {
+                    "sldb-step" => runtime::Step::Into,
+                    "sldb-next" => runtime::Step::Over,
+                    _ => runtime::Step::Out,
+                };
+                return go_on(id, Some((mode, int_of(items.get(1)).unwrap_or(0).max(0) as usize)));
+            }
+            "sldb-continue" | "sldb-step" | "sldb-next" | "sldb-out" => {
+                out.output("the code cannot go on from an error, or step from one: give a value to go on with (RETURN), or give up. To step, interrupt a send while it runs (C-c C-b), then step from there\n");
+                out.ret(Ok("nil".into()), id);
             }
             "restart-frame" => match frame(1) {
                 Some(f) if f.info.again.is_some() => {
@@ -416,7 +491,6 @@ fn break_loop(w: &Worker, error: &Raised, frames: &[LiveFrame]) -> Option<Value>
                     }
                 }
             }
-            "sldb-step" | "sldb-next" | "sldb-out" => out.ret(Err("Rhom does not step through code".into()), id),
             _ => {
                 w.running.borrow_mut().push(id);
                 let answer = answer(&w.shared, &form, &module_of(&package), Some(&b));
@@ -430,7 +504,9 @@ fn break_loop(w: &Worker, error: &Raised, frames: &[LiveFrame]) -> Option<Value>
 /// The restarts a break offers, as Swank names them: the quit restart starred.
 fn restart_names(error: &Raised) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    if !error.fatal {
+    if error.paused {
+        out.push(("CONTINUE".to_string(), "Go on running.".to_string()));
+    } else if !error.fatal {
         out.push(("RETURN".to_string(), "Go on, with a value you give in place of what failed.".to_string()));
     }
     out.push(("*ABORT".to_string(), "Give up the evaluation.".to_string()));
@@ -441,28 +517,33 @@ fn restart_names(error: &Raised) -> Vec<(String, String)> {
 /// evaluate it in the failed operation's frame. `None` when none is given,
 /// or it does not evaluate (the client is told why).
 fn ask_value(w: &Worker, frames: &[LiveFrame]) -> Option<Value> {
+    let code = ask(w, "A value to go on with: ", "the break is waiting for a value")?;
+    match w.shared.image.eval_in_frame(&code, frames.first()?) {
+        Ok(v) => Some(v),
+        Err(d) => {
+            w.shared.out.output(&format!("{}\n", w.shared.image.render(&d)));
+            None
+        }
+    }
+}
+
+/// Ask the client a question in its minibuffer, `(:read-from-minibuffer
+/// ...)`, and wait for the answer: `None` when it is cancelled. A request
+/// that comes meanwhile is refused with `busy`.
+fn ask(w: &Worker, prompt: &str, busy: &str) -> Option<String> {
     let out = &w.shared.out;
     let tag = w.next_tag.get() + 1;
     w.next_tag.set(tag);
-    out.send(&format!("(:read-from-minibuffer {} {tag} {} \"\")", w.thread, lq("A value to go on with: ")));
+    out.send(&format!("(:read-from-minibuffer {} {tag} {} \"\")", w.thread, lq(prompt)));
     loop {
         let job = {
             let _waiting = gc::waiting();
             w.queue.recv().ok()?
         };
         match job {
-            Job::Answer { tag: t, text } if t == tag => {
-                let code = text?;
-                return match w.shared.image.eval_in_frame(&code, frames.first()?) {
-                    Ok(v) => Some(v),
-                    Err(d) => {
-                        out.output(&format!("{}\n", w.shared.image.render(&d)));
-                        None
-                    }
-                };
-            }
+            Job::Answer { tag: t, text } if t == tag => return text,
             Job::Answer { .. } => {}
-            Job::Rex { id, .. } => out.ret(Err("the break is waiting for a value".into()), id),
+            Job::Rex { id, .. } => out.ret(Err(busy.into()), id),
         }
     }
 }
@@ -487,6 +568,10 @@ fn location(image: &Image, at: u64) -> String {
 fn file_location(name: &str, line: u32, col: u32) -> String {
     let path = std::path::Path::new(name);
     let Ok(text) = std::fs::read_to_string(path) else {
+        // Sent from an editor's buffer with no file: the buffer, by its name.
+        if !name.starts_with('<') {
+            return format!("(:location (:buffer {}) (:line {line} {}) nil)", lq(name), col.saturating_sub(1));
+        }
         return format!("(:error {})", lq(&format!("`{name}` is not a file: it was typed, not loaded from one")));
     };
     let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
@@ -629,8 +714,8 @@ fn answer(shared: &Shared, form: &Datum, module: &str, b: Option<&Break>) -> Res
             let (values, failure) = image.eval_each(text(1), name, &mut module);
             match failure {
                 None => Ok(format!("(:values {} :module {})", list_of(values.last().map(|v| lq(v))), lq(&module))),
-                Some(d) if d.interrupted => Err("interrupted".into()),
                 Some(d) if d.broke => Err("given up at the break".into()),
+                Some(d) if d.interrupted => Err("interrupted".into()),
                 Some(d) => Ok(format!("(:error {} :module {})", lq(&image.render(&d)), lq(&module))),
             }
         }
@@ -659,7 +744,13 @@ fn answer(shared: &Shared, form: &Datum, module: &str, b: Option<&Break>) -> Res
         "find-definitions-for-emacs" => Ok(list_of(
             image.definition_sites(module, text(1)).into_iter().map(|(m, what, file, line, col)| format!("({} {})", lq(&format!("{what}  ({m})")), file_location(&file, line, col))),
         )),
-        "xref" => Ok(":not-implemented".into()),
+        // (swank:xref :calls "area"): who calls it, and the other kinds `uses_of` knows.
+        "xref" => match items.get(1).and_then(name).as_deref() {
+            Some(kind @ (":calls" | ":calls-who" | ":references" | ":sets")) => Ok(list_of(
+                image.uses_of(&kind[1..], text(2)).into_iter().map(|(m, what, file, line, col)| format!("({} {})", lq(&format!("{what}  ({m})")), file_location(&file, line, col))),
+            )),
+            _ => Ok(":not-implemented".into()),
+        },
 
         // The inspector.
         "init-inspector" => {
@@ -775,7 +866,9 @@ mod tests {
         }
         fn message(&mut self) -> String {
             let mut head = [0u8; 6];
-            self.stream.read_exact(&mut head).unwrap();
+            if let Err(e) = self.stream.read_exact(&mut head) {
+                panic!("no message came ({e}); before: {:?}", self.seen);
+            }
             let len = usize::from_str_radix(std::str::from_utf8(&head).unwrap(), 16).unwrap();
             let mut body = vec![0u8; len];
             self.stream.read_exact(&mut body).unwrap();
@@ -810,6 +903,76 @@ mod tests {
             let id = self.rex(form, "COMMON-LISP:T");
             self.until_return(id)
         }
+    }
+
+    #[test]
+    fn an_editor_interrupts_steps_breaks_twice_asks_and_cross_references() {
+        let (_turn, image) = image();
+        let addr = serve(Arc::new(image), "127.0.0.1:0").unwrap();
+        let mut c = Client::connect(addr);
+        let src = "fn count(n) {\n    var i = 0\n    while i < n { i = i + 1 }\n    i\n}\nfn spin() {\n    var k = 0\n    while true {\n        k = k + 1\n        count(3)\n    }\n}";
+        let id = c.rex(&format!("(RHOM::EVAL {} \"main\" \"<s>\")", lq(src)), ":REPL-THREAD");
+        assert!(c.until_return(id).contains("(:values (\"spin\")"));
+
+        // An interrupt stops the send in a break it can go on from.
+        let run = c.rex("(RHOM::EVAL \"spin()\" \"main\" \"<s>\")", ":REPL-THREAD");
+        let interrupt = |c: &mut Client| {
+            std::thread::sleep(Duration::from_millis(150));
+            c.write("(:EMACS-INTERRUPT :REPL-THREAD)");
+            c.until("(:debug ")
+        };
+        let debug = interrupt(&mut c);
+        assert!(debug.starts_with("(:debug 1 1 (\"interrupted\n") && debug.contains("[interrupted at <s>:") && debug.contains("((\"CONTINUE\" \"Go on running.\") (\"*ABORT\""), "{debug}");
+        let k = c.rex("(SWANK:INVOKE-NTH-RESTART-FOR-EMACS 1 0)", "1");
+        assert_eq!(c.until_return(k), format!("(:return (:ok nil) {k})"));
+        // It went on: the next interrupt finds it running.
+        interrupt(&mut c);
+        // A step stops at the next function entered or loop turn; out of
+        // `count` it stops in `spin`, at its loop.
+        let k = c.rex("(SWANK:SLDB-STEP 0)", "1");
+        c.until_return(k);
+        let debug = c.until("(:debug ");
+        assert!(debug.contains("(\"stopped at a step\n") && debug.contains("[step at <s>:"), "{debug}");
+        let mut debug = debug;
+        while !debug.contains("((0 \"spin  at <s>:") {
+            let k = c.rex("(SWANK:SLDB-OUT 0)", "1");
+            c.until_return(k);
+            debug = c.until("(:debug ");
+        }
+        // An error in what the break evaluates breaks again, a level deeper;
+        // giving that up goes back to the first.
+        let inner = c.rex("(SWANK:EVAL-STRING-IN-FRAME \"count(\\\"x\\\")\" 0 \"main\")", "1");
+        let debug = c.until("(:debug ");
+        assert!(debug.starts_with("(:debug 1 2 ") && debug.contains("(\"RETURN\""), "{debug}");
+        let k = c.rex("(SWANK:INVOKE-NTH-RESTART-FOR-EMACS 2 1)", "1");
+        c.until_return(k);
+        assert!(c.seen.iter().any(|m| m == "(:debug-return 1 2 nil)"), "{:?}", c.seen);
+        assert!(c.until_return(inner).starts_with("(:return (:abort "));
+        let k = c.rex("(SWANK:FRAME-LOCALS-AND-CATCH-TAGS 0)", "1");
+        assert!(c.until_return(k).contains(":name \"k\""), "still in the first break");
+        // From an error, the code cannot step.
+        let k = c.rex("(SWANK:THROW-TO-TOPLEVEL)", "1");
+        c.until_return(k);
+        assert_eq!(c.until_return(run), format!("(:return (:abort \"given up at the break\") {run})"));
+
+        // input() asks in the editor's minibuffer, with the program's prompt.
+        let id = c.rex("(RHOM::EVAL \"let who = input(\\\"name? \\\")\n\\\"hi \\\" ++ who\" \"main\" \"<s>\")", ":REPL-THREAD");
+        let asked = c.until("(:read-from-minibuffer ");
+        assert!(asked.starts_with("(:read-from-minibuffer 1 ") && asked.ends_with(" \"name? \" \"\")"), "{asked}");
+        let tag = asked.split(' ').nth(2).unwrap().to_string();
+        c.write(&format!("(:EMACS-RETURN 1 {tag} \"Ann\")"));
+        assert!(c.until_return(id).contains("(:values (\"\\\"hi Ann\\\"\")"));
+        assert!(c.seen.iter().any(|m| m == "(:write-string \"name? Ann\n\" nil)"), "{:?}", c.seen);
+
+        // Cross-references.
+        let callers = c.ask("(SWANK:XREF :CALLS \"count\")");
+        assert!(callers.contains("(\"fn spin  (main)\" (:location (:buffer \"<s>\")") || callers.contains("(\"fn spin  (main)\" (:error "), "{callers}");
+        assert!(!callers.contains("fn count"), "{callers}");
+        let calls = c.ask("(SWANK:XREF :CALLS-WHO \"spin\")");
+        assert!(calls.contains("\"calls count  (main)\""), "{calls}");
+        let sets = c.ask("(SWANK:XREF :SETS \"i\")");
+        assert!(sets.contains("\"fn count  (main)\"") && !sets.contains("spin"), "{sets}");
+        assert!(c.ask("(SWANK:XREF :MACROEXPANDS \"count\")").contains(":not-implemented"));
     }
 
     #[test]
@@ -870,7 +1033,9 @@ mod tests {
         let id = c.rex("(SWANK:EVAL-STRING-IN-FRAME \"k + 1\" 0 \"main\" 1 200)", "1");
         assert_eq!(c.until_return(id), format!("(:return (:ok \"4\") {id})"));
         let id = c.rex("(SWANK:FRAME-SOURCE-LOCATION 0)", "1");
-        assert!(c.until_return(id).contains("(:error \"`shapes.rhom` is not a file"));
+        // Sent from a buffer with no file: the buffer, at the line and column.
+        let place = c.until_return(id);
+        assert!(place.contains("(:location (:buffer \"shapes.rhom\") (:line 4 6) nil)"), "{place}");
         let id = c.rex("(SWANK:BACKTRACE 0 60)", "1");
         assert!(c.until_return(id).contains("(1 \"top level  at <e>:1:1\")"));
         // A question on a thread of its own answers while the break waits.

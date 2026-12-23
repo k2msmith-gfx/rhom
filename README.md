@@ -88,6 +88,15 @@ still callable from untyped code.
   `,frames`, `,frame N`, `,locals`, any expression or assignment in that frame,
   `,return EXPR` to go on with a value, `,restart N` to call frame N's
   function again after you have fixed it, `,abort`.
+- Ctrl-C stops running code at the same break prompt, from where it can go
+  on (`,continue`) or go on a step: `,step` stops at the next function
+  entered or loop turn, `,next` steps over calls, `,out` stops in the caller.
+- `rhom --swank ADDR` serves SLIME's protocol, so an editor drives the image
+  as it drives a Lisp: vel sends a `.rhom` file's code, and an error or an
+  interrupt stops in its debugger with the frames and their locals. There
+  it steps, and evaluates in a frame; `input()` asks in its minibuffer, and
+  who-calls, the inspector and M-. answer from the image. A program that
+  opens a window works from there too: a send runs on the main thread.
 - `printf("%-8s %6.2f\n", name, price)` prints as C's printf does (`%d`,
   `%f`, `%e`, `%g`, `%x`, `%s`, `%c`, with flags, width and precision), and
   `format(...)` gives the same text as a str. `clock()` is seconds since the

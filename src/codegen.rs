@@ -1053,8 +1053,9 @@ impl<'c, 'g> Codegen<'c, 'g> {
         Ok(phi.as_basic_value())
     }
 
-    /// A safe point: test the flag, and call the runtime if it is set.
-    fn safepoint(&self) -> R<()> {
+    /// A safe point: test the flag, and call the runtime if it is set. The
+    /// record notes `pos` only then, for a break or a step that stops here.
+    fn safepoint(&self, pos: Pos) -> R<()> {
         let flag = self.to_ptr(self.int(&rt::SAFEPOINT as *const _ as u64))?;
         let i32t = self.ctx.i32_type();
         let set = self.b.build_load(i32t, flag, "safepoint")?;
@@ -1066,6 +1067,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
         let slow = self.split(quiet, "cont", "safepoint")?;
         let cont = self.here();
         self.at(slow);
+        self.mark(pos)?;
         self.check(self.rt(rt::rhom_safepoint as *const () as usize, &[])?)?;
         self.b.build_unconditional_branch(cont)?;
         self.at(cont);
@@ -1370,7 +1372,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
         // Its captures do, if the name it was called by is redefined meanwhile, so
         // a closure reads them before it lets a collection run.
         if captures.is_empty() {
-            self.safepoint()?;
+            self.safepoint(body.pos)?;
         }
         if top {
             // At the break prompt, the locals of the stopped frame are in scope, where they live.
@@ -1399,7 +1401,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 self.frame().scopes[0].insert(name.clone(), local);
                 self.register(name, local)?;
             }
-            self.safepoint()?;
+            self.safepoint(body.pos)?;
         }
         for (i, p) in params.iter().enumerate() {
             let v = typed.get_nth_param(i as u32 + 1).unwrap();
@@ -3294,7 +3296,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 let (head, end) = (self.block("while"), self.block("end"));
                 self.b.build_unconditional_branch(head)?;
                 self.at(head);
-                self.safepoint()?;
+                self.safepoint(cond.pos)?;
                 let c = self.condition(cond)?;
                 let inside = self.block("body");
                 self.b.build_conditional_branch(c, inside, end)?;
@@ -3312,7 +3314,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 let (head, end) = (self.block("loop"), self.block("end"));
                 self.b.build_unconditional_branch(head)?;
                 self.at(head);
-                self.safepoint()?;
+                self.safepoint(body.pos)?;
                 self.frame().loops.push(Loop { continue_to: head, break_to: end, result: Some(result) });
                 self.expr(body)?;
                 self.frame().loops.pop();
@@ -3423,7 +3425,8 @@ fn size(e: &Expr, limit: usize) -> usize {
     n
 }
 
-fn children(e: &Expr) -> Vec<&Expr> {
+/// The expressions directly inside `e`.
+pub(crate) fn children(e: &Expr) -> Vec<&Expr> {
     fn opt(e: &Option<Box<Expr>>) -> Option<&Expr> {
         e.as_deref()
     }
