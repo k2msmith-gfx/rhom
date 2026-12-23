@@ -220,6 +220,11 @@ pub fn open(title, width, height, resizable = true) {
         say("a window is already open; call `gpu.close()` before opening another")
         return false
     }
+    // A window opened on another thread shows, but hears no clicks or keys.
+    if !sdl.SDL_IsMainThread() {
+        say("a window opens only on the program's main thread, and this code runs on another; if it was sent from an editor while a window was open, close that one and send it again")
+        return false
+    }
     if !sdl.SDL_Init(sdl.SDL_INIT_VIDEO) {
         say("SDL would not start: " ++ sdl.SDL_GetError())
         return false

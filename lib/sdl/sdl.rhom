@@ -42,6 +42,7 @@ pub let SDL_SCANCODE_LSHIFT = 225
 pub struct SDL_Rect { x: i32, y: i32, w: i32, h: i32 }
 
 pub extern fn SDL_Init(flags: u32) -> bool from sdl
+pub extern fn SDL_IsMainThread() -> bool from sdl
 pub extern fn SDL_Quit() from sdl
 pub extern fn SDL_GetError() -> cstr from sdl
 pub extern fn SDL_GetTicks() -> u64 from sdl

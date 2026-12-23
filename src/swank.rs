@@ -251,9 +251,9 @@ const MAIN_PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
 pub fn lend_main_thread() -> ! {
     let (tx, rx) = mpsc::channel::<MainJob>();
     *MAIN.lock().unwrap() = Some(tx);
+    // Each job frees the thread itself, before its answer is sent.
     for job in rx {
         job();
-        MAIN_BUSY.store(false, Ordering::Release);
     }
     loop {
         thread::park();
@@ -292,10 +292,13 @@ fn worker(shared: Arc<Shared>, queue: mpsc::Receiver<Job>, main_queue: mpsc::Rec
                     let home = home.clone();
                     away_since = std::time::Instant::now();
                     let job: MainJob = Box::new(move || {
-                        let m = run_rex(m, &form, &package, id);
-                        // Free before the worker is home, so the next send can have it.
+                        let (m, answer) = run_rex_quietly(m, &form, &package, id);
+                        let out = m.shared.out.clone();
+                        // The thread is free, and the worker home, before the client
+                        // hears the answer: a send it makes then has the main thread.
                         MAIN_BUSY.store(false, Ordering::Release);
                         let _ = home.send(m);
+                        out.ret(answer, id);
                     });
                     if main.send(job).is_err() {
                         MAIN_BUSY.store(false, Ordering::Release);
@@ -313,6 +316,13 @@ fn worker(shared: Arc<Shared>, queue: mpsc::Receiver<Job>, main_queue: mpsc::Rec
 /// Run one request on this thread, with the worker's output and break
 /// handler, and answer it; the worker is handed back for the next.
 fn run_rex(w: Worker, form: &Datum, package: &str, id: i64) -> Worker {
+    let (w, answer) = run_rex_quietly(w, form, package, id);
+    w.shared.out.ret(answer, id);
+    w
+}
+
+/// `run_rex`, the answer given back to be sent by the caller.
+fn run_rex_quietly(w: Worker, form: &Datum, package: &str, id: i64) -> (Worker, Result<String, String>) {
     let out = w.shared.out.clone();
     runtime::set_output_sink(Some(Box::new(move |t: &str| out.output(t))));
     let w = Rc::new(w);
@@ -334,11 +344,10 @@ fn run_rex(w: Worker, form: &Datum, package: &str, id: i64) -> Worker {
     w.running.borrow_mut().push(id);
     let answer = answer(&w.shared, form, &module_of(package), None);
     w.running.borrow_mut().pop();
-    w.shared.out.ret(answer, id);
     runtime::set_break_handler(None);
     runtime::set_input_source(None);
     runtime::set_output_sink(None);
-    Rc::try_unwrap(w).ok().expect("the break handler is gone, and with it its share of the worker")
+    (Rc::try_unwrap(w).ok().expect("the break handler is gone, and with it its share of the worker"), answer)
 }
 
 /// A break the worker is in: the functions still running.
