@@ -44,6 +44,18 @@ pub enum ExprKind {
     /// `try body catch e { handler }`; without `catch`, the value of `try body`
     /// is the body's, or the `Error` that stopped it.
     Try { body: Box<Expr>, name: Option<String>, handler: Option<Box<Expr>> },
+    /// `time!("render") { ... }`: a call of the macro `time!`, whose
+    /// arguments are trees. A block after the call is its last argument.
+    /// `callee` is a name, or `module.name`. Expanded before code is made.
+    MacroCall { callee: Box<Expr>, args: Vec<Expr> },
+    /// `quote { ... }`: the tree of the code inside, as a value.
+    Quote(Box<Expr>),
+    /// `$x` or `$(expr)` inside a quote: the tree that the value is.
+    Unquote(Box<Expr>),
+    /// `$...xs` inside a quote: each tree of the array, in a list of them.
+    Splice(Box<Expr>),
+    /// In a quote's template, where the hole with this number is filled.
+    Hole(u32),
     // The rest are only forms at the top level of a file or at the prompt.
     Struct(Box<StructDecl>),
     /// `enum Shape { Circle(r: float), Empty }`

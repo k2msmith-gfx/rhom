@@ -42,6 +42,8 @@ pub const PTR: u64 = 22;
 pub const PACKED: u64 = 23;
 /// A pointer to a `map::MapObj`.
 pub const MAP: u64 = 24;
+/// A syntax tree, for macros: a pointer to a `syntax::SyntaxObj`.
+pub const SYNTAX: u64 = 25;
 
 /// How many `f32`s a value with this tag holds.
 pub fn float_count(tag: u64) -> usize {
@@ -266,6 +268,7 @@ impl Value {
             MUTEX => "mutex",
             PTR => "ptr",
             MAP => "map",
+            SYNTAX => "tree",
             _ => "internal",
         }
     }
@@ -298,6 +301,7 @@ impl Value {
             }
             IMAGE => format!("<image {}x{}>", self.as_image().width, self.as_image().height),
             MAP => crate::map::repr(*self),
+            SYNTAX => crate::syntax::repr(*self),
             _ => self.display(),
         }
     }
@@ -315,7 +319,7 @@ impl Value {
                 let name = self.as_closure().name;
                 if name.is_null() { "<fn>".into() } else { format!("<fn {}>", unsafe { &*name }) }
             }
-            TUPLE | STRUCT | VEC2..=IMAGE | MAP => self.repr(),
+            TUPLE | STRUCT | VEC2..=IMAGE | MAP | SYNTAX => self.repr(),
             THREAD => "<thread>".into(),
             CHANNEL => "<channel>".into(),
             MUTEX => "<mutex>".into(),

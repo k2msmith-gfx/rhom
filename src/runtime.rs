@@ -1981,6 +1981,7 @@ pub fn builtins() -> Vec<Builtin> {
         .chain(crate::text::builtins())
         .chain(crate::io::builtins())
         .chain(crate::map::builtins())
+        .chain(crate::syntax::builtins())
         .chain(crate::image::introspection())
         .map(|(name, heading, doc, arity, code)| {
             let inner = Value { tag: NONE, bits: code as *const () as u64 };

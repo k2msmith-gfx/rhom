@@ -20,6 +20,7 @@ mod repl;
 mod runtime;
 mod serve;
 mod session;
+mod syntax;
 mod swank;
 mod threads;
 mod types;

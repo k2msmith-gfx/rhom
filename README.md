@@ -113,6 +113,15 @@ still callable from untyped code.
   checks one. `try work() catch e { print(e.message) }` handles any error, the
   language's or the program's, and an error inside `try` never stops at the
   break prompt. `try work()` alone gives the value, or the `Error` for `match`.
+- Macros: `macro twice(e) { quote { $e + $e } }`, called as `twice!(x)`. A
+  macro is given the trees of the code in its call and gives back the code to
+  compile in its place; a block after the call is its last argument, as in
+  `timed!("render") { draw(scene) }`. In a `quote`, `$x` puts in a tree,
+  `$(expr)` a computed one and `$...xs` each tree of an array; the names a
+  quote binds are its own, and `ident("it")` makes one the caller sees.
+  `source`, `kind`, `name`, `parts`, `fail` and `expand` look inside trees.
+  `pub macro` and `import m { twice! }` share one; defined again, what calls
+  it is compiled again.
 - The REPL protocol is served over TCP in scm's wire format.
 
 - Memory is garbage collected.

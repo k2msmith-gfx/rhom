@@ -419,7 +419,7 @@ fn collect_as_active() -> Stats {
 }
 
 fn is_heap(tag: u64) -> bool {
-    matches!(tag, STR | FN | TUPLE | BOX | STRUCT | VEC2..=IMAGE | THREAD | CHANNEL | MUTEX | PACKED | MAP)
+    matches!(tag, STR | FN | TUPLE | BOX | STRUCT | VEC2..=IMAGE | THREAD | CHANNEL | MUTEX | PACKED | MAP | SYNTAX)
 }
 
 /// Roughly the bytes an object takes.
@@ -508,6 +508,7 @@ unsafe fn free(tag: u64, addr: usize) {
         THREAD | CHANNEL | MUTEX => threads::free(tag, addr),
         PACKED => crate::cstruct::free(addr),
         MAP => crate::map::free(addr),
+        SYNTAX => crate::syntax::free(addr),
         _ => {}
     }
 }

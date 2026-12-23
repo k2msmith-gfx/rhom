@@ -368,10 +368,10 @@ Both are written in Rhom and come with it.
 
 ## Macros
 
-A macro is a Rhom function that runs at compile time: it receives syntax trees and returns the syntax tree to compile in their place. A macro call is marked with `@`.
+A macro is a Rhom function that runs at compile time: it receives syntax trees and returns the syntax tree to compile in their place. A macro call is marked with `!` after its name, as in Rust.
 
 ```
-macro time(label, body) {
+macro timed(label, body) {
     quote {
         let start  = clock()
         let result = $body
@@ -380,51 +380,53 @@ macro time(label, body) {
     }
 }
 
-macro assert(cond) {
-    let text = source(cond)                     // the expression as written
-    quote { if !$cond { error("assert failed: " ++ $text) } }
+macro check(cond) {
+    let text = source(cond)                     // the expression, as Rhom
+    quote { if !$cond { error("check failed: " ++ $text) } }
 }
 
-let img = @time("render") { render(scene) }     // trailing block = last argument
-@assert(img.width > 0)
+let img = timed!("render") { render(scene) }    // trailing block = last argument
+check!(img.width > 0)
 ```
 
-- **Calling:** `@name(args)` calls a macro. A block written after the call is passed as its last argument, so a macro can read like a built-in statement.
+- **Calling:** `name!(args)` calls a macro, and `name! { ... }` one whose only argument is a block. A block written after the call is passed as its last argument, so a macro can read like a built-in statement. In the condition of an `if` or `while`, the value of a `for` and the subject of a `match`, a `{` starts the body, so a macro call there takes no block after it, as a struct literal cannot follow `if` in Rust. `!` after a name was free: `!` is otherwise only a prefix, and `!=` one token.
+- **Defining:** `macro name(a, b) { ... }` defines a function named `name!`, which takes and gives back trees; its parameters have no types. So `describe`, `doc`, redefinition and modules treat it as a function. A file's functions are compiled in order, so a macro is defined before the lines below it are compiled.
 - **Arguments are parsed Rhom:** each argument is an ordinary expression or block, already parsed. A macro rearranges and generates code but cannot define new syntax, so editors and tools can always read a source file.
-- **Quoting:** `quote { ... }` builds a syntax tree. Inside it, `$x` inserts a tree, `$(expr)` inserts a computed one, and `$...xs` inserts each tree of an array.
-- **Hygiene:** names a macro introduces, like `start` above, cannot collide with names at the call site. `ident("name")` makes a deliberately visible name when capture is wanted.
-- **Full language at compile time:** a macro body is ordinary Rhom and can call any function already in the image, including file reads and maths.
+- **Quoting:** `quote { ... }` builds a syntax tree: of the one line inside it, or a block of several. Inside it, `$x` inserts a tree, `$(expr)` inserts a computed one, and `$...xs` inserts each tree of an array in a list (the arguments of a call, the items of an array or tuple, the lines of a block). `$x` may stand where a block goes (`if !$c $body`) and, holding the tree of a name, where a name is bound: `let $n = ...`, a pattern, a parameter. A number, a str, a bool or `none` is put in as written; an array or a tuple of trees as an array or tuple literal.
+- **Hygiene:** names a quote binds, like `start` above, are renamed (`start·3`, which cannot be typed), so they cannot collide with names at the call site. `ident("name")` makes a deliberately visible name when capture is wanted.
+- **Full language at compile time:** a macro body is ordinary Rhom and can call any function already in the image, including file reads and maths. An error in it is reported in the macro, with a note naming the call it was expanding; it stops at the break prompt as any error does.
 
 ### Syntax trees as data
 
-A syntax tree is an ordinary value of the built-in `Expr` type, taken apart with `match` and built with `quote`.
+A syntax tree is a value of the built-in type `tree`, built with `quote` and looked into with a few functions:
 
 ```
 macro swap(a, b) {
-    match (a, b) {
-        (Expr.Name(_), Expr.Name(_)) => quote {
-            let t = $a
-            $a = $b
-            $b = t
-        }
-        _ => fail(a, "swap needs two variable names")
+    if kind(a) != "name" || kind(b) != "name" {
+        fail(a, "swap! needs two variable names")
+    }
+    quote {
+        let t = $a
+        $a = $b
+        $b = t
     }
 }
 ```
 
-- **Node kinds:** `Name`, `Literal`, `Call`, `Index`, `Field`, `Block`, `If`, `Match`, `Fn`, `Let` and the rest of the grammar, each with its parts as fields.
-- **Source positions:** every tree keeps the position it was written at. `fail(tree, message)` reports an error at that position in the caller’s file.
-- **Seeing the result:** `expand(quote { @time("x") { f() } })` at the REPL prints the code a macro call turns into.
+- **Looking inside:** `kind(t)` is what the tree is, as a word: `"name"`, `"int"`, `"str"`, `"call"`, `"binary"`, `"block"`, `"if"`, `"let"`, `"fn"` and so on. `name(t)` is its name, if it has one: of a name, a field, an operator, the function a call calls. `parts(t)` is an array of the trees inside it: a call's arguments, a block's lines, an operator's two sides.
+- **Source positions:** every tree keeps the position it was written at. `fail(tree, message)` reports an error at that position in the caller’s file. Code a quote made has the position of the macro call.
+- **Seeing the result:** `expand(quote { timed!("x") { f() } })` at the REPL gives the code a macro call turns into, and the REPL prints a tree as `quote { ... }`. `source(t)` is a tree as Rhom text.
+- **Not built:** taking a tree apart with `match` (`Expr.Name(_)`), which waits for trees as an enum of every kind of node.
 
 ### Macros on declarations
 
-A macro call written on the line before a `fn` or `struct` receives that declaration and returns what to define instead.
+Not built. A macro call written on the line before a `fn` or `struct` receives that declaration and returns what to define instead.
 
 ```
-@memo
+memo!
 fn noise(x: int, y: int) -> float { ... }       // results cached in a map
 
-@layout
+layout!
 pub struct Vertex { pos: vec3, normal: vec3, uv: vec2 }
 // also defines Vertex.attributes for a GPU vertex buffer
 ```
@@ -433,10 +435,11 @@ Because a declaration macro receives a whole typed function as a tree, a library
 
 ### Macros in modules and the live image
 
-- **Export and import:** `pub macro` exports a macro, and it is imported by name like a function.
-- **Name resolution:** a name inside `quote` refers to what it means in the macro’s own module, whatever the caller has imported.
-- **Redefinition:** redefining a macro recompiles every function that used it, through the same dependency tracking that handles struct changes.
+- **Export and import:** `pub macro` exports a macro. It is called as `m.name!(...)`, or imported by name with its `!`: `import m { name! }`.
+- **Name resolution:** a name inside `quote` refers to what it means in the macro’s own module, whatever the caller has imported, private names included: the expansion writes it through a qualifier that cannot be typed (`%m.helper`). A name from a tree the macro was given keeps its meaning at the call site.
+- **Redefinition:** redefining a macro recompiles every function that used it, through the same dependency tracking that recompiles a function when one it has a copy of changes. A definition is kept as written, so it is expanded again.
 - **Order:** a macro must be defined before a form that calls it is compiled.
+- **Not built:** a quote inside a quote; who-calls for a macro in an editor.
 
 ## Graphics
 
@@ -736,7 +739,7 @@ The compiler is proposed in Rust on LLVM’s ORC JIT, built in stages that each 
    - Named arguments and defaults for functions are built. A call that names a value or leaves one out is completed when it runs, from the function's definition at that moment, so it costs a lookup that a call with every argument in place does not. A default written inside `fn(...)` without a name is an error.
    - A struct waits to be compiled like a constant or a C function, and a waiting declaration brings with it the ones it mentions. So the types of an `extern fn` are checked when it is first used; only that the C function exists is checked when the file loads.
    - Tested on macOS on ARM64 only.
-7. **Live-image depth.** Dependency tracking, struct migration, the resumable debugger and `seal` are built; a background optimisation tier was measured and decided against (Live image, item 7). Macros are not built.
+7. **Live-image depth.** Dependency tracking, struct migration, the resumable debugger and `seal` are built; a background optimisation tier was measured and decided against (Live image, item 7). Macros are built as in Macros, except declaration macros and `match` on trees.
 8. **Bundles for students, Windows included.** Not started; to do when the language is ready to hand out. A student gets one download per system and needs no Nix, Rust or LLVM: `bin/rhom`, the C libraries beside it (SDL3, wgpu-native), and the bundled packages in `lib/rhom`.
    - For every system: `rhom` looks for C libraries in its own `lib` directory as well as in `RHOM_LIBRARY_PATH`, and a build step produces the bundle.
    - For Windows, a native `rhom.exe` and not WSL, since wgpu reaches DirectX 12 directly there:
@@ -752,7 +755,7 @@ The compiler is proposed in Rust on LLVM’s ORC JIT, built in stages that each 
 
 - [ ] **Name.** Check `rhom` more thoroughly (package registries, trademarks). A first web search found nothing named Rhom, but Rhombus, a macro-extensible language built on Racket, is close in name.
 - [ ] **Default float width.** Proposed: `float` is f64 and `vec3` is f32, with `vec3d` for code that wants doubles. The alternative is f32 everywhere.
-- [ ] **Macros.** Designed (see Macros). Still to confirm: the @ marker on every macro call, and that macros cannot define new syntax.
+- [x] **Macros.** A call is marked with `!` after the name (`timed!(...)`, chosen over `@timed(...)` and over no marker, which would make a trailing block ambiguous after `if`), and macros cannot define new syntax.
 - [ ] **Dispatch rule.** Proposed: dispatch on all arguments. Dispatch on the first argument only is simpler and faster to resolve at run time.
 - [ ] **Saving an image.** Proposed: rebuild from source files. The alternative is a saved memory image as in SBCL, which starts faster but is much harder with LLVM-generated code.
 - [ ] **Threads.** The runtime and library split is settled (see Threads). Still to confirm: a global var is thread-local unless declared shared.

@@ -138,6 +138,19 @@ pub fn introspection() -> Vec<crate::graphics::Entry> {
     ]
 }
 
+/// `expand(tree)`: the tree with its macro calls expanded, in the module of the code that asks.
+pub fn expand_here(tree: &Expr) -> Result<Expr, Value> {
+    let Some((image, module)) = running_in() else {
+        return Err(runtime::fail("`expand` asks the image, which this thread cannot reach".into(), 0, Some("call it from code the image runs, not from a thread of its own")));
+    };
+    let mut e = tree.clone();
+    image.expand_macros(&mut e, &module, &mut Vec::new(), 0).map_err(|d| {
+        let msg = if d.pos.line > 0 { format!("{} (at line {}, column {})", d.msg, d.pos.line, d.pos.col) } else { d.msg };
+        runtime::fail(msg, 0, d.hint.as_deref())
+    })?;
+    Ok(e)
+}
+
 /// The image the code is running in, and its module.
 fn running_in() -> Option<(&'static Image, String)> {
     RUNNING_IN.with(|r| r.borrow().last().map(|(image, module)| (unsafe { &**image }, module.clone())))
@@ -387,7 +400,7 @@ impl Image {
     /// as `seal` compiles a module again. A sealed module stays as it is.
     /// What is running now goes on with the code it has.
     pub fn set_fast(&self, fast: bool) -> Result<(), Diagnostic> {
-        if self.locals.swap(!fast, std::sync::atomic::Ordering::AcqRel) == !fast {
+        if self.locals.swap(!fast, std::sync::atomic::Ordering::AcqRel) != fast {
             return Ok(());
         }
         let defined: Vec<Definition> = {
@@ -746,6 +759,28 @@ impl Image {
     /// The value is the last form's. Many small forms cost far less this
     /// way than one at a time; if one does not compile, none has run.
     fn run_together(&self, forms: &[&Expr], source: u32, module: &str, frame: Vec<LiveLocal>) -> Result<Value, Diagnostic> {
+        // Macro calls and quotes first, which run code: the lock is not held for that.
+        let mut macros: Vec<Vec<(&'static runtime::Global, u64)>> = Vec::new();
+        let mut expanded: Vec<Option<Expr>> = Vec::new();
+        for form in forms {
+            let mut uses = Vec::new();
+            expanded.push(if crate::syntax::has_macros(form) {
+                let mut e = (*form).clone();
+                self.expand_macros(&mut e, module, &mut uses, 0).map_err(|mut d| {
+                    if d.source == 0 {
+                        d.source = source;
+                    }
+                    d
+                })?;
+                Some(e)
+            } else {
+                None
+            });
+            macros.push(uses);
+        }
+        let originals = forms;
+        let forms: Vec<&Expr> = forms.iter().zip(&expanded).map(|(f, e)| e.as_ref().unwrap_or(f)).collect();
+        let forms = &forms[..];
         let mut used = Vec::new();
         let entries = unsafe {
             // What the compiler makes (constants, definitions) is kept for good.
@@ -766,7 +801,10 @@ impl Image {
                 cg.used.borrow_mut().clear();
                 cg.inlined.borrow_mut().clear();
                 let symbol = cg.another(form, id + k as u32);
-                used.push((std::mem::take(&mut *cg.used.borrow_mut()), std::mem::take(&mut *cg.inlined.borrow_mut())));
+                // A function is compiled again when a macro it calls is defined again, as when one it has a copy of is.
+                let mut inlined = std::mem::take(&mut *cg.inlined.borrow_mut());
+                inlined.extend(macros[k].iter().copied());
+                used.push((std::mem::take(&mut *cg.used.borrow_mut()), inlined));
                 symbol
             }).collect::<Result<Vec<String>, Diagnostic>>().and_then(|symbols| {
                 cg.module.verify().map_err(|e| internal(format!("the generated code is invalid: {}", e.to_string())))?;
@@ -804,7 +842,8 @@ impl Image {
                 return Err(self.diagnose(take_error(), module));
             }
         }
-        self.remember(forms, used, source, module);
+        // What is kept is the form as written, so compiling it again expands its macros again.
+        self.remember(originals, used, source, module);
         if !self.recompiling.load(std::sync::atomic::Ordering::Acquire) {
             self.recompile();
         }
@@ -893,6 +932,183 @@ impl Image {
             runtime::say(&format!("note: `{name}` still uses the old {list}, because it does not compile with the new {ones}:"));
             runtime::say(self.render(&e).trim_end());
         }
+    }
+
+    /// Expand the macro calls in `e`, and compile its quotes into calls of
+    /// `%quote`. Each macro called is added to `uses`, with the function it
+    /// was then, so that what calls it is compiled again when it changes.
+    fn expand_macros(&self, e: &mut Expr, module: &str, uses: &mut Vec<(&'static runtime::Global, u64)>, depth: u32) -> Result<(), Diagnostic> {
+        match &mut e.kind {
+            ExprKind::Quote(body) => {
+                let (id, mut holes) = crate::syntax::template(body);
+                for hole in &mut holes {
+                    self.expand_macros(hole, module, uses, depth)?;
+                }
+                let pos = e.pos;
+                let args = std::iter::once(Expr { kind: ExprKind::Int(id as i64), pos }).chain(holes).collect();
+                *e = Expr { kind: ExprKind::Call { callee: Box::new(Expr { kind: ExprKind::Name(crate::syntax::QUOTE.into()), pos }), args }, pos };
+                Ok(())
+            }
+            ExprKind::MacroCall { callee, args } => {
+                let pos = e.pos;
+                let written = crate::parser::macro_name(callee);
+                if depth >= 100 {
+                    return Err(Diagnostic::new(format!("the macro `{written}!` expands into a call of itself, over and over"), pos)
+                        .hint("a macro's result may call macros, but must come to an end: check the code it gives back"));
+                }
+                let (global, f, home) = self.find_macro(callee, module, pos)?;
+                let arity = f.as_closure().arity;
+                if arity != crate::value::VARIADIC && arity != args.len() as u64 {
+                    let heading = self.describe(module, &format!("{written}!")).and_then(|d| d.signature).map(|s| s.replacen(&format!("fn {written}!"), &format!("macro {written}"), 1)).unwrap_or_default();
+                    let trees = |n: u64| if n == 1 { "1 tree".to_string() } else { format!("{n} trees") };
+                    return Err(Diagnostic::new(format!("`{written}!` takes {}, but this call gives it {}", trees(arity), trees(args.len() as u64)), pos)
+                        .hint(format!("it is defined as `{}`; a block after the call is its last argument", heading.trim_end_matches(" {"))));
+                }
+                let trees: Vec<Value> = args.iter().map(|a| Value::syntax(a.clone())).collect();
+                trees.iter().for_each(|t| gc::pin(*t));
+                let result = self.call_in_image(f, &trees, module);
+                trees.iter().for_each(|t| gc::unpin(*t));
+                let failed_at = crate::syntax::take_failed_at();
+                if result.tag == ERROR {
+                    let raised = take_error();
+                    if let Some(at) = failed_at {
+                        // `fail(tree, message)`: at the tree, in the caller's code.
+                        let mut d = Diagnostic::new(raised.msg, if at == Pos::default() { pos } else { at });
+                        d.hint = raised.hint;
+                        d.broke = raised.broke;
+                        return Err(d);
+                    }
+                    let mut d = self.diagnose(raised, module);
+                    d.note = Some(format!("while the macro `{written}!` was making the code for its call at line {}", pos.line));
+                    return Err(d);
+                }
+                gc::pin(result);
+                let tree = crate::syntax::tree_of(result);
+                gc::unpin(result);
+                let mut tree = tree.map_err(|_| {
+                    let raised = take_error();
+                    Diagnostic::new(format!("the macro `{written}!` gave back what is not code: {}", raised.msg), pos).hint("a macro gives back a tree, made with `quote { ... }`")
+                })?;
+                if home != module {
+                    self.pin_names(&mut tree, &home, module);
+                }
+                crate::syntax::place_at(&mut tree, pos);
+                uses.push((global, f.bits));
+                *e = tree;
+                self.expand_macros(e, module, uses, depth + 1)
+            }
+            _ => {
+                for child in crate::syntax::children_mut(e) {
+                    self.expand_macros(child, module, uses, depth)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// A name in the code a macro of `home` made means what it means in
+    /// `home`, whatever `caller` imports: `helper` becomes `%home.helper`,
+    /// through a qualifier that cannot be written. The names of the trees the
+    /// macro was given have their places in the caller's file, and are left.
+    fn pin_names(&self, e: &mut Expr, home: &str, caller: &str) {
+        let mut state = self.state();
+        let target = |state: &State, n: &str| -> Option<String> {
+            if state.globals.get(home, n).is_some_and(|g| g.declared) {
+                return Some(home.to_string());
+            }
+            state.globals.modules.get(home).and_then(|m| m.imported.get(n)).cloned()
+        };
+        let hidden = |state: &mut State, m: String| -> String {
+            let q = format!("%{m}");
+            state.globals.module(caller).qualifiers.insert(q.clone(), m);
+            q
+        };
+        fn walk(e: &mut Expr, f: &mut dyn FnMut(&mut Expr) -> bool) {
+            if f(e) {
+                for child in crate::syntax::children_mut(e) {
+                    walk(child, f);
+                }
+            }
+        }
+        walk(e, &mut |e: &mut Expr| {
+            let made = e.pos == Pos::default();
+            match &mut e.kind {
+                ExprKind::Name(n) if made && !n.contains('·') => {
+                    if let Some(m) = target(&state, n) {
+                        let (pos, name) = (e.pos, std::mem::take(n));
+                        let q = hidden(&mut state, m);
+                        e.kind = ExprKind::Field { object: Box::new(Expr { kind: ExprKind::Name(q), pos }), name };
+                    }
+                    false
+                }
+                // `geo.area`, where the macro's module imported geo.
+                ExprKind::Field { object, .. } if object.pos == Pos::default() && matches!(&object.kind, ExprKind::Name(q) if state.globals.modules.get(home).is_some_and(|m| m.qualifiers.contains_key(q))) => {
+                    let ExprKind::Name(q) = &mut object.kind else { unreachable!() };
+                    let m = state.globals.modules[home].qualifiers[q.as_str()].clone();
+                    *q = hidden(&mut state, m);
+                    false
+                }
+                ExprKind::MacroCall { callee, .. } if callee.pos == Pos::default() => {
+                    if let ExprKind::Name(n) = &callee.kind {
+                        if let Some(m) = target(&state, &format!("{n}!")) {
+                            let q = hidden(&mut state, m);
+                            let name = n.clone();
+                            callee.kind = ExprKind::Field { object: Box::new(Expr { kind: ExprKind::Name(q), pos: callee.pos }), name };
+                        }
+                    }
+                    true
+                }
+                _ => true,
+            }
+        });
+    }
+
+    /// The macro a call names: `time`, the module's own or one it imported,
+    /// or `geo.time`. Gives its name's global and the function it holds.
+    fn find_macro(&self, callee: &Expr, module: &str, pos: Pos) -> Result<(&'static runtime::Global, Value, String), Diagnostic> {
+        let written = crate::parser::macro_name(callee);
+        let state = self.state();
+        let mut hidden = false;
+        let (home, name) = match &callee.kind {
+            ExprKind::Field { object, name } => {
+                let ExprKind::Name(q) = &object.kind else { unreachable!("the parser allows `q.name!` only") };
+                // `%m`: a name a macro of m made, which may use what m keeps private.
+                hidden = q.starts_with('%');
+                let Some(m) = state.globals.modules.get(module).and_then(|m| m.qualifiers.get(q)).cloned() else {
+                    return Err(Diagnostic::new(format!("there is no module `{q}` here, for the macro `{written}!`"), pos).hint(format!("import it first: `import {q}`")));
+                };
+                (m, name.clone())
+            }
+            ExprKind::Name(n) => (state.globals.home_of(module, &format!("{n}!")), n.clone()),
+            _ => unreachable!("the parser allows `name!` and `q.name!` only"),
+        };
+        let info = state.globals.get(&home, &format!("{name}!")).filter(|g| g.declared && (home == module || hidden || g.public || state.globals.modules.get(module).is_some_and(|m| m.imported.get(&format!("{name}!")) == Some(&home))));
+        match info.and_then(|g| g.global.get().map(|v| (g.global, v))) {
+            Some((global, f)) if f.tag == crate::value::FN => Ok((global, f, home)),
+            _ => {
+                let function = state.globals.get(&home, &name).is_some_and(|g| g.declared && g.generic.is_some()) || state.globals.get(crate::codegen::PRELUDE, &name).is_some_and(|g| g.declared);
+                let hint = if function {
+                    format!("`{name}` is a function, not a macro: call it without the `!`, as `{written}(...)`")
+                } else if home != module {
+                    format!("the module `{home}` has no public macro `{name}`; it is defined there as `pub macro {name}(...) {{ ... }}`")
+                } else {
+                    format!("define it above the line that calls it: `macro {name}(x) {{ quote {{ ... }} }}`; or import the module that has it, as `import m {{ {name}! }}`")
+                };
+                Err(Diagnostic::new(format!("there is no macro `{written}!`"), pos).hint(hint))
+            }
+        }
+    }
+
+    /// Call a function of the image from the compiler, as running code would.
+    fn call_in_image(&self, f: Value, args: &[Value], module: &str) -> Value {
+        let evaluation = runtime::enter_eval(self.operators);
+        let jit = ffi::enter(&self.jit);
+        RUNNING_IN.with(|r| r.borrow_mut().push((self as *const Image, module.to_string())));
+        let v = runtime::call(f, args);
+        RUNNING_IN.with(|r| r.borrow_mut().pop());
+        ffi::enter(jit);
+        runtime::leave_eval(evaluation);
+        v
     }
 
     /// For an `extern fn`, the function that stands for it.
@@ -1895,6 +2111,62 @@ let t = Node(1, Node(2, Node(3)), Node(4))
     }
 
     #[test]
+    fn macros() {
+        let (_turn, image) = image();
+        let ok = |src: &str| result(&image, src);
+        // A quote puts trees in; the names a quote binds are its own (hygiene).
+        assert_eq!(ok("macro twice(e) { quote { $e + $e } }\ntwice!(3 * 2)"), "12");
+        assert_eq!(ok("macro timed(label, body) {\n    quote {\n        let start = 100\n        let result = $body\n        result\n    }\n}\nlet start = 1\ntimed!(\"x\") { start + 1 }"), "2");
+        // A block after the call is the last argument, except where a `{` starts a body.
+        assert_eq!(ok("macro unless(c, body) { quote { if !$c $body } }\nvar n = 0\nunless!(n > 5) { n = 7 }\nn"), "7");
+        assert_eq!(ok("macro same(e) { quote { $e } }\nif same!(true) { 1 } else { 2 }"), "1");
+        // `$...xs` puts in each tree of an array; `parts`, `kind`, `name` look inside a tree.
+        assert_eq!(ok("macro list(t) { let items = parts(t)\n quote { [$...items] } }\nlist!((1, 2, 3))"), "[1, 2, 3]");
+        assert_eq!(ok("(kind(quote { f(x) }), name(quote { f(x) }), kind(quote { 1 + 2 }), name(quote { 7 }))"), "(\"call\", \"f\", \"binary\", none)");
+        // `$name` where a name is bound, with `ident`: a name the caller's code sees.
+        assert_eq!(ok("macro define(n, v) { quote { let $n = $v } }\ndefine!(answer, 42)\nanswer"), "42");
+        assert_eq!(ok("macro each(xs, body) { let it = ident(\"it\")\n quote { for $it in $xs $body } }\nvar t = 0\neach!([1, 2, 3]) { t += it }\nt"), "6");
+        // `source`, `expand`, and a tree as the prompt shows it.
+        assert_eq!(ok("macro check(c) { let text = source(c)\n quote { if !$c { error(\"check failed: \" ++ $text) } } }\ncheck!(1 + 1 == 3)"), "error: check failed: 1 + 1 == 3");
+        assert_eq!(ok("expand(quote { twice!(a) })"), "quote { a + a }");
+        assert_eq!(ok("quote { let y = 1 + 2 * 3 }").starts_with("quote { let y·"), true);
+        // Errors: at the tree `fail` was given, or in the macro with a note.
+        assert_eq!(ok("macro swap(a, b) { if kind(a) != \"name\" { fail(a, \"swap! needs names\") }\n quote { 1 } }\nswap!(f(1), x)"), "error: swap! needs names");
+        let d = image.eval("swap!(f(1), x)", "t.rhom").unwrap_err();
+        assert_eq!((d.pos.line, d.pos.col), (1, 7));
+        assert_eq!(ok("nope!(1)"), "error: there is no macro `nope!`");
+        assert_eq!(ok("print!(1)"), "error: there is no macro `print!`");
+        assert_eq!(ok("twice!(1, 2)"), "error: `twice!` takes 1 tree, but this call gives it 2 trees");
+        assert_eq!(ok("macro loopy(a) { quote { loopy!($a) } }\nloopy!(1)"), "error: the macro `loopy!` expands into a call of itself, over and over");
+        assert_eq!(ok("macro bad(a) { [print] }\nbad!(1)"), "error: the macro `bad!` gave back what is not code: a function cannot be put into code; a macro works with trees");
+        assert_eq!(ok("let x = $y"), "error: `$` puts a tree into a `quote`, and this is not inside one");
+        // Defining a macro again compiles again what calls it.
+        assert_eq!(ok("fn f() { twice!(21) }\nf()"), "42");
+        assert_eq!(ok("macro twice(e) { quote { $e * 3 } }\nf()"), "63");
+    }
+
+    #[test]
+    fn macros_across_modules() {
+        let (_turn, image) = image();
+        let files = Files::new("macros", &[
+            ("tools.rhom", "fn helper(x) { x * 100 }\npub macro scaled(e) { quote { helper($e) } }\npub macro twice(e) { quote { $e + $e } }\nmacro hidden(e) { quote { $e } }\n"),
+            ("app.rhom", "import tools { twice! }\nimport tools\nfn f() { twice!(21) }\nfn g() { tools.scaled!(2) }\n"),
+        ]);
+        image.load_program(&files.0.join("app.rhom")).unwrap();
+        let ok = |src: &str, module: &str| match image.eval_in(src, "t", module) {
+            Ok(text) => text.unwrap_or_default(),
+            Err(d) => format!("error: {}", d.msg),
+        };
+        // A name in a macro's quote means what it means in the macro's module, private or not.
+        assert_eq!(ok("(f(), g())", "app"), "(42, 200)");
+        assert_eq!(ok("let helper = 7\ntools.scaled!(3)", "app"), "300");
+        assert_eq!(ok("tools.hidden!(1)", "app"), "error: there is no macro `tools.hidden!`");
+        // Defined again in its module, an imported macro's callers are compiled again.
+        ok("macro twice(e) { quote { $e * 3 } }", "tools");
+        assert_eq!(ok("f()", "app"), "63");
+    }
+
+    #[test]
     fn cross_references_skip_locals_of_the_same_name() {
         let (_turn, image) = image();
         let files = Files::new("xref", &[
@@ -2695,7 +2967,7 @@ let t = Node(1, Node(2, Node(3)), Node(4))
             ("fn f(v: shapes.Vec2) { v }", "error: `shapes` is not a module imported here\n  at test.rhom:1:6\n  1 | fn f(v: shapes.Vec2) { v }\n    |      ^\n  hint: import the module at the top of the file; then `shapes.Vec2` names its type"),
             ("let size = 1\nimport scene.geometry { size }", "error: this module already defines `size`\n  at test.rhom:2:25\n  2 | import scene.geometry { size }\n    |                         ^\n  hint: import `scene.geometry` without the braces and write `geometry.size`"),
             ("fn f() {\n    import scene.geometry\n}", "error: an `import` can only be at the top level of a file, not inside a function or a block\n  at test.rhom:2:5\n  2 |     import scene.geometry\n    |     ^\n  hint: put the imports at the top of the file"),
-            ("pub 3", "error: expected `fn`, `struct`, `enum`, `let`, `var` or `extern fn`, found `3`\n  at test.rhom:1:5\n  1 | pub 3\n    |     ^\n  hint: `pub` goes before a definition, to let other modules use it: `pub fn area(r) { ... }`"),
+            ("pub 3", "error: expected `fn`, `macro`, `struct`, `enum`, `let`, `var` or `extern fn`, found `3`\n  at test.rhom:1:5\n  1 | pub 3\n    |     ^\n  hint: `pub` goes before a definition, to let other modules use it: `pub fn area(r) { ... }`"),
             ("reload nowhere", "error: the module `nowhere` was not loaded from a file, so it cannot be reloaded\n  at test.rhom:1:1\n  1 | reload nowhere\n    | ^"),
         ] {
             let actual = match image.eval_in(src, "test.rhom", "app") {
@@ -3278,7 +3550,7 @@ let t = Node(1, Node(2, Node(3)), Node(4))
             ("fn f(x: i32) { x }", "error: `i32` is a type for an `extern fn` or a field of a struct only\n  at test.rhom:7:6\n  7 | fn f(x: i32) { x }\n    |      ^\n  hint: here write `int`: Rhom has one kind of int, and `i32` says how C stores it"),
             ("fn f(x: f32) { x }", "error: `f32` is a type for an `extern fn` or a field of a struct only\n  at test.rhom:7:6\n  7 | fn f(x: f32) { x }\n    |      ^\n  hint: here write `float`: Rhom has one kind of float, and `f32` says how C stores it"),
             ("extern fn sqrtf(v: vec3) -> f32", "error: `vec3` cannot be passed to C by itself yet\n  at test.rhom:7:17\n  7 | extern fn sqrtf(v: vec3) -> f32\n    |                 ^\n  hint: declare the parameter `ptr<f32>` and give the vector or matrix: C then gets the address of its floats; or put it in a struct"),
-            ("pub extern ffs(n: i32) -> i32", "error: expected `fn`, `struct`, `enum`, `let`, `var` or `extern fn`, found `extern`\n  at test.rhom:7:5\n  7 | pub extern ffs(n: i32) -> i32\n    |     ^\n  hint: `pub` goes before a definition, to let other modules use it: `pub fn area(r) { ... }`"),
+            ("pub extern ffs(n: i32) -> i32", "error: expected `fn`, `macro`, `struct`, `enum`, `let`, `var` or `extern fn`, found `extern`\n  at test.rhom:7:5\n  7 | pub extern ffs(n: i32) -> i32\n    |     ^\n  hint: `pub` goes before a definition, to let other modules use it: `pub fn area(r) { ... }`"),
         ] {
             reports(&mut wrong, &format!("{small}{src}"), expected);
         }

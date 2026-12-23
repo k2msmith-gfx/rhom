@@ -515,7 +515,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
                     return Err(Diagnostic::new(format!("`{q}` is not a module imported here"), pos)
                         .hint(format!("import the module at the top of the file; then `{q}.{name}` names its type")));
                 };
-                self.globals.check_export(&self.home, &module, name, pos)?;
+                self.globals.check_export(if q.starts_with('%') { &module } else { &self.home }, &module, name, pos)?;
                 (module, name)
             }
             None => {
@@ -2170,7 +2170,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
             ExprKind::Field { object, name } => match &object.kind {
                 ExprKind::Name(q) => match self.qualifier(q) {
                     Some(module) => {
-                        self.globals.check_export(&self.home, &module, name, callee.pos)?;
+                        self.globals.check_export(if q.starts_with('%') { &module } else { &self.home }, &module, name, callee.pos)?;
                         let module = self.globals.qualified(&module, name);
                         self.globals.get(&module, name).filter(|g| g.declared).and_then(|g| g.strukt)
                     }
@@ -3105,7 +3105,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
                     // `m.f(x)` calls `f` of the imported module `m`.
                     if let ExprKind::Name(q) = &object.kind {
                         if let Some(module) = self.qualifier(q) {
-                            self.globals.check_export(&self.home, &module, name, callee.pos)?;
+                            self.globals.check_export(if q.starts_with('%') { &module } else { &self.home }, &module, name, callee.pos)?;
                             let module = self.globals.qualified(&module, name);
                             let values = self.exprs(args)?;
                             return self.call_global(&module, name, &values, &arg_pos, pos);
@@ -3152,7 +3152,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 // `m.name` is a name of the imported module `m`.
                 if let ExprKind::Name(q) = &object.kind {
                     if let Some(module) = self.qualifier(q) {
-                        self.globals.check_export(&self.home, &module, name, pos)?;
+                        self.globals.check_export(if q.starts_with('%') { &module } else { &self.home }, &module, name, pos)?;
                         let module = self.globals.qualified(&module, name);
                         return Ok(any(self.read_global(&module, name, pos)?));
                     }
@@ -3384,6 +3384,10 @@ impl<'c, 'g> Codegen<'c, 'g> {
             ExprKind::Lib { .. } => return top_only("a `lib`", "open the library at the top of the file"),
             ExprKind::Extern(_) => return top_only("an `extern fn`", "declare the C function at the top of the file"),
             ExprKind::CCall(c) => self.ccall(c, pos)?,
+            // The image expands macros and quotes before code is made (`syntax::expand`).
+            ExprKind::MacroCall { .. } | ExprKind::Quote(_) | ExprKind::Unquote(_) | ExprKind::Splice(_) | ExprKind::Hole(_) => {
+                return Err(Diagnostic::new("internal compiler error: a macro call or quote was not expanded", pos));
+            }
         })
     }
 }
@@ -3432,6 +3436,9 @@ pub(crate) fn children(e: &Expr) -> Vec<&Expr> {
     }
     match &e.kind {
         ExprKind::Named { value, .. } => vec![value],
+        ExprKind::MacroCall { callee, args } => std::iter::once(&**callee).chain(args).collect(),
+        ExprKind::Quote(inner) | ExprKind::Unquote(inner) | ExprKind::Splice(inner) => vec![inner],
+        ExprKind::Hole(_) => vec![],
         ExprKind::Int(_)
         | ExprKind::Float(_)
         | ExprKind::Str(_)

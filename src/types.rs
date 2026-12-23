@@ -385,6 +385,7 @@ impl Kind {
                 None => "an array".into(),
             },
             (value::IMAGE, _) => "an image".into(),
+            (value::SYNTAX, _) => "a tree".into(),
             (value::MAP, _) => match self.elem {
                 Some(Ty::Map((Ty::Any, Ty::Any))) | None => "a map".into(),
                 Some(ty) => format!("a {} map", ty.name()),

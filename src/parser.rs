@@ -7,7 +7,7 @@ use crate::lexer::{lex, Piece, Tok, Token};
 type R<T> = Result<T, Diagnostic>;
 
 /// Binary operators, loosest binding first. All are left-associative.
-const LEVELS: &[&[&str]] = &[
+pub const LEVELS: &[&[&str]] = &[
     &["||"],
     &["&&"],
     &["==", "!="],
@@ -32,7 +32,7 @@ const RANGE: usize = 5;
 /// Parse a whole source text into its top-level forms.
 pub fn parse(src: &str) -> R<Vec<Expr>> {
     let lexed = lex(src)?;
-    let mut p = Parser { toks: lexed.tokens, i: 0, unclosed: lexed.unclosed, docs: lexed.docs };
+    let mut p = Parser { toks: lexed.tokens, i: 0, unclosed: lexed.unclosed, docs: lexed.docs, quoting: false, condition: false };
     let mut forms = Vec::new();
     p.skip_newlines();
     while *p.peek() != Tok::Eof {
@@ -44,6 +44,24 @@ pub fn parse(src: &str) -> R<Vec<Expr>> {
     }
     unused_negation(&forms)?;
     Ok(forms)
+}
+
+/// Whether `e` can name a macro before a `!`: `time`, or `geo.time`.
+fn is_macro_name(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Name(_) => true,
+        ExprKind::Field { object, .. } => matches!(object.kind, ExprKind::Name(_)),
+        _ => false,
+    }
+}
+
+/// The macro's name as written: `time`, or `geo.time`.
+pub fn macro_name(e: &Expr) -> String {
+    match &e.kind {
+        ExprKind::Name(n) => n.clone(),
+        ExprKind::Field { object, name } => format!("{}.{name}", macro_name(object)),
+        _ => String::new(),
+    }
 }
 
 /// A line that starts with `-` is a value of its own. Before another line its
@@ -84,7 +102,7 @@ fn template(pieces: &[Piece], pos: Pos) -> R<Expr> {
                     }
                     d
                 };
-                let mut p = Parser { toks: lexed.tokens, i: 0, unclosed: None, docs: Default::default() };
+                let mut p = Parser { toks: lexed.tokens, i: 0, unclosed: None, docs: Default::default(), quoting: false, condition: false };
                 let value = p.expr().map_err(at_brace)?;
                 if *p.peek() != Tok::Eof {
                     return p.unexpected::<Expr>("`}`").map_err(|d| {
@@ -123,6 +141,12 @@ struct Parser {
     unclosed: Option<(char, Pos)>,
     /// The `///` lines before a token, by the token's index.
     docs: std::collections::HashMap<usize, String>,
+    /// Inside `quote { ... }`, where `$` fills in a tree.
+    quoting: bool,
+    /// In the condition of an `if` or `while`, the value of a `for` or the
+    /// subject of a `match`, where a `{` starts the body: a macro call there
+    /// takes no block after it.
+    condition: bool,
 }
 
 fn describe(t: &Tok) -> String {
@@ -271,6 +295,14 @@ impl Parser {
         }
     }
 
+    /// A name that is bound: a parameter. In a quote `$x` stands for the name the tree x holds.
+    fn binding(&mut self) -> R<String> {
+        if self.quoting && self.eat("$") {
+            return Ok(format!("${}", self.ident()?));
+        }
+        self.ident()
+    }
+
     /// Comma-separated items up to `close`, which is consumed. A trailing comma is allowed.
     fn list<T>(&mut self, close: &str, mut item: impl FnMut(&mut Self) -> R<T>) -> R<Vec<T>> {
         let mut items = Vec::new();
@@ -321,14 +353,28 @@ impl Parser {
                 let inner = self.top_level()?.expect("an `extern fn` starts here");
                 return Ok(Some(Expr { kind: ExprKind::Pub(Box::new(inner)), pos }));
             }
-            if !(self.at_kw("fn") || self.at_kw("struct") || self.at_kw("enum") || self.at_kw("let") || self.at_kw("var")) {
-                return self.unexpected::<Option<Expr>>("`fn`, `struct`, `enum`, `let`, `var` or `extern fn`").map_err(|d| d.hint("`pub` goes before a definition, to let other modules use it: `pub fn area(r) { ... }`"));
+            if !(self.at_kw("fn") || self.at_kw("struct") || self.at_kw("enum") || self.at_kw("let") || self.at_kw("var") || self.at_kw("macro")) {
+                return self.unexpected::<Option<Expr>>("`fn`, `macro`, `struct`, `enum`, `let`, `var` or `extern fn`").map_err(|d| d.hint("`pub` goes before a definition, to let other modules use it: `pub fn area(r) { ... }`"));
             }
             let inner = self.statement()?;
             if matches!(&inner.kind, ExprKind::Fn(def) if def.name.is_none()) {
                 return Err(Diagnostic::new("`pub` needs a function with a name", inner.pos).hint("write `pub fn name(...) { ... }`"));
             }
             ExprKind::Pub(Box::new(inner))
+        } else if self.eat_kw("macro") {
+            // A macro is a function named with its `!`, run when code that calls it is compiled.
+            let name = self.ident()?;
+            let f = self.function_rest(pos, Some(format!("{name}!")))?;
+            if let ExprKind::Fn(def) = &f.kind {
+                if let Some(p) = def.params.iter().find(|p| p.ty.is_some() || p.default.is_some() || p.mutable) {
+                    return Err(Diagnostic::new(format!("the parameter `{}` of a macro has a type, a default or `var`", p.name), p.pos)
+                        .hint(format!("a macro is given the code written in its call, as trees: write its parameters as names alone, as in `macro {name}(cond, body) {{ ... }}`")));
+                }
+                if def.ret.is_some() {
+                    return Err(Diagnostic::new("a macro has no result type", f.pos).hint("a macro gives back a tree, the code to compile in place of its call: leave out the `->`"));
+                }
+            }
+            return Ok(Some(f));
         } else if self.eat_kw("struct") {
             let name = self.ident()?;
             if self.at("(") {
@@ -379,7 +425,11 @@ impl Parser {
                 self.list("}", |p| {
                     p.skip_newlines();
                     let pos = p.pos();
-                    let name = p.ident()?;
+                    let mut name = p.ident()?;
+                    // `import geo { time! }`: a macro.
+                    if p.eat("!") {
+                        name.push('!');
+                    }
                     p.skip_newlines();
                     Ok((name, pos))
                 })?
@@ -534,7 +584,7 @@ impl Parser {
             _ => None,
         };
         if let Some(op) = compound {
-            if !matches!(e.kind, ExprKind::Name(_) | ExprKind::Field { .. } | ExprKind::Index { .. }) {
+            if !matches!(e.kind, ExprKind::Name(_) | ExprKind::Field { .. } | ExprKind::Index { .. } | ExprKind::Unquote(_)) {
                 return Err(Diagnostic::new(format!("only a variable can be changed with `{op}=`"), e.pos)
                     .hint(format!("the left of `{op}=` must be a name declared with `var`, as in `total {op}= x`")));
             }
@@ -544,7 +594,7 @@ impl Parser {
             return Ok(Expr { kind: ExprKind::Assign { target: Box::new(e), value }, pos });
         }
         if self.at("=") {
-            if !matches!(e.kind, ExprKind::Name(_) | ExprKind::Field { .. } | ExprKind::Index { .. }) {
+            if !matches!(e.kind, ExprKind::Name(_) | ExprKind::Field { .. } | ExprKind::Index { .. } | ExprKind::Unquote(_)) {
                 return Err(Diagnostic::new("only a variable can be assigned to", e.pos)
                     .hint("the left of `=` must be a name declared with `var`; to compare two values write `==`"));
             }
@@ -556,6 +606,33 @@ impl Parser {
     }
 
     fn block(&mut self) -> R<Expr> {
+        // In a quote, `$body` may stand where a block goes: `if $c $body`.
+        if self.quoting && self.at("$") {
+            return self.primary();
+        }
+        let condition = std::mem::replace(&mut self.condition, false);
+        let block = self.plain_block();
+        self.condition = condition;
+        block
+    }
+
+    /// An expression where a `{` starts what follows it, not a macro's block.
+    fn condition(&mut self) -> R<Expr> {
+        let condition = std::mem::replace(&mut self.condition, true);
+        let e = self.expr();
+        self.condition = condition;
+        e
+    }
+
+    /// Inside brackets a `{` cannot start a body, so a macro call may take a block again.
+    fn bracketed<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        let condition = std::mem::replace(&mut self.condition, false);
+        let r = f(self);
+        self.condition = condition;
+        r
+    }
+
+    fn plain_block(&mut self) -> R<Expr> {
         let pos = self.pos();
         self.expect("{")?;
         let mut body = Vec::new();
@@ -636,10 +713,22 @@ impl Parser {
         let mut e = self.primary()?;
         loop {
             let pos = e.pos;
-            let kind = if self.eat("(") {
-                ExprKind::Call { callee: Box::new(e), args: self.list(")", Self::argument)? }
+            let kind = if self.at("!") && is_macro_name(&e) {
+                self.next();
+                let paren = self.eat("(");
+                let mut args = if paren { self.bracketed(|p| p.list(")", Self::argument))? } else { Vec::new() };
+                // A block after the call is its last argument, except where a `{` starts a body.
+                if self.at("{") && !self.condition {
+                    args.push(self.block()?);
+                } else if !paren {
+                    let name = macro_name(&e);
+                    return self.unexpected("`(` or `{`").map_err(|d| d.hint(format!("a macro call gives the macro its code in brackets or a block: `{name}!(x)`, or `{name}! {{ ... }}`")));
+                }
+                ExprKind::MacroCall { callee: Box::new(e), args }
+            } else if self.eat("(") {
+                ExprKind::Call { callee: Box::new(e), args: self.bracketed(|p| p.list(")", Self::argument))? }
             } else if self.eat("[") {
-                ExprKind::Index { object: Box::new(e), args: self.list("]", Self::index)? }
+                ExprKind::Index { object: Box::new(e), args: self.bracketed(|p| p.list("]", Self::index))? }
             } else if self.at(".") {
                 let pos = self.pos();
                 self.next();
@@ -679,35 +768,62 @@ impl Parser {
             Tok::Kw("false") => ExprKind::Bool(false),
             Tok::Kw("none") => ExprKind::None,
             Tok::Kw("continue") => ExprKind::Continue,
+            Tok::Kw("quote") => {
+                self.next();
+                if self.quoting {
+                    return Err(Diagnostic::new("a `quote` inside a `quote` is not built", pos).hint("build the inner tree first, in a `let`, and put it in with `$name`"));
+                }
+                if !self.at("{") {
+                    return self.unexpected("`{`").map_err(|d| d.hint("`quote` takes the code to make a tree of in braces: `quote { $a + 1 }`"));
+                }
+                self.quoting = true;
+                let body = self.block();
+                self.quoting = false;
+                return Ok(Expr { kind: ExprKind::Quote(Box::new(body?)), pos });
+            }
+            Tok::Sym("$") => {
+                self.next();
+                if !self.quoting {
+                    return Err(Diagnostic::new("`$` puts a tree into a `quote`, and this is not inside one", pos).hint("inside `quote { ... }`, `$x` puts in the tree x holds; outside, write `x`"));
+                }
+                // `$...xs` is lexed as `$`, `..`, `.`.
+                let splice = self.at("..") && matches!(self.toks.get(self.i + 1).map(|t| &t.tok), Some(Tok::Sym("."))) && {
+                    self.next();
+                    self.next();
+                    true
+                };
+                // What follows is the macro's own code, not part of the tree.
+                self.quoting = false;
+                let inner = if self.at("(") {
+                    self.next();
+                    let e = self.bracketed(|p| p.expr());
+                    self.quoting = true;
+                    let e = e?;
+                    self.expect(")")?;
+                    e
+                } else {
+                    let at = self.pos();
+                    let name = self.ident();
+                    self.quoting = true;
+                    Expr { kind: ExprKind::Name(name.map_err(|d| d.hint("write `$name` for the tree a name holds, or `$(expr)` for one an expression makes"))?), pos: at }
+                };
+                let kind = if splice { ExprKind::Splice(Box::new(inner)) } else { ExprKind::Unquote(Box::new(inner)) };
+                return Ok(Expr { kind, pos });
+            }
             Tok::Sym("(") => {
                 self.next();
-                let mut trailing_comma = false;
-                let mut items = Vec::new();
-                while !self.eat(")") {
-                    items.push(self.expr()?);
-                    trailing_comma = self.eat(",");
-                    if !trailing_comma && !self.at(")") {
-                        return self.unexpected("`,` or `)`");
-                    }
-                }
-                // `(x)` is grouping; `(x,)`, `()` and `(x, y)` are tuples.
-                if items.len() == 1 && !trailing_comma {
-                    let inner = items.pop().unwrap();
-                    // `(s.f)(x)` calls what the field holds, so the brackets must not vanish.
-                    if matches!(inner.kind, ExprKind::Field { .. }) && self.at("(") {
-                        return Ok(Expr { kind: ExprKind::Block(vec![inner]), pos });
-                    }
-                    return Ok(inner);
-                }
-                return Ok(Expr { kind: ExprKind::Tuple(items), pos });
+                let condition = std::mem::replace(&mut self.condition, false);
+                let tuple = self.tuple_or_group(pos);
+                self.condition = condition;
+                return tuple;
             }
             Tok::Sym("[") => {
                 self.next();
-                return self.array_or_map(pos);
+                return self.bracketed(|p| p.array_or_map(pos));
             }
             Tok::Kw("if") => {
                 self.next();
-                let cond = Box::new(self.expr()?);
+                let cond = Box::new(self.condition()?);
                 let then = Box::new(self.block()?);
                 // `else` may start the next line: no statement can start with it.
                 if *self.peek() == Tok::Newline && matches!(self.toks.get(self.i + 1).map(|t| &t.tok), Some(Tok::Kw("else"))) {
@@ -722,7 +838,7 @@ impl Parser {
             }
             Tok::Kw("match") => {
                 self.next();
-                let subject = Box::new(self.expr()?);
+                let subject = Box::new(self.condition()?);
                 self.expect("{")?;
                 let mut arms = Vec::new();
                 loop {
@@ -767,7 +883,7 @@ impl Parser {
             }
             Tok::Kw("while") => {
                 self.next();
-                let cond = Box::new(self.expr()?);
+                let cond = Box::new(self.condition()?);
                 let body = Box::new(self.block()?);
                 return Ok(Expr { kind: ExprKind::While { cond, body }, pos });
             }
@@ -781,11 +897,11 @@ impl Parser {
                 if !self.eat_kw("in") {
                     return self.unexpected("`in`");
                 }
-                let iter = Box::new(self.expr()?);
+                let iter = Box::new(self.condition()?);
                 // `step` is only a keyword here.
                 let step = if matches!(self.peek(), Tok::Ident(s) if s == "step") {
                     self.next();
-                    Some(Box::new(self.expr()?))
+                    Some(Box::new(self.condition()?))
                 } else {
                     None
                 };
@@ -807,6 +923,29 @@ impl Parser {
         };
         self.next();
         Ok(Expr { kind, pos })
+    }
+
+    /// After `(`: `(x)`, or a tuple.
+    fn tuple_or_group(&mut self, pos: Pos) -> R<Expr> {
+        let mut trailing_comma = false;
+        let mut items = Vec::new();
+        while !self.eat(")") {
+            items.push(self.expr()?);
+            trailing_comma = self.eat(",");
+            if !trailing_comma && !self.at(")") {
+                return self.unexpected("`,` or `)`");
+            }
+        }
+        // `(x)` is grouping; `(x,)`, `()` and `(x, y)` are tuples.
+        if items.len() == 1 && !trailing_comma {
+            let inner = items.pop().unwrap();
+            // `(s.f)(x)` calls what the field holds, so the brackets must not vanish.
+            if matches!(inner.kind, ExprKind::Field { .. }) && self.at("(") {
+                return Ok(Expr { kind: ExprKind::Block(vec![inner]), pos });
+            }
+            return Ok(inner);
+        }
+        Ok(Expr { kind: ExprKind::Tuple(items), pos })
     }
 
     /// After `[`: `[a, b]`, `[k: v, ...]` or the empty map `[:]`.
@@ -867,11 +1006,16 @@ impl Parser {
             }
             _ => None,
         };
+        self.function_rest(pos, name)
+    }
+
+    /// A function after its name: `(params) -> ret { body }`.
+    fn function_rest(&mut self, pos: Pos, name: Option<String>) -> R<Expr> {
         self.expect("(")?;
         let params = self.list(")", |p| {
             let mutable = p.eat_kw("var");
             let pos = p.pos();
-            let name = p.ident()?;
+            let name = p.binding()?;
             let ty = if p.eat(":") { Some(p.ty()?) } else { None };
             let default = if p.eat("=") { Some(p.expr()?) } else { None };
             Ok(Param { name, pos, mutable, ty, default, doc: None })
@@ -959,6 +1103,8 @@ impl Parser {
             Tok::Kw("true") => literal(ExprKind::Bool(true)),
             Tok::Kw("false") => literal(ExprKind::Bool(false)),
             Tok::Kw("none") => literal(ExprKind::None),
+            // `$x` in a quote: the name the tree x holds.
+            Tok::Sym("$") if self.quoting => Ok(Pattern::Bind(format!("${}", self.ident()?))),
             Tok::Ident(s) if s == "_" => Ok(Pattern::Wildcard),
             Tok::Ident(s) if self.eat("(") => Ok(Pattern::Struct(s, self.list(")", Self::pattern)?)),
             Tok::Ident(s) => Ok(Pattern::Bind(s)),
