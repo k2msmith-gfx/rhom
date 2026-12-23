@@ -32,7 +32,8 @@ pub struct Image {
     /// a program's definitions for its structs here.
     operators: &'static Operators,
     /// Compile functions so that the break prompt can show their locals.
-    locals: bool,
+    /// Off under `-O`, or after `set_fast(true)`.
+    locals: std::sync::atomic::AtomicBool,
     /// Set while definitions are compiled again for structs that changed.
     recompiling: std::sync::atomic::AtomicBool,
 }
@@ -335,7 +336,7 @@ impl Image {
         }
         let root = std::env::current_dir().unwrap_or_default();
         let state = State { globals, next_form: 0, sources: Vec::new(), root, libs: HashMap::new(), packages: HashMap::new(), project: None, owners: HashMap::new(), waiting: HashMap::new(), mentioned: HashSet::new(), definitions: Vec::new() };
-        Ok(Image { jit: Jit::new()?, settling: Mutex::new(()), state: Mutex::new(state), operators: leak(operators), locals, recompiling: std::sync::atomic::AtomicBool::new(false) })
+        Ok(Image { jit: Jit::new()?, settling: Mutex::new(()), state: Mutex::new(state), operators: leak(operators), locals: std::sync::atomic::AtomicBool::new(locals), recompiling: std::sync::atomic::AtomicBool::new(false) })
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -373,6 +374,31 @@ impl Image {
         names.sort();
         names.dedup();
         names
+    }
+
+    /// Whether code is compiled fast, as under `-O`: without the locals the
+    /// break prompt shows.
+    pub fn fast(&self) -> bool {
+        !self.locals.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Compile fast code from now on, as `-O` does, or code that keeps its
+    /// locals again; what is defined already is compiled again the new way,
+    /// as `seal` compiles a module again. A sealed module stays as it is.
+    /// What is running now goes on with the code it has.
+    pub fn set_fast(&self, fast: bool) -> Result<(), Diagnostic> {
+        if self.locals.swap(!fast, std::sync::atomic::Ordering::AcqRel) == !fast {
+            return Ok(());
+        }
+        let defined: Vec<Definition> = {
+            let state = self.state();
+            state.definitions.iter().filter(|d| !d.declares_type && !state.globals.modules.get(&d.key.0).is_some_and(|m| m.sealed)).cloned().collect()
+        };
+        let _evaluating = gc::active();
+        for d in defined {
+            self.run(&d.form, d.source, &d.key.0, Vec::new())?;
+        }
+        Ok(())
     }
 
     /// Whether a module is sealed, and the file it is loaded from.
@@ -495,21 +521,7 @@ impl Image {
             Some((m, n)) => (Some(m), n),
             None => (None, name),
         };
-        // `area`, or `geo.area` for a module that may be it.
-        let names = |e: &Expr| -> Option<String> {
-            match &e.kind {
-                ExprKind::Name(n) => Some(n.clone()),
-                ExprKind::Field { object, name } => match &object.kind {
-                    ExprKind::Name(m) => Some(format!("{m}.{name}")),
-                    _ => None,
-                },
-                _ => None,
-            }
-        };
-        let is_it = |used: &str| {
-            let (m, n) = used.rsplit_once('.').map_or((None, used), |(m, n)| (Some(m), n));
-            n == name && (want_module.is_none() || m.is_none() || m == want_module)
-        };
+        let is_it = |m: Option<&str>, n: &str| n == name && (want_module.is_none() || m.is_none() || m == want_module || m.is_some_and(|m| want_module.is_some_and(|w| m.ends_with(&format!(".{w}")))));
         let state = self.state();
         let mut out = Vec::new();
         for d in &state.definitions {
@@ -518,24 +530,72 @@ impl Image {
                 continue;
             }
             let Some((file, _)) = d.source.checked_sub(1).and_then(|i| state.sources.get(i as usize)) else { continue };
+            // A parameter or local of the same name is not it: only the
+            // names the function does not bind itself count.
+            let free: std::collections::HashSet<*const Expr> = crate::codegen::free_uses(def).into_iter().map(|e| e as *const Expr).collect();
+            let qualifiers = state.globals.modules.get(&d.key.0).map(|m| &m.qualifiers);
+            // `geo` in `geo.area`, as the module it names here, if it does.
+            let module_of = |e: &Expr| -> Option<String> {
+                match &e.kind {
+                    ExprKind::Name(q) if free.contains(&(e as *const Expr)) => qualifiers.and_then(|qs| qs.get(q)).cloned(),
+                    _ => None,
+                }
+            };
+            // `area`, or `geo.area`: (its module, if written, and the name),
+            // when that is a name of the image and not a local.
+            let names = |e: &Expr| -> Option<(Option<String>, String)> {
+                match &e.kind {
+                    // A bare name is of the module it was imported from, or this one's, or the prelude's.
+                    ExprKind::Name(n) if free.contains(&(e as *const Expr)) => {
+                        let home = state.globals.modules.get(&d.key.0).and_then(|m| m.imported.get(n)).cloned().unwrap_or_else(|| state.globals.qualified(&d.key.0, n));
+                        Some((Some(home), n.clone()))
+                    }
+                    ExprKind::Field { object, name } => module_of(object).map(|m| (Some(m), name.clone())),
+                    _ => None,
+                }
+            };
             let mut found: Vec<(String, Pos)> = Vec::new();
             let mut todo = vec![&def.body];
             while let Some(e) = todo.pop() {
                 match &e.kind {
-                    ExprKind::Call { callee, .. } => match names(callee) {
-                        Some(n) if kind == "calls-who" => found.push((format!("calls {n}"), callee.pos)),
-                        Some(n) if kind == "calls" && is_it(&n) => found.push((format!("fn {}", d.name), callee.pos)),
-                        _ => {}
-                    },
+                    ExprKind::Call { callee, .. } => {
+                        // `x.f(y)`, where x is a value and not a module, calls `f`.
+                        let called = names(callee).or_else(|| match &callee.kind {
+                            ExprKind::Field { name, .. } => Some((None, name.clone())),
+                            _ => None,
+                        });
+                        match called {
+                            Some((_, n)) if kind == "calls-who" => {
+                                // As the call writes it: `geo.area`, or `area`.
+                                let written = match &callee.kind {
+                                    ExprKind::Field { object, .. } if module_of(object).is_some() => match &object.kind {
+                                        ExprKind::Name(q) => format!("{q}.{n}"),
+                                        _ => n.clone(),
+                                    },
+                                    _ => n.clone(),
+                                };
+                                found.push((format!("calls {written}"), callee.pos))
+                            }
+                            Some((m, n)) if kind == "calls" && is_it(m.as_deref(), &n) => found.push((format!("fn {}", d.name), callee.pos)),
+                            // `x.f(y)` uses `f` too, where x is a value and not a module.
+                            Some((None, n)) if kind == "references" && is_it(None, &n) => found.push((format!("fn {}", d.name), callee.pos)),
+                            _ => {}
+                        }
+                    }
                     ExprKind::Assign { target, .. } if kind == "sets" => {
-                        if names(target).is_some_and(|n| is_it(&n)) {
+                        if names(target).is_some_and(|(m, n)| is_it(m.as_deref(), &n)) {
                             found.push((format!("fn {}", d.name), target.pos));
                         }
                     }
-                    ExprKind::Name(n) if kind == "references" && is_it(n) => found.push((format!("fn {}", d.name), e.pos)),
-                    ExprKind::Field { .. } if kind == "references" && names(e).is_some_and(|n| n.contains('.') && is_it(&n)) => {
-                        found.push((format!("fn {}", d.name), e.pos));
-                        continue;
+                    ExprKind::Name(_) | ExprKind::Field { .. } if kind == "references" => {
+                        if let Some((m, n)) = names(e) {
+                            if is_it(m.as_deref(), &n) {
+                                found.push((format!("fn {}", d.name), e.pos));
+                            }
+                            if m.is_some() {
+                                continue;
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -699,7 +759,7 @@ impl Image {
             std::mem::forget(owned);
             let tsctx = LLVMOrcCreateNewThreadSafeContextFromLLVMContext(raw);
             // A sealed module keeps only the name and place of each frame, not its locals.
-            let locals = self.locals && !state.globals.modules.get(module).is_some_and(|m| m.sealed);
+            let locals = self.locals.load(std::sync::atomic::Ordering::Acquire) && !state.globals.modules.get(module).is_some_and(|m| m.sealed);
             let mut cg = Codegen::new(ContextRef::new(raw), &mut state.globals, id, source, module, locals, frame);
 
             let compiled = forms.iter().enumerate().map(|(k, form)| {
@@ -1832,6 +1892,27 @@ let t = Node(1, Node(2, Node(3)), Node(4))
         assert_eq!(result(&image, "printf(\"%d %d\", 1)"), "error: the format given to `printf` has 2 `%` places, but it was given 1 value");
         assert_eq!(result(&image, "format(\"%d\", 1, 2)"), "error: `format` was given 2 values, but its format has only 1 `%` place");
         assert_eq!(result(&image, "let t = ticks()\nlet c = clock()\n(ticks() >= t, clock() >= c, time() > 1.7e9, date().len, date(0.0).len)"), "(true, true, true, 19, 19)");
+    }
+
+    #[test]
+    fn cross_references_skip_locals_of_the_same_name() {
+        let (_turn, image) = image();
+        let files = Files::new("xref", &[
+            ("geo.rhom", "pub fn area(r: float) -> float { r * r }\n"),
+            ("app.rhom", "import geo\nstruct Disc { area: float }\nvar total = 0.0\nfn area(x: float) -> float { x }\nfn uses() -> float { geo.area(2.0) + area(1.0) }\nfn shadow(area: float) -> float { area + 1.0 }\nfn local() -> float {\n    let area = 3.0\n    var total = area\n    total = 2.0\n    total\n}\nfn field(d: Disc) -> float { d.area }\nfn sugar() -> float { 2.0.area() }\nfn closure() -> float {\n    let f = fn(area: float) { area }\n    f(1.0)\n}\nfn bump() { total = total + 1.0 }\n"),
+        ]);
+        image.load_program(&files.0.join("app.rhom")).unwrap();
+        let who = |kind: &str, name: &str| -> Vec<String> { image.uses_of(kind, name).into_iter().map(|(m, what, _, line, _)| format!("{what} ({m}) {line}")).collect() };
+        // A parameter, a let, a closure's parameter and a field named `area` are not uses of it.
+        assert_eq!(who("references", "area"), ["fn uses (app) 5", "fn uses (app) 5", "fn sugar (app) 14"]);
+        assert_eq!(who("calls", "area"), ["fn uses (app) 5", "fn uses (app) 5", "fn sugar (app) 14"]);
+        // `geo.area` is not app's own `area`.
+        assert_eq!(who("calls", "geo.area"), ["fn uses (app) 5", "fn sugar (app) 14"]);
+        assert_eq!(who("references", "app.area"), ["fn uses (app) 5", "fn sugar (app) 14"]);
+        // `var total` inside `local` is its own; only bump sets the global.
+        assert_eq!(who("sets", "total"), ["fn bump (app) 19"]);
+        assert_eq!(who("references", "total"), ["fn bump (app) 19", "fn bump (app) 19"]);
+        assert_eq!(who("calls-who", "uses"), ["calls geo.area (app) 5", "calls area (app) 5"]);
     }
 
     #[test]

@@ -135,7 +135,7 @@ pub fn break_prompt(image: &Image, error: &Raised, frames: &[LiveFrame], out: &m
                                 let file = file.map_or(String::new(), |f| format!(" of {}", f.display()));
                                 writeln!(out, "  `{name}` is in the sealed module `{module}`, so its variables are not kept; to see them, take `seal` out of the file{file}, `reload {module}`, then `,restart {selected}`")
                             }
-                            None => writeln!(out, "  this code was compiled without its variables, as `rhom run -O` does; run it without -O to see them"),
+                            None => writeln!(out, "  this code was compiled fast, without its variables, as `rhom -O` does; run it without -O to see them (in vel: turn Fast code off, then `,restart {selected}`)"),
                         };
                     }
                     _ if locals.is_empty() => {
@@ -483,6 +483,23 @@ mod tests {
         let (_, text) = with_break_prompt(&image, "import geo\ngeo.ratio(1, 0)", &["reload geo", ",restart 0", ",locals", ",abort"]);
         assert!(text.ends_with("  a = 1\n  b = 0\n  k = 2\n"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fast_code_switched_in_a_running_image() {
+        let (_turn, image) = crate::image::tests::image();
+        let image = Arc::new(image);
+        image.eval("fn ratio(a: int, b: int) -> int {\n    let k = a + 1\n    k / b\n}\nfn twice(x: int) -> int { ratio(x, 1) * 2 }", "t.rhom").unwrap();
+        // What is defined already is compiled again fast, as -O compiles it.
+        image.set_fast(true).unwrap();
+        assert!(image.fast());
+        assert_eq!(image.eval("twice(4)", "t.rhom").unwrap(), Some("10".to_string()));
+        let (_, text) = with_break_prompt(&image, "ratio(1, 0)", &[",locals", ",abort"]);
+        assert!(text.contains("this code was compiled fast, without its variables, as `rhom -O` does"), "{text}");
+        // And back: its variables are kept again.
+        image.set_fast(false).unwrap();
+        let (_, text) = with_break_prompt(&image, "ratio(1, 0)", &[",locals", ",abort"]);
+        assert!(text.ends_with("  a = 1\n  b = 0\n  k = 2\n"), "{text}");
     }
 
     #[test]

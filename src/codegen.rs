@@ -3473,15 +3473,29 @@ pub(crate) fn children(e: &Expr) -> Vec<&Expr> {
 /// Names a function uses but does not bind, in order of first use. Some are
 /// locals of the enclosing function (its captures); the rest are globals.
 fn free_names(def: &FnDef) -> Vec<String> {
-    struct Walk {
+    free_walk(def).0
+}
+
+/// The `Name` expressions in a function that no parameter, `let`, pattern or
+/// loop of it binds where they stand: its uses of globals (and captures).
+pub fn free_uses(def: &FnDef) -> Vec<&Expr> {
+    free_walk(def).1
+}
+
+/// The free names of a function, and every expression that uses one.
+fn free_walk(def: &FnDef) -> (Vec<String>, Vec<&Expr>) {
+    struct Walk<'a> {
         scopes: Vec<HashSet<String>>,
         free: Vec<String>,
+        uses: Vec<&'a Expr>,
     }
-    impl Walk {
-        fn name(&mut self, name: &str) {
-            if !self.scopes.iter().any(|s| s.contains(name)) && !self.free.iter().any(|f| f == name) {
+    impl<'a> Walk<'a> {
+        fn name(&mut self, name: &str) -> bool {
+            let free = !self.scopes.iter().any(|s| s.contains(name));
+            if free && !self.free.iter().any(|f| f == name) {
                 self.free.push(name.to_string());
             }
+            free
         }
         fn bind(&mut self, pat: &Pattern) {
             match pat {
@@ -3497,9 +3511,13 @@ fn free_names(def: &FnDef) -> Vec<String> {
             f(self);
             self.scopes.pop();
         }
-        fn expr(&mut self, e: &Expr) {
+        fn expr(&mut self, e: &'a Expr) {
             match &e.kind {
-                ExprKind::Name(name) => self.name(name),
+                ExprKind::Name(name) => {
+                    if self.name(name) {
+                        self.uses.push(e);
+                    }
+                }
                 ExprKind::Let { pattern, value, .. } => {
                     self.expr(value);
                     self.bind(pattern);
@@ -3548,9 +3566,9 @@ fn free_names(def: &FnDef) -> Vec<String> {
             }
         }
     }
-    let mut walk = Walk { scopes: vec![def.params.iter().map(|p| p.name.clone()).collect()], free: Vec::new() };
+    let mut walk = Walk { scopes: vec![def.params.iter().map(|p| p.name.clone()).collect()], free: Vec::new(), uses: Vec::new() };
     walk.expr(&def.body);
-    walk.free
+    (walk.free, walk.uses)
 }
 
 /// Every name that a function nested in `body` takes from outside itself. This is by name

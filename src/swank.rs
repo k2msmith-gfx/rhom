@@ -753,6 +753,17 @@ fn answer(shared: &Shared, form: &Datum, module: &str, b: Option<&Break>) -> Res
             }
             Ok(lq(if MAIN_BUSY.load(Ordering::Acquire) { "running" } else { "stopped" }))
         }
+        // (rhom:fast) says whether the image compiles fast code, as under
+        // `-O`, without the locals the debugger shows; (rhom:fast t) and
+        // (rhom:fast nil) switch it, compiling again what is defined.
+        "fast" => {
+            match items.get(1) {
+                None => {}
+                Some(Datum::List(l)) if l.is_empty() => image.set_fast(false).map_err(|d| image.render(&d))?,
+                Some(d) => image.set_fast(name(d).as_deref() != Some("nil")).map_err(|d| image.render(&d))?,
+            }
+            Ok(if image.fast() { "t" } else { "nil" }.into())
+        }
         "completions" => Ok(list_of(image.names(if text(2).is_empty() { module } else { text(2) }, text(1)).iter().map(|n| lq(n)))),
         "signature" => {
             let module = if text(2).is_empty() { module } else { text(2) };
@@ -830,7 +841,13 @@ fn answer(shared: &Shared, form: &Datum, module: &str, b: Option<&Break>) -> Res
             let f = frame(1)?;
             let locals = f.locals();
             let shown = locals.iter().enumerate().map(|(i, l)| format!("(:name {} :id {i} :value {})", lq(&l.name), lq(&short(&l.value()))));
-            Ok(format!("({} nil)", list_of(shown)))
+            // Code compiled without its locals: one line in their place says why.
+            let why = (!f.info.kept).then(|| match image.sealed(&f.info.module) {
+                Some(_) => format!("its module `{}` is sealed: take `seal` out of its file and reload it, then r", f.info.module),
+                None => "compiled as fast code: turn Fast code off, then r".to_string(),
+            });
+            let why = why.map(|w| format!("(:name \"(no variables)\" :id {} :value {})", locals.len(), lq(&w)));
+            Ok(format!("({} nil)", list_of(shown.chain(why))))
         }
         "frame-source-location" => Ok(location(image, frame(1)?.at)),
         "frame-package-name" => Ok(lq(&frame(1)?.info.module)),
@@ -942,9 +959,9 @@ mod tests {
         let (_turn, image) = image();
         let addr = serve(Arc::new(image), "127.0.0.1:0").unwrap();
         let mut c = Client::connect(addr);
-        let src = "fn count(n) {\n    var i = 0\n    while i < n { i = i + 1 }\n    i\n}\nfn spin() {\n    var k = 0\n    while true {\n        k = k + 1\n        count(3)\n    }\n}";
+        let src = "fn count(n) {\n    var i = 0\n    while i < n { i = i + 1 }\n    i\n}\nfn spin() {\n    var k = 0\n    while true {\n        k = k + 1\n        count(3)\n    }\n}\nvar turns = 0\nfn tally() { turns = turns + 1 }";
         let id = c.rex(&format!("(RHOM::EVAL {} \"main\" \"<s>\")", lq(src)), ":REPL-THREAD");
-        assert!(c.until_return(id).contains("(:values (\"spin\")"));
+        assert!(c.until_return(id).contains("(:values (\"tally\")"));
 
         // An interrupt stops the send in a break it can go on from.
         let run = c.rex("(RHOM::EVAL \"spin()\" \"main\" \"<s>\")", ":REPL-THREAD");
@@ -1002,8 +1019,11 @@ mod tests {
         assert!(!callers.contains("fn count"), "{callers}");
         let calls = c.ask("(SWANK:XREF :CALLS-WHO \"spin\")");
         assert!(calls.contains("\"calls count  (main)\""), "{calls}");
+        // count's `var i` is its own: a local is not the image's to cross-reference.
         let sets = c.ask("(SWANK:XREF :SETS \"i\")");
-        assert!(sets.contains("\"fn count  (main)\"") && !sets.contains("spin"), "{sets}");
+        assert!(sets.contains("(:ok nil)"), "{sets}");
+        let sets = c.ask("(SWANK:XREF :SETS \"turns\")");
+        assert!(sets.contains("\"fn tally  (main)\"") && !sets.contains("spin"), "{sets}");
         assert!(c.ask("(SWANK:XREF :MACROEXPANDS \"count\")").contains(":not-implemented"));
     }
 
