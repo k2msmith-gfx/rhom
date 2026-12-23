@@ -100,6 +100,25 @@ fn a_gpu_example_sent_over_swank_opens_its_window() {
     // Nothing runs there now.
     c.send("(:emacs-rex (RHOM::STOP-WINDOWS) \"main\" T 5)");
     assert_eq!(c.message(), "(:return (:ok \"none\") 5)");
+
+    // A program with its own SDL loop is stopped too: it reads the quit
+    // event pushed to SDL's queue, as it would its close button's.
+    let file = format!("{root}/examples/window.rhom");
+    let loaded = c.eval(&std::fs::read_to_string(&file).unwrap(), "", &file, 6);
+    assert!(loaded.starts_with("(:return (:ok (:values (\"main\") :module \"window\")) 6)"), "{loaded}");
+    c.send("(:emacs-rex (RHOM::EVAL \"run()\" \"window\" \"<test>\") \"main\" :REPL-THREAD 7)");
+    std::thread::sleep(Duration::from_millis(1500));
+    c.send("(:emacs-rex (RHOM::STOP-WINDOWS) \"main\" T 8)");
+    let mut answers = Vec::new();
+    while answers.len() < 2 {
+        let m = c.message();
+        if m.starts_with("(:return") {
+            answers.push(m);
+        }
+    }
+    answers.sort_by_key(|m| m.ends_with(" 8)"));
+    assert!(answers[0].starts_with("(:return (:ok (:values (\"") && answers[0].ends_with(" 7)"), "the SDL loop ended: {answers:?}");
+    assert_eq!(answers[1], "(:return (:ok \"stopped\") 8)");
     rhom.kill().ok();
     rhom.wait().ok();
 }

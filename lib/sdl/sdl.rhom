@@ -65,6 +65,18 @@ pub extern fn SDL_DestroySurface(surface: ptr<void>) from sdl
 // SDL writes an event into 128 bytes: what kind it is comes first, and the
 // key of a key event is the seventh 32-bit number.
 pub extern fn SDL_PollEvent(event: ptr<void>) -> bool from sdl
+pub extern fn SDL_PushEvent(event: ptr<void>) -> bool from sdl
+
+/// Ask the program's event loop to stop, as closing its window does: the
+/// loop reads SDL_EVENT_QUIT. Any thread may call it, as an editor does to
+/// close the window the last run left open. True if the event was queued.
+pub fn push_quit() {
+    let event = alloc(128)
+    write_i32(event, 0, SDL_EVENT_QUIT)
+    let queued = SDL_PushEvent(event)
+    free(event)
+    queued
+}
 
 // Which system's windows SDL is using: "cocoa" on a Mac, "wayland" or "x11" on Linux.
 pub extern fn SDL_GetCurrentVideoDriver() -> cstr from sdl

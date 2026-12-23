@@ -731,17 +731,21 @@ fn answer(shared: &Shared, form: &Datum, module: &str, b: Option<&Break>) -> Res
         // (rhom:module-for PATH): the module a file's sends are compiled in.
         "module-for" => Ok(lq(&image.module_for(std::path::Path::new(text(1))))),
         // (rhom:stop-windows): before a program is run again, close the window
-        // the last run left open. `gpu.stop()` makes its loop end, as the close
-        // button does, and the loop closes the window on the main thread. Gives
-        // "stopped", "none" (nothing was running there), or "running" when the
-        // main thread is still busy after a few seconds (a program of its own,
-        // such as an SDL loop that `gpu.stop` does not reach).
+        // the last run left open. Its loop is told to end, as the close button
+        // would: `gpu.stop()`, and SDL_EVENT_QUIT pushed to SDL's queue, which
+        // every SDL loop reads (`sdl.push_quit`). The loop then closes its
+        // window on the main thread. Gives "stopped", "none" (nothing was
+        // running there), or "running" when the main thread is still busy
+        // after a few seconds: a program that does not listen.
         "stop-windows" => {
             if !MAIN_BUSY.load(Ordering::Acquire) {
                 return Ok(lq("none"));
             }
             if image.is_defined("gpu", "stop") {
                 let _ = image.eval_in("stop()", "<stop>", "gpu");
+            }
+            if image.is_defined("sdl", "push_quit") {
+                let _ = image.eval_in("push_quit()", "<stop>", "sdl");
             }
             let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
             while MAIN_BUSY.load(Ordering::Acquire) && std::time::Instant::now() < until {
