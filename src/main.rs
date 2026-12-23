@@ -176,6 +176,9 @@ fn main() {
     let prompt = file.is_none() && code.is_none() && (!served || std::io::stdin().is_terminal());
     if prompt {
         repl::run(&session);
+    } else if swank_addr.is_some() {
+        // Swank's sends run on this thread when it is free: a window opens only here.
+        swank::lend_main_thread();
     } else if served {
         // Nothing more to do on this thread; the image lives until it is killed.
         loop {

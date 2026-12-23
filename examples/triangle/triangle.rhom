@@ -222,8 +222,9 @@ fn frame(gpu, time, scratch) {
     true
 }
 
-/// Open the window and draw until it is closed, or for a number of frames.
-fn run(frames) {
+/// Open the window and draw until it is closed: `run()`. Given a number,
+/// `run(60)`, it stops after that many frames.
+fn run(frames: int? = none) {
     if !sdl.SDL_Init(sdl.SDL_INIT_VIDEO) { return "SDL would not start: " ++ sdl.SDL_GetError() }
     let window = sdl.SDL_CreateWindow("Rhom", 640, 480, window_flags())
     if window == none {
@@ -250,7 +251,7 @@ fn run(frames) {
     var since = sdl.SDL_GetTicks()
     let began = since
     closing = false
-    while !closing && drawn != frames {
+    while !closing && (frames == none || drawn < frames) {
         frame(gpu, (sdl.SDL_GetTicks() - began) / 1000.0, scratch)
         events(event)
         drawn = drawn + 1
@@ -280,5 +281,5 @@ fn run(frames) {
 }
 
 fn main() {
-    run(-1)
+    run()
 }

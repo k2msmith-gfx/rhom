@@ -85,13 +85,14 @@ fn steer() {
     if gpu.key(gpu.KEY_DOWN) { above = max(above - turn, -1.5) }
 }
 
-/// Open the window and draw until it is closed, or for a number of frames.
-fn run(frames) {
+/// Open the window and draw until it is closed: `run()`. Given a number,
+/// `run(60)`, it stops after that many frames.
+fn run(frames: int? = none) {
     if !gpu.open("Rhom: a cube", 640, 480) { return 0 }
     let scene = gpu.uniform(size_of(Scene))
     let pipeline = gpu.pipeline(shader, attributes: [3, 3], uniforms: [scene], cull: true)
     let cube = gpu.mesh(corners, indices: faces)
-    while gpu.running() && gpu.frame() != frames {
+    while gpu.running() && (frames == none || gpu.frame() < frames) {
         steer()
         // The last matrix reaches the cube first: its own place, then the camera.
         gpu.write(scene, Scene(camera() * model(gpu.time()), vec4(1, 1, 1, 1)))
@@ -106,5 +107,5 @@ fn run(frames) {
 }
 
 fn main() {
-    run(-1)
+    run()
 }

@@ -41,13 +41,14 @@ fn steer() {
     distance = clamp(distance - gpu.wheel() * 0.2, 1.2, 10.0)
 }
 
-/// Open the window and draw until it is closed, or for a number of frames.
-fn run(frames) {
+/// Open the window and draw until it is closed: `run()`. Given a number,
+/// `run(60)`, it stops after that many frames.
+fn run(frames: int? = none) {
     let parts = gltf.load(file)
     print("the helmet has", gltf.triangles(parts), "triangles in", parts.len, "part")
     if !gpu.open("Rhom: the Damaged Helmet", 1024, 768) { return 0 }
     let helmet = gpu.model(parts)
-    while gpu.running() && gpu.frame() != frames {
+    while gpu.running() && (frames == none || gpu.frame() < frames) {
         steer()
         // The model stands up as it was made, and turns slowly about y.
         let place = math.from_rotation_y(gpu.time() * 0.4)
@@ -62,5 +63,5 @@ fn run(frames) {
 }
 
 fn main() {
-    run(-1)
+    run()
 }

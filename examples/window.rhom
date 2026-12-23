@@ -40,8 +40,9 @@ fn show(window, picture) {
     sdl.SDL_UpdateWindowSurface(window)
 }
 
-/// Open the window and draw until it is closed, or for a number of frames.
-fn run(frames) {
+/// Open the window and draw until it is closed: `run()`. Given a number,
+/// `run(60)`, it stops after that many frames.
+fn run(frames: int? = none) {
     if !sdl.SDL_Init(sdl.SDL_INIT_VIDEO) { return "SDL would not start: " ++ sdl.SDL_GetError() }
     let img = image(480, 320)
     let window = sdl.SDL_CreateWindow("Rhom", img.width, img.height, 0)
@@ -60,7 +61,7 @@ fn run(frames) {
     var drawn = 0
     var since = sdl.SDL_GetTicks()
     closing = false
-    while !closing && drawn != frames {
+    while !closing && (frames == none || drawn < frames) {
         if !paused { time = time + 0.02 }
         raytracer.render(spheres, img, time)
         show(window, picture)
@@ -79,5 +80,5 @@ fn run(frames) {
 }
 
 fn main() {
-    run(-1)
+    run()
 }

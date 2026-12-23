@@ -1079,6 +1079,26 @@ impl Image {
     /// file itself: the program is then the package's main file. A file
     /// whose directory, or one above it, has a package file belongs to that package.
     pub fn load_program(&self, path: &Path) -> Result<String, Diagnostic> {
+        let (module, path) = self.prepare_program(path)?;
+        self.load(&module, &path)?;
+        Ok(module)
+    }
+
+    /// The module an editor's send from the file `path` goes to. A file not
+    /// loaded yet is set up as `load_program` sets one up, without loading
+    /// it -- its package, and its directory as the place modules are looked
+    /// for -- so the imports at its top find what `rhom run` would.
+    pub fn adopt_file(&self, path: &Path) -> String {
+        let loaded = self.module_for(path);
+        if !path.is_file() || self.state().globals.modules.get(&loaded).is_some_and(|m| m.file.is_some()) {
+            return loaded;
+        }
+        self.prepare_program(path).map_or(loaded, |(module, _)| module)
+    }
+
+    /// What `load_program` does before it loads: the package, the place
+    /// modules are looked for, and the module's name and file.
+    fn prepare_program(&self, path: &Path) -> Result<(String, PathBuf), Diagnostic> {
         let dir = if path.is_dir() {
             Some(path.to_path_buf())
         } else if path.file_name().is_some_and(|f| f == package::FILE) {
@@ -1111,8 +1131,7 @@ impl Image {
                 state.root = dir.to_path_buf();
             }
         }
-        self.load(&module, &path)?;
-        Ok(module)
+        Ok((module, path))
     }
 
     /// Read the package file of a directory, and those of the packages it

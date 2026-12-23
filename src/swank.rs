@@ -37,11 +37,14 @@ use std::cell::{Cell, RefCell};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 
 /// The worker's thread id, as the client sees it.
 const WORKER: i64 = 1;
+/// The thread id of a send run on the process's main thread: see `lend_main_thread`.
+const MAIN_THREAD: i64 = 2;
 
 /// The version of Swank the client is written against (SLIME 2.32).
 const SWANK_VERSION: &str = "2.32";
@@ -158,9 +161,11 @@ fn connection(image: Arc<Image>, mut stream: TcpStream) {
     let out = Arc::new(Out(Mutex::new(writer)));
     let shared = Arc::new(Shared { image, out: out.clone(), inspector: Mutex::new(Inspector::default()) });
     let (jobs, queue) = mpsc::channel::<Job>();
+    // What the client sends to thread 2: a break's requests, while a send runs on the main thread.
+    let (main_jobs, main_queue) = mpsc::channel::<Job>();
     {
         let shared = shared.clone();
-        thread::spawn(move || worker(shared, queue));
+        thread::spawn(move || worker(shared, queue, main_queue));
     }
     let mut first = true;
     loop {
@@ -195,6 +200,8 @@ fn connection(image: Arc<Image>, mut stream: TcpStream) {
                         };
                         shared.out.ret(answer, id);
                     });
+                } else if int_of(msg.get(3)) == Some(MAIN_THREAD) {
+                    let _ = main_jobs.send(Job::Rex { form, package, id });
                 } else {
                     let _ = jobs.send(Job::Rex { form, package, id });
                 }
@@ -202,7 +209,8 @@ fn connection(image: Arc<Image>, mut stream: TcpStream) {
             Some(":emacs-interrupt") => runtime::interrupt(),
             Some(":emacs-return" | ":emacs-return-string") if msg.len() == 4 => {
                 if let Some(tag) = int_of(msg.get(2)) {
-                    let _ = jobs.send(Job::Answer { tag, text: text_of(msg.get(3)).map(String::from) });
+                    let to = if int_of(msg.get(1)) == Some(MAIN_THREAD) { &main_jobs } else { &jobs };
+                    let _ = to.send(Job::Answer { tag, text: text_of(msg.get(3)).map(String::from) });
                 }
             }
             // `(:emacs-pong ...)`, `(:write-done ...)`: nothing to do.
@@ -214,30 +222,94 @@ fn connection(image: Arc<Image>, mut stream: TcpStream) {
 /// The worker's own state, which its break handler shares.
 struct Worker {
     shared: Arc<Shared>,
+    /// The thread id the client knows it by: WORKER, or MAIN_THREAD.
+    thread: i64,
     queue: mpsc::Receiver<Job>,
     /// The ids of the requests being run on this thread, innermost last.
     running: RefCell<Vec<i64>>,
     next_tag: Cell<i64>,
 }
 
-fn worker(shared: Arc<Shared>, queue: mpsc::Receiver<Job>) {
-    let out = shared.out.clone();
+/// The process's first thread, once it has nothing else to do: see `lend_main_thread`.
+type MainJob = Box<dyn FnOnce() + Send>;
+static MAIN: Mutex<Option<mpsc::Sender<MainJob>>> = Mutex::new(None);
+static MAIN_BUSY: AtomicBool = AtomicBool::new(false);
+
+/// Give this thread -- the process's first, with its program done or never
+/// given -- to the Swank workers: a send runs here when it is free. On macOS
+/// a window opens only on this thread, so a program an editor sends that
+/// opens one (gpu.open, a canvas) works. While a send keeps it busy -- a
+/// window's loop -- the next sends run on their worker, as alongside a
+/// program `rhom run` started, so a new definition reaches the loop.
+pub fn lend_main_thread() -> ! {
+    let (tx, rx) = mpsc::channel::<MainJob>();
+    *MAIN.lock().unwrap() = Some(tx);
+    for job in rx {
+        job();
+        MAIN_BUSY.store(false, Ordering::Release);
+    }
+    loop {
+        thread::park();
+    }
+}
+
+/// The main thread, taken for one send, when it has been lent and is free.
+fn free_main_thread() -> Option<mpsc::Sender<MainJob>> {
+    let main = MAIN.lock().unwrap();
+    let tx = main.as_ref()?;
+    MAIN_BUSY.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).ok()?;
+    Some(tx.clone())
+}
+
+fn worker(shared: Arc<Shared>, queue: mpsc::Receiver<Job>, main_queue: mpsc::Receiver<Job>) {
+    let fresh = |thread, queue| Worker { shared: shared.clone(), thread, queue, running: RefCell::new(Vec::new()), next_tag: Cell::new(0) };
+    let mut w = fresh(WORKER, queue);
+    // The worker a send on the main thread runs as: away while one runs there,
+    // so the sends after it -- new definitions for a window's loop -- run here.
+    let mut on_main = Some(fresh(MAIN_THREAD, main_queue));
+    let (home, returned) = mpsc::channel::<Worker>();
+    while let Ok(job) = w.queue.recv() {
+        if let Job::Rex { form, package, id } = job {
+            if on_main.is_none() {
+                on_main = returned.try_recv().ok();
+            }
+            let main = if on_main.is_some() { free_main_thread() } else { None };
+            match (main, on_main.take()) {
+                (Some(main), Some(m)) => {
+                    let home = home.clone();
+                    let job: MainJob = Box::new(move || {
+                        let _ = home.send(run_rex(m, &form, &package, id));
+                    });
+                    if main.send(job).is_err() {
+                        MAIN_BUSY.store(false, Ordering::Release);
+                    }
+                }
+                (_, m) => {
+                    on_main = m;
+                    w = run_rex(w, &form, &package, id);
+                }
+            }
+        }
+    }
+}
+
+/// Run one request on this thread, with the worker's output and break
+/// handler, and answer it; the worker is handed back for the next.
+fn run_rex(w: Worker, form: &Datum, package: &str, id: i64) -> Worker {
+    let out = w.shared.out.clone();
     runtime::set_output_sink(Some(Box::new(move |t: &str| out.output(t))));
-    let w = Rc::new(Worker { shared, queue, running: RefCell::new(Vec::new()), next_tag: Cell::new(0) });
+    let w = Rc::new(w);
     {
         let w = w.clone();
         runtime::set_break_handler(Some(Box::new(move |error, frames| break_loop(&w, error, frames))));
     }
-    while let Ok(job) = w.queue.recv() {
-        if let Job::Rex { form, package, id } = job {
-            w.running.borrow_mut().push(id);
-            let answer = answer(&w.shared, &form, &module_of(&package), None);
-            w.running.borrow_mut().pop();
-            w.shared.out.ret(answer, id);
-        }
-    }
+    w.running.borrow_mut().push(id);
+    let answer = answer(&w.shared, form, &module_of(package), None);
+    w.running.borrow_mut().pop();
+    w.shared.out.ret(answer, id);
     runtime::set_break_handler(None);
     runtime::set_output_sink(None);
+    Rc::try_unwrap(w).ok().expect("the break handler is gone, and with it its share of the worker")
 }
 
 /// A break the worker is in: the functions still running.
@@ -260,16 +332,17 @@ fn break_loop(w: &Worker, error: &Raised, frames: &[LiveFrame]) -> Option<Value>
     let place = frames.first().map_or("?".to_string(), |f| image.place(f.at));
     let pending: Vec<String> = w.running.borrow().iter().rev().map(i64::to_string).collect();
     out.send(&format!(
-        "(:debug {WORKER} 1 ({} {} nil) {} {} {})",
+        "(:debug {} 1 ({} {} nil) {} {} {})",
+        w.thread,
         lq(&message),
         lq(&format!("   [error at {place}]")),
         list_of(restarts.iter().map(|(n, d)| format!("({} {})", lq(n), lq(d)))),
         frames_list(image, frames, 0, 20),
         list_of(pending),
     ));
-    out.send(&format!("(:debug-activate {WORKER} 1 nil)"));
+    out.send(&format!("(:debug-activate {} 1 nil)", w.thread));
     let leave = |id: i64, reply: Result<String, String>| {
-        out.send(&format!("(:debug-return {WORKER} 1 nil)"));
+        out.send(&format!("(:debug-return {} 1 nil)", w.thread));
         out.ret(reply, id);
     };
     loop {
@@ -371,7 +444,7 @@ fn ask_value(w: &Worker, frames: &[LiveFrame]) -> Option<Value> {
     let out = &w.shared.out;
     let tag = w.next_tag.get() + 1;
     w.next_tag.set(tag);
-    out.send(&format!("(:read-from-minibuffer {WORKER} {tag} {} \"\")", lq("A value to go on with: ")));
+    out.send(&format!("(:read-from-minibuffer {} {tag} {} \"\")", w.thread, lq("A value to go on with: ")));
     loop {
         let job = {
             let _waiting = gc::waiting();
@@ -550,7 +623,7 @@ fn answer(shared: &Shared, form: &Datum, module: &str, b: Option<&Break>) -> Res
             let name = if text(3).is_empty() { "<eval>" } else { text(3) };
             let mut module = match text(2) {
                 "" if name.starts_with('<') => module.to_string(),
-                "" => image.module_for(std::path::Path::new(name)),
+                "" => image.adopt_file(std::path::Path::new(name)),
                 m => m.to_string(),
             };
             let (values, failure) = image.eval_each(text(1), name, &mut module);
