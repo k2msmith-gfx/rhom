@@ -58,6 +58,13 @@ still callable from untyped code.
   wanted, is an error that says so; `if n != none` checks first, and inside it
   `n` is a Node. Two structs may name each other: `struct Person { pet: Pet? }`
   and then `struct Pet { owner: Person? }`.
+- Any type may be optional: `fn find(xs: [int], v: int) -> int?` gives an
+  index or `none`, and `count: int?` is a field that may be none. Giving a
+  value of another type is an error, as for `int`.
+- A function's type is written `fn(int) -> int`, so a parameter can say what
+  it takes: `fn twice(f: fn(int) -> int, x: int) -> int { f(f(x)) }`. Calling
+  it converts the arguments and checks the result; `fn()` takes nothing.
+- A tuple's parts are `t.0`, `t.1`, ..., and `let (a, b) = t` takes it apart.
 - `enum Shape { Circle(radius: float), Rect(w: float, h: float), Empty }` is a
   type whose values are each one of its kinds: `Circle(2)`, `Empty`. `match`
   takes them apart, `Circle(r) => 3.14 * r * r`, and must handle every kind or

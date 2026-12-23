@@ -43,7 +43,7 @@ use crate::diag::{nearest, Diagnostic, Pos};
 use crate::ffi::CType;
 use crate::runtime::{self as rt, FrameInfo, Global, LiveLocal, LocalInfo, BINARY_OPS, UNARY_OPS};
 use crate::graphics as gfx;
-use crate::types::{array_of, choose, map_of, Case, Choice, Generic, GenericState, StructDef, Ty};
+use crate::types::{array_of, choose, fn_of, map_of, or_none, Case, Choice, Generic, GenericState, StructDef, Ty};
 use crate::value::{self, leak};
 use inkwell::basic_block::BasicBlock;
 use inkwell::builder::{Builder, BuilderError};
@@ -475,7 +475,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
 
     fn lty(&self, ty: Ty) -> BasicTypeEnum<'c> {
         match ty {
-            Ty::Any => self.value_ty.into(),
+            Ty::Any | Ty::Or(_) | Ty::Fn(_) => self.value_ty.into(),
             // A str, a struct, an array and an image are pointers to heap objects.
             Ty::Int | Ty::Str | Ty::Struct(_) | Ty::Maybe(_) | Ty::Array(_) | Ty::Image | Ty::Map(_) => self.i64t.into(),
             Ty::Float => self.f64t.into(),
@@ -565,12 +565,16 @@ impl<'c, 'g> Codegen<'c, 'g> {
         if let Type::Optional(inner) = ty {
             return match self.annotation(inner, pos)? {
                 Ty::Struct(def) => Ok(Ty::Maybe(def)),
-                Ty::Maybe(_) => Err(Diagnostic::new(format!("`{ty}` says twice that it may be none"), pos).hint(format!("write `{inner}`"))),
-                other => Err(Diagnostic::new(format!("`{ty}` is not a type that Rhom has"), pos).hint(format!(
-                    "only a struct may be none as well, as in `Node?`; a value that is {} or none is declared `any`",
-                    other.kind().a()
-                ))),
+                Ty::Maybe(_) | Ty::Or(_) => Err(Diagnostic::new(format!("`{ty}` says twice that it may be none"), pos).hint(format!("write `{inner}`"))),
+                Ty::Any => Err(Diagnostic::new("`any?` says that an `any` may be none, which it always may".to_string(), pos).hint("write `any`")),
+                other => Ok(or_none(other)),
             };
+        }
+        // `fn(int, float) -> str`: a function that is called with an int and a float.
+        if let Type::Fn(params, ret) = ty {
+            let params = params.iter().map(|p| self.annotation(p, pos)).collect::<R<Vec<Ty>>>()?;
+            let ret = ret.as_ref().map(|r| self.annotation(r, pos)).transpose()?;
+            return Ok(fn_of(params, ret));
         }
         let text = ty.to_string();
         if let Some((_, known)) = KNOWN.iter().find(|(name, _)| *name == text) {
@@ -583,7 +587,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 }
             }
         }
-        if matches!(ty, Type::Name(name, _) if name == "ptr") || matches!(ty, Type::Fn(..)) || text == "cstr" {
+        if matches!(ty, Type::Name(name, _) if name == "ptr") || text == "cstr" {
             return Err(Diagnostic::new(format!("`{text}` is a type for an `extern fn` or a field of a struct only"), pos)
                 .hint("in a Rhom function leave the parameter without a type: a ptr or a function is passed as it is"));
         }
@@ -672,7 +676,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
     /// A typed value as an `any`.
     fn boxed(&self, tv: TV<'c>) -> R<Any<'c>> {
         let bits = match tv.ty {
-            Ty::Any => return Ok(tv.v.into_struct_value()),
+            Ty::Any | Ty::Or(_) | Ty::Fn(_) => return Ok(tv.v.into_struct_value()),
             // 0 is none.
             Ty::Maybe(_) => {
                 let bits = tv.v.into_int_value();
@@ -697,7 +701,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
     fn unboxed(&self, v: Any<'c>, ty: Ty) -> R<BasicValueEnum<'c>> {
         let bits = self.bits(v)?;
         Ok(match ty {
-            Ty::Any => v.into(),
+            Ty::Any | Ty::Or(_) | Ty::Fn(_) => v.into(),
             // none's bits are 0, which is what a `Node?` holds for it.
             Ty::Int | Ty::Str | Ty::Struct(_) | Ty::Maybe(_) | Ty::Array(_) | Ty::Image | Ty::Map(_) => bits.into(),
             Ty::Vec(_) | Ty::Quat | Ty::Mat(_) => self.load_floats(self.to_ptr(bits)?, ty)?,
@@ -800,9 +804,9 @@ impl<'c, 'g> Codegen<'c, 'g> {
     fn root(&self, tv: TV<'c>) -> R<()> {
         match tv.ty {
             // A constant, such as the `none` that a statement gives, is not on the heap.
-            Ty::Any if tv.v.into_struct_value().is_const() => Ok(()),
+            ty if ty.tagged() && tv.v.into_struct_value().is_const() => Ok(()),
             Ty::Str if tv.v.into_int_value().is_const() => Ok(()),
-            Ty::Any => self.keep(tv.v.into_struct_value()),
+            ty if ty.tagged() => self.keep(tv.v.into_struct_value()),
             Ty::Str | Ty::Struct(_) | Ty::Array(_) | Ty::Image | Ty::Map(_) => self.keep(self.make(self.int(tv.ty.tag()), tv.v.into_int_value())?),
             Ty::Maybe(_) => self.keep(self.boxed(tv)?),
             _ => Ok(()),
@@ -980,12 +984,17 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 let answer = self.rt(crate::map::rhom_is_map as *const () as usize, &[tag, bits, self.addr(types)])?;
                 self.b.build_int_compare(IntPredicate::NE, self.bits(answer)?, self.int(0), "fits")?
             }
+            Ty::Or(ty) => self.b.build_or(is(value::NONE)?, self.fits(tag, bits, *ty)?, "fits")?,
             ty => is(ty.tag())?,
         })
     }
 
     /// An `any` that `fits` a type, as a value of the type.
     fn from_any(&self, v: Any<'c>, ty: Ty) -> R<BasicValueEnum<'c>> {
+        // An `int?` that holds an int keeps it, as `any` would.
+        if ty.tagged() {
+            return Ok(v.into());
+        }
         if ty != Ty::Float {
             return self.unboxed(v, ty);
         }
@@ -1071,6 +1080,21 @@ impl<'c, 'g> Codegen<'c, 'g> {
         match (tv.ty, to) {
             (from, to) if from == to => Ok(tv.v),
             (_, Ty::Any) => Ok(self.boxed(tv)?.into()),
+            // An `int` is an `int?` as it is, and a `float?` takes an int as a float.
+            (from, Ty::Or(inner)) if !from.tagged() => {
+                if matches!(inner.fit_ty(from), crate::types::Fit::No) {
+                    let (msg, hint) = rt::expected(what, to.kind(), from.kind());
+                    let d = Diagnostic::new(msg, pos);
+                    return Err(match hint {
+                        Some(hint) => d.hint(hint),
+                        None => d,
+                    });
+                }
+                let v = self.coerce(tv, *inner, what, pos)?;
+                Ok(self.boxed(TV { ty: *inner, v })?.into())
+            }
+            // An `int?` or a function is checked as `any` is.
+            (Ty::Or(_) | Ty::Fn(_), to) => self.coerce(TV { ty: Ty::Any, v: tv.v }, to, what, pos),
             (Ty::Int, Ty::Float) => Ok(self.b.build_signed_int_to_float(tv.v.into_int_value(), self.f64t, "f")?.into()),
             // A `Node` is a `Node?` as it is; a `Node?` is a `Node` once it is known not to be none.
             (Ty::Struct(a), Ty::Maybe(b)) if std::ptr::eq(a, b) => Ok(tv.v),
@@ -1092,7 +1116,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 let (helper, args) = match to {
                     Ty::Struct(def) => (rt::rhom_expected_struct as *const () as usize, vec![tag, bits, what, self.addr(def), self.loc(pos)]),
                     Ty::Maybe(def) => (rt::rhom_expected_maybe as *const () as usize, vec![tag, bits, what, self.addr(def), self.loc(pos)]),
-                    Ty::Array(_) | Ty::Map(_) => {
+                    Ty::Array(_) | Ty::Map(_) | Ty::Or(_) | Ty::Fn(_) => {
                         let ty: &'static Ty = Box::leak(Box::new(to));
                         (rt::rhom_expected_array as *const () as usize, vec![tag, bits, what, self.addr(ty), self.loc(pos)])
                     }
@@ -1160,7 +1184,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
         let tv = self.expr(e)?;
         match tv.ty {
             Ty::Bool => Ok(tv.v.into_int_value()),
-            Ty::Any => {
+            ty if ty.tagged() => {
                 let v = tv.v.into_struct_value();
                 let [tag, bits] = self.words(v)?;
                 let is_bool = self.b.build_int_compare(IntPredicate::EQ, tag, self.int(value::BOOL), "is_bool")?;
@@ -1652,7 +1676,9 @@ impl<'c, 'g> Codegen<'c, 'g> {
             // C cannot hold a struct inside itself.
             // Nor can it lay out a struct whose fields are not known yet.
             Ok(CType::Struct(def)) if self.defining.is_some_and(|d| std::ptr::eq(d, def.0)) || !def.0.fields.is_set() || def.0.enumeration || def.0.owner.get().is_some() => (Ty::Struct(def.0), None),
-            Ok(c @ (CType::CStr | CType::Ptr(_) | CType::Callback(_))) => (Ty::Any, Some(c)),
+            // A function for C is checked as a Rhom function type, where it is one.
+            Ok(c @ CType::Callback(_)) => (self.annotation(ty, pos).unwrap_or(Ty::Any), Some(c)),
+            Ok(c @ (CType::CStr | CType::Ptr(_))) => (Ty::Any, Some(c)),
             Ok(c @ (CType::F32 | CType::F64)) => (Ty::Float, Some(c)),
             Ok(CType::Bool) => (Ty::Bool, Some(CType::Bool)),
             Ok(c @ CType::Floats(_)) => (self.annotation(ty, pos)?, Some(c)),
@@ -1844,6 +1870,28 @@ impl<'c, 'g> Codegen<'c, 'g> {
     }
 
     // Calls
+
+    /// Call a function value. Of a function type, `fn(int) -> float`, the
+    /// arguments are converted to its parameters and the result is checked.
+    fn call_value(&self, f: TV<'c>, mut args: Vec<TV<'c>>, arg_pos: &[Pos], pos: Pos) -> R<TV<'c>> {
+        let Ty::Fn(sig) = f.ty else {
+            return Ok(any(self.generic_call(self.boxed(f)?, &args, pos)?));
+        };
+        if sig.params.len() != args.len() {
+            let n = sig.params.len();
+            return Err(Diagnostic::new(format!("this is {}, which takes {n} argument{}, but it is given {}", f.ty.name(), if n == 1 { "" } else { "s" }, args.len()), pos)
+                .hint(format!("its type says how it is called: `{}`", f.ty.name())));
+        }
+        for (i, (arg, param)) in args.iter_mut().zip(&sig.params).enumerate() {
+            let v = self.coerce(*arg, *param, &format!("argument {} of a `{}`", i + 1, f.ty.name()), arg_pos.get(i).copied().unwrap_or(pos))?;
+            *arg = TV { ty: *param, v };
+        }
+        let result = any(self.generic_call(self.boxed(f)?, &args, pos)?);
+        match sig.ret {
+            Some(ret) => Ok(TV { ty: ret, v: self.coerce(result, ret, &format!("the result of a `{}`", f.ty.name()), pos)? }),
+            None => Ok(result),
+        }
+    }
 
     /// Call a function value through its generic entry.
     fn generic_call(&self, f: Any<'c>, args: &[TV<'c>], pos: Pos) -> R<Any<'c>> {
@@ -2719,7 +2767,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
             ("!", Ty::Bool) => TV { ty: Ty::Bool, v: self.b.build_not(tv.v.into_int_value(), "not")?.into() },
             ("-", ty) if ty.floats() > 0 => TV { ty, v: self.b.build_float_neg(tv.v.into_vector_value(), "neg")?.into() },
             // For a struct the definition, if there is one, is found when the code runs.
-            (_, Ty::Any | Ty::Struct(_)) => {
+            (_, Ty::Any | Ty::Struct(_) | Ty::Or(_)) => {
                 let code = UNARY_OPS.iter().position(|o| *o == op).unwrap() as u64;
                 let [tag, bits] = self.words(self.boxed(tv)?)?;
                 self.mark(pos)?;
@@ -2852,7 +2900,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
         }
 
         // The rest is decided when the code runs, unless the types are known and no definition can fit.
-        let dynamic = a.ty == Ty::Any || b.ty == Ty::Any || structs;
+        let dynamic = a.ty.tagged() || b.ty.tagged() || structs;
         let strings = a.ty == Ty::Str && b.ty == Ty::Str && !arithmetic;
         let arrays = matches!((a.ty, b.ty), (Ty::Array(_), Ty::Array(_))) && op == "++";
         if !(dynamic || equality || strings || arrays) {
@@ -3051,7 +3099,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
                                 let f = self.field(x, name, callee.pos)?;
                                 self.root(f)?;
                                 let values = self.exprs(args)?;
-                                return Ok(any(self.generic_call(self.boxed(f)?, &values, pos)?));
+                                return self.call_value(f, values, &arg_pos, pos);
                             }
                         }
                         values.extend(self.exprs(args)?);
@@ -3074,7 +3122,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
                     }
                 }
                 let f = self.expr(callee)?;
-                any(self.generic_call(self.boxed(f)?, &values, pos)?)
+                self.call_value(f, values, &arg_pos, pos)?
             }
             ExprKind::Field { object, name } => {
                 // `m.name` is a name of the imported module `m`.

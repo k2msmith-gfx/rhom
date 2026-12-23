@@ -1684,6 +1684,34 @@ let t = Node(1, Node(2, Node(3)), Node(4))
     }
 
     #[test]
+    fn optional_values_and_function_types() {
+        let (_turn, image) = image();
+        image.eval("fn next(x: int?) -> int { if x == none { 0 } else { x + 1 } }\nfn find(xs: [int], v: int) -> int? {\n    for i in 0..xs.len {\n        if xs[i] == v { return i }\n    }\n    none\n}\nstruct Item { name: str, count: int? }\nfn twice(f: fn(int) -> int, x: int) -> int { f(f(x)) }\nfn inc(x: int) -> int { x + 1 }\nstruct Button { label: str, on_click: fn() -> str }", "test").unwrap();
+        assert_eq!(result(&image, "(next(none), next(4), find([5, 6, 7], 6), find([5], 9))"), "(0, 5, 1, none)");
+        assert_eq!(result(&image, "(Item(\"a\").count, Item(\"b\", 3).count, [1, none, 3])"), "(none, 3, [1, none, 3])");
+        assert_eq!(result(&image, "let y: float? = 2\ny"), "2.0");
+        assert_eq!(result(&image, "(twice(inc, 1), twice(fn(x) { x * 3 }, 1), Button(\"ok\", fn() { \"clicked\" }).on_click())"), "(3, 9, \"clicked\")");
+        assert_eq!(result(&image, "signature(twice)"), "\"fn twice(f: fn(int) -> int, x: int) -> int\"");
+        assert_eq!(result(&image, "next(\"a\")"), "error: argument 1 of `next` must be an int or none, but this is a str");
+        assert_eq!(result(&image, "fn f() {\n    var x: int? = none\n    x = 2.5\n}"), "error: `x` must be an int or none, but this is a float");
+        assert_eq!(result(&image, "Item(\"c\", \"many\")"), "error: field `count` of `Item` must be an int or none, but this is a str");
+        assert_eq!(result(&image, "twice(3, 1)"), "error: argument 1 of `twice` must be a function, but this is an int");
+        assert_eq!(result(&image, "twice(fn(x) { \"s\" }, 1)"), "error: the result of a `fn(int) -> int` must be an int, but this is a str");
+        assert_eq!(result(&image, "fn g(f: fn(int) -> int) { f(1, 2) }"), "error: this is fn(int) -> int, which takes 1 argument, but it is given 2");
+        assert_eq!(result(&image, "fn h(x: int??) { x }"), "error: `int??` says twice that it may be none");
+    }
+
+    #[test]
+    fn tuple_parts() {
+        let (_turn, image) = image();
+        assert_eq!(result(&image, "let t = (1, (2.5, \"x\"))\n(t.0, t.1.0, t.1.1, 1.5 + 0.5)"), "(1, 2.5, \"x\", 2.0)");
+        assert_eq!(result(&image, "var u = (1, 2)\nu.1 = 7\nu"), "(1, 7)");
+        assert_eq!(result(&image, "fn swap(p) { (p.1, p.0) }\nswap((1, \"a\"))"), "(\"a\", 1)");
+        assert_eq!(result(&image, "(1, 2).2"), "error: this tuple has 2 parts, so it has no part 2");
+        assert_eq!(result(&image, "(1, 2).first"), "error: a tuple has no field `first`");
+    }
+
+    #[test]
     fn slices_and_characters() {
         let (_turn, image) = image();
         image.eval("let a = [10, 20, 30, 40, 50]\nlet s = \"héllo world\"\nfn count(s: str, of: str) -> int {\n    var k = 0\n    for c in s {\n        if c == of { k += 1 }\n    }\n    k\n}", "test").unwrap();
@@ -1871,7 +1899,7 @@ let t = Node(1, Node(2, Node(3)), Node(4))
         let wanted = report("struct Node { value: int, left: Node? = none }\nfn g(n: Node) -> int { n.value }\nfn f(n: Node) -> int { g(n.left) }\nf(Node(1))");
         assert!(wanted.contains("error: argument 1 of `g` must be a Node, but this is none") && wanted.contains("hint: a `Node?` may be none; check it first"), "{wanted}");
         assert!(report("struct Node { value: int, left: Node? = none }\nNode(1, left: 5)").contains("error: field `left` of `Node` must be a Node or none, but this is an int"));
-        assert_eq!(report("fn f(x: int?) { x }"), "error: `int?` is not a type that Rhom has\n  at test.rhom:1:6\n  1 | fn f(x: int?) { x }\n    |      ^\n  hint: only a struct may be none as well, as in `Node?`; a value that is an int or none is declared `any`");
+        assert!(report("fn f(x: any?) { x }").starts_with("error: `any?` says that an `any` may be none, which it always may"));
         assert!(report("struct Node { value: int }\nlet a = [Node?]").contains("error: `[Node?]` is a type, not a value"));
     }
 
@@ -1967,7 +1995,7 @@ let t = Node(1, Node(2, Node(3)), Node(4))
             ("fn f(c: Colour) { c }", "error: `Colour` is not a type that Rhom has\n  at test.rhom:2:6\n  2 | fn f(c: Colour) { c }\n    |      ^\n  hint: the types are int, float, bool, str, any, vec2, vec3, vec4, mat2, mat3, mat4, quat, image, arrays such as [float], maps such as [str: int], and the structs you define; a struct must be defined before it is used as a type"),
             ("struct Line { a: Point, a: Point }", "error: the field `a` is declared twice\n  at test.rhom:2:25\n  2 | struct Line { a: Point, a: Point }\n    |                         ^\n  hint: give each field its own name"),
             ("struct Size(w, h)", "error: expected `{`, found `(`\n  at test.rhom:2:12\n  2 | struct Size(w, h)\n    |            ^\n  hint: the fields of a struct go between braces: `struct Size { x: float, y: float }`"),
-            ("let t = (1, 2)\nt[0]", "error: this is a tuple, which cannot be indexed\n  at test.rhom:3:1\n  3 | t[0]\n    | ^\n  hint: arrays, strs, maps, vectors, matrices and images can be indexed"),
+            ("let t = (1, 2)\nt[0]", "error: this is a tuple, which cannot be indexed\n  at test.rhom:3:1\n  3 | t[0]\n    | ^\n  hint: a tuple's parts are read with `t.0`, `t.1`, ..."),
             ("let p = Point(1, 2)\n-p", "error: `-` is not defined for a Point\n  at test.rhom:3:1\n  3 | -p\n    | ^\n  hint: an operator is a function, so you can define it for your type: `fn -(a: Point) { ... }`"),
         ] {
             reports(&mut wrong, &format!("{point}{src}"), expected);

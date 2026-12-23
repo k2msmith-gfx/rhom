@@ -461,7 +461,7 @@ fn children(v: Value, out: &mut Vec<Value>) {
                     return;
                 }
                 match *a.elem {
-                    Ty::Any => out.extend(std::slice::from_raw_parts(a.data as *const Value, n)),
+                    Ty::Any | Ty::Or(_) | Ty::Fn(_) => out.extend(std::slice::from_raw_parts(a.data as *const Value, n)),
                     elem @ (Ty::Str | Ty::Struct(_) | Ty::Array(_) | Ty::Image | Ty::Map(_)) => {
                         out.extend(std::slice::from_raw_parts(a.data as *const u64, n).iter().map(|bits| Value { tag: elem.tag(), bits: *bits }))
                     }

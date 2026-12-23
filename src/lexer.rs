@@ -230,15 +230,17 @@ pub fn lex(src: &str) -> Result<Lexed, Diagnostic> {
                 i += 1;
             }
             let mut float = false;
+            // After a dot, as in `t.0.1`, a number is a tuple's part and never a float.
+            let part = matches!(out.last(), Some(Token { tok: Tok::Sym("."), .. }));
             // `1.5` is a float, but `0..n` and `v.x` leave the dot alone.
-            if b.get(i) == Some(&'.') && digit(i + 1) {
+            if !part && b.get(i) == Some(&'.') && digit(i + 1) {
                 float = true;
                 i += 1;
                 while digit(i) {
                     i += 1;
                 }
             }
-            if matches!(b.get(i), Some('e' | 'E')) {
+            if !part && matches!(b.get(i), Some('e' | 'E')) {
                 let sign = matches!(b.get(i + 1), Some('+' | '-')) as usize;
                 if digit(i + 1 + sign) {
                     float = true;

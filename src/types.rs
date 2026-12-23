@@ -34,6 +34,45 @@ pub enum Ty {
     /// `[K: V]`: a hash map, from `map_of`, so that two map types are the
     /// same exactly when the pointers are.
     Map(&'static (Ty, Ty)),
+    /// `int?`, `[float]?`: a value of a type that is not a struct, or `none`,
+    /// from `or_none`. Held as a tagged value, as `any` is, and checked.
+    Or(&'static Ty),
+    /// `fn(int) -> int`: a function, from `fn_of`. Held as a tagged value;
+    /// calling it converts the arguments and checks the result.
+    Fn(&'static FnTy),
+}
+
+/// The parameters and result of a function type; `ret` is none for `fn(int)`.
+#[derive(PartialEq)]
+pub struct FnTy {
+    pub params: Vec<Ty>,
+    pub ret: Option<Ty>,
+}
+
+/// The type of a value of `ty` or none. `ty` is not a struct, whose
+/// `Node?` is `Ty::Maybe`, nor `any` or a type that is already this.
+pub fn or_none(ty: Ty) -> Ty {
+    static KNOWN: Mutex<Vec<&'static Ty>> = Mutex::new(Vec::new());
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(found) = known.iter().find(|t| ***t == ty) {
+        return Ty::Or(found);
+    }
+    let kept: &'static Ty = Box::leak(Box::new(ty));
+    known.push(kept);
+    Ty::Or(kept)
+}
+
+/// The type of a function with these parameters and result.
+pub fn fn_of(params: Vec<Ty>, ret: Option<Ty>) -> Ty {
+    static KNOWN: Mutex<Vec<&'static FnTy>> = Mutex::new(Vec::new());
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let sig = FnTy { params, ret };
+    if let Some(found) = known.iter().find(|t| ***t == sig) {
+        return Ty::Fn(found);
+    }
+    let kept: &'static FnTy = Box::leak(Box::new(sig));
+    known.push(kept);
+    Ty::Fn(kept)
 }
 
 impl PartialEq for Ty {
@@ -42,6 +81,8 @@ impl PartialEq for Ty {
             (Ty::Struct(a), Ty::Struct(b)) | (Ty::Maybe(a), Ty::Maybe(b)) => std::ptr::eq(*a, *b),
             (Ty::Array(a), Ty::Array(b)) => std::ptr::eq(*a, *b),
             (Ty::Map(a), Ty::Map(b)) => std::ptr::eq(*a, *b),
+            (Ty::Or(a), Ty::Or(b)) => std::ptr::eq(*a, *b),
+            (Ty::Fn(a), Ty::Fn(b)) => std::ptr::eq(*a, *b),
             (Ty::Vec(a), Ty::Vec(b)) | (Ty::Mat(a), Ty::Mat(b)) => a == b,
             _ => std::mem::discriminant(self) == std::mem::discriminant(other),
         }
@@ -126,7 +167,21 @@ impl Ty {
             Ty::Array(elem) => format!("[{}]", elem.name()),
             Ty::Image => "image".into(),
             Ty::Map((k, v)) => format!("[{}: {}]", k.name(), v.name()),
+            Ty::Or(ty) => format!("{}?", ty.name()),
+            Ty::Fn(sig) => {
+                let params: Vec<String> = sig.params.iter().map(|p| p.name()).collect();
+                match sig.ret {
+                    Some(ret) => format!("fn({}) -> {}", params.join(", "), ret.name()),
+                    None => format!("fn({})", params.join(", ")),
+                }
+            }
         }
+    }
+
+    /// Whether a value of this type is held as a tagged value: `any`, `int?`
+    /// and a function type.
+    pub fn tagged(self) -> bool {
+        matches!(self, Ty::Any | Ty::Or(_) | Ty::Fn(_))
     }
 
     /// The type of a value.
@@ -174,7 +229,7 @@ impl Ty {
     /// The bytes an element of this type takes in an array.
     pub fn stride(self) -> usize {
         match self {
-            Ty::Any => 16,
+            Ty::Any | Ty::Or(_) | Ty::Fn(_) => 16,
             Ty::Bool => 1,
             Ty::Vec(_) | Ty::Quat | Ty::Mat(_) => self.floats() as usize * 4,
             _ => 8,
@@ -196,10 +251,15 @@ impl Ty {
             Ty::Array(_) => value::ARRAY,
             Ty::Image => value::IMAGE,
             Ty::Map(_) => value::MAP,
+            Ty::Or(ty) => ty.tag(),
+            Ty::Fn(_) => value::FN,
         }
     }
 
     pub fn kind(self) -> Kind {
+        if let Ty::Or(ty) = self {
+            return Kind { maybe: true, ..ty.kind() };
+        }
         Kind {
             tag: self.tag(),
             def: if let Ty::Struct(def) | Ty::Maybe(def) = self { Some(def) } else { None },
@@ -221,6 +281,8 @@ impl Ty {
             Ty::Maybe(def) => (v.tag == value::NONE || (v.tag == value::STRUCT && def.admits(v.as_struct().def))).then_some(2),
             Ty::Array(elem) => (v.tag == value::ARRAY && std::ptr::eq(v.as_array().elem, elem)).then_some(2),
             Ty::Map(types) => (v.tag == value::MAP && std::ptr::eq(v.as_map().types, types)).then_some(2),
+            Ty::Or(_) if v.tag == value::NONE => Some(2),
+            Ty::Or(ty) => ty.fit_value(v),
             ty => (v.tag == ty.tag()).then_some(2),
         }
     }
@@ -239,6 +301,17 @@ impl Ty {
             (Ty::Maybe(a), Ty::Maybe(b)) if a.admits(b) => Fit::Yes(1),
             (Ty::Struct(a) | Ty::Maybe(a), Ty::Struct(b) | Ty::Maybe(b)) if b.admits(a) => Fit::Maybe,
             (param, arg) if param == arg => Fit::Yes(2),
+            // An `int` is always an `int?`; an `int?` is an `int` unless it is none.
+            (Ty::Or(ty), arg) => match ty.fit_ty(arg) {
+                Fit::Yes(n) => Fit::Yes(n.min(1)),
+                other => other,
+            },
+            (param, Ty::Or(ty)) => match param.fit_ty(*ty) {
+                Fit::No => Fit::No,
+                _ => Fit::Maybe,
+            },
+            // Whether a function takes the arguments is found when it is called.
+            (Ty::Fn(_), Ty::Fn(_)) => Fit::Maybe,
             _ => Fit::No,
         }
     }
@@ -280,6 +353,9 @@ impl Kind {
 
     /// As a phrase: "an int", "a Color".
     pub fn a(self) -> String {
+        if self.maybe && self.def.is_none() {
+            return format!("{} or none", Kind { maybe: false, ..self }.a());
+        }
         match (self.tag, self.def) {
             (value::NONE, _) => "none".into(),
             (value::BOOL, _) => "a bool".into(),

@@ -301,7 +301,7 @@ impl LiveLocal {
                 return **(slot as *const *const Value);
             }
             match self.ty {
-                Ty::Any => *(slot as *const Value),
+                Ty::Any | Ty::Or(_) | Ty::Fn(_) => *(slot as *const Value),
                 Ty::Bool => Value::bool(*slot & 1 != 0),
                 ty if ty.floats() > 0 => Value::floats(ty.tag(), std::slice::from_raw_parts(slot as *const f32, ty.floats() as usize)),
                 ty => ty.value_from(*(slot as *const u64)),

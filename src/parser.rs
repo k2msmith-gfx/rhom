@@ -643,7 +643,16 @@ impl Parser {
             } else if self.at(".") {
                 let pos = self.pos();
                 self.next();
-                e = Expr { kind: ExprKind::Field { object: Box::new(e), name: self.ident()? }, pos };
+                // `t.0`: a part of a tuple.
+                let name = match self.peek() {
+                    Tok::Int(n) => {
+                        let n = *n;
+                        self.next();
+                        n.to_string()
+                    }
+                    _ => self.ident()?,
+                };
+                e = Expr { kind: ExprKind::Field { object: Box::new(e), name }, pos };
                 continue;
             } else {
                 return Ok(e);

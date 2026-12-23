@@ -62,7 +62,7 @@ impl ArrayObj {
         unsafe {
             let at = self.data.add(i * self.stride());
             match *self.elem {
-                Ty::Any => *(at as *const Value),
+                Ty::Any | Ty::Or(_) | Ty::Fn(_) => *(at as *const Value),
                 Ty::Bool => Value::bool(*at != 0),
                 ty if ty.floats() > 0 => Value::floats(ty.tag(), std::slice::from_raw_parts(at as *const f32, ty.floats() as usize)),
                 ty => ty.value_from(*(at as *const u64)),
@@ -75,7 +75,7 @@ impl ArrayObj {
         unsafe {
             let at = self.data.add(i * self.stride());
             match *self.elem {
-                Ty::Any => *(at as *mut Value) = v,
+                Ty::Any | Ty::Or(_) | Ty::Fn(_) => *(at as *mut Value) = v,
                 Ty::Bool => *at = v.bits as u8,
                 ty if ty.floats() > 0 => std::ptr::copy_nonoverlapping(v.bits as *const f32, at as *mut f32, ty.floats() as usize),
                 _ => *(at as *mut u64) = v.bits,
@@ -149,7 +149,7 @@ pub extern "C" fn rhom_array(elem: *const Ty, n: u64, items: *const Value) -> Va
 /// The value an element has when none is given.
 fn zero(ty: Ty) -> Option<Value> {
     Some(match ty {
-        Ty::Any => Value::NONE,
+        Ty::Any | Ty::Or(_) => Value::NONE,
         Ty::Int => Value::int(0),
         Ty::Float => Value::float(0.0),
         Ty::Bool => Value::bool(false),
@@ -158,7 +158,7 @@ fn zero(ty: Ty) -> Option<Value> {
         Ty::Mat(n) => identity(n as usize),
         Ty::Vec(_) => Value::floats(ty.tag(), &vec![0.0; ty.floats() as usize]),
         Ty::Maybe(_) => Value::NONE,
-        Ty::Struct(_) | Ty::Array(_) | Ty::Image | Ty::Map(_) => return None,
+        Ty::Struct(_) | Ty::Array(_) | Ty::Image | Ty::Map(_) | Ty::Fn(_) => return None,
     })
 }
 
@@ -352,7 +352,11 @@ pub fn index(args: &[Value]) -> Value {
             _ => Err(fail(format!("a map is looked up with one key, but this gives {}", indices.len()), 0, Some("write `m[key]`; for a key of two parts use a tuple, `m[(x, y)]`"))),
         },
         _ => {
-            let hint = if object.tag == STRUCT { "to index a struct, define `fn [](...)` for it" } else { "arrays, strs, maps, vectors, matrices and images can be indexed" };
+            let hint = match object.tag {
+                STRUCT => "to index a struct, define `fn [](...)` for it",
+                TUPLE => "a tuple's parts are read with `t.0`, `t.1`, ...",
+                _ => "arrays, strs, maps, vectors, matrices and images can be indexed",
+            };
             Err(fail(format!("this is {}, which cannot be indexed", Kind::of(object).a()), 0, Some(hint)))
         }
     })();
@@ -747,6 +751,7 @@ pub fn field(v: Value, name: &str) -> Result<Option<Value>, (String, String)> {
         return Ok(Some(found));
     }
     match v.tag {
+        TUPLE => tuple_part(v, name).map(|i| Some(v.as_tuple()[i])),
         VEC2..=QUAT => {
             let xs = v.as_floats();
             match swizzle(xs.len(), name) {
@@ -782,7 +787,25 @@ pub fn no_member(kind: Kind, name: &str) -> (String, String) {
 }
 
 /// A copy of a vector with the parts that `name` selects replaced.
+/// Which part of a tuple `t.0`, `t.1` names.
+fn tuple_part(t: Value, name: &str) -> Result<usize, (String, String)> {
+    let n = t.as_tuple().len();
+    let parts = if n == 1 { "its one part is `.0`".to_string() } else { format!("its parts are `.0` to `.{}`", n - 1) };
+    match name.parse::<usize>() {
+        Ok(i) if i < n => Ok(i),
+        Ok(i) => Err((format!("this tuple has {n} part{}, so it has no part {i}", if n == 1 { "" } else { "s" }), parts)),
+        Err(_) => Err((format!("a tuple has no field `{name}`"), format!("{parts}, or take it apart with `let (a, b) = t`"))),
+    }
+}
+
 pub fn with_field(v: Value, name: &str, new: Value) -> Result<Option<Value>, (String, String)> {
+    // A tuple is a value: `t.0 = x` gives the variable a new tuple.
+    if v.tag == TUPLE {
+        let i = tuple_part(v, name)?;
+        let mut parts = v.as_tuple().to_vec();
+        parts[i] = new;
+        return Ok(Some(Value::tuple(parts)));
+    }
     if !(VEC2..=QUAT).contains(&v.tag) {
         return Ok(None);
     }
@@ -1477,7 +1500,7 @@ pub fn builtins() -> Vec<Entry> {
 /// The compiler uses it to keep typed code typed across a call that it does not inline.
 pub fn result_type(name: &str, args: &[Ty]) -> Option<Ty> {
     let number = |t: &Ty| matches!(t, Ty::Int | Ty::Float);
-    let known = args.iter().all(|t| *t != Ty::Any && !matches!(t, Ty::Struct(_)));
+    let known = args.iter().all(|t| !t.tagged() && !matches!(t, Ty::Struct(_)));
     if !known {
         return None;
     }

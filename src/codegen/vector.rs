@@ -682,7 +682,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 self.b.build_store(counter, self.int(0))?;
                 match whole.ty {
                     Ty::Array(elem) => (Over::Array(whole.v.into_int_value(), *elem), self.int(1), None, false),
-                    Ty::Any | Ty::Map(_) | Ty::Str => {
+                    Ty::Any | Ty::Or(_) | Ty::Map(_) | Ty::Str => {
                         // A str is gone through as an array of its characters.
                         let [tag, bits] = self.words(self.boxed(whole)?)?;
                         let v = self.check(self.rt(gfx::rhom_for_start as *const () as usize, &[tag, bits, self.loc(iter.pos)])?)?;
