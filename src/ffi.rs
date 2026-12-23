@@ -332,15 +332,20 @@ impl CSig {
 
 /// Open a shared library. `name` is a path, or a name such as "SDL3", which
 /// is looked for as `libSDL3.dylib` or `libSDL3.so` in the directories of
-/// `RHOM_LIBRARY_PATH`, then wherever the system looks, then among the
-/// system's frameworks.
+/// `RHOM_LIBRARY_PATH`, then in those it held when rhom was built, then
+/// wherever the system looks, then among the system's frameworks.
 pub fn open(name: &str) -> Result<usize, String> {
     let mut tries = Vec::new();
     if name.contains('/') {
         tries.push(name.to_string());
     } else {
         let files = [format!("lib{name}.dylib"), format!("lib{name}.so"), name.to_string()];
-        for dir in std::env::var("RHOM_LIBRARY_PATH").unwrap_or_default().split(':').filter(|d| !d.is_empty()) {
+        // The dev shell sets it to its SDL3 and wgpu; a rhom built there
+        // keeps that, so one started outside it -- by an editor, from a plain
+        // terminal -- finds them too.
+        let now = std::env::var("RHOM_LIBRARY_PATH").unwrap_or_default();
+        let built = option_env!("RHOM_LIBRARY_PATH").unwrap_or_default();
+        for dir in now.split(':').chain(built.split(':')).filter(|d| !d.is_empty()) {
             tries.extend(files.iter().map(|f| format!("{dir}/{f}")));
         }
         tries.extend(files);
