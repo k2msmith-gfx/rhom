@@ -923,6 +923,12 @@ impl Image {
     /// errors call the text: a file path, or something like `<repl>`. Returns
     /// what each form prints. An `in` form changes `module`.
     pub fn eval_each(&self, src: &str, name: &str, module: &mut String) -> (Vec<String>, Option<Diagnostic>) {
+        let (each, failed) = self.eval_forms(src, name, module);
+        (each.into_iter().flatten().collect(), failed)
+    }
+
+    /// The same, with what each form prints, `None` for one that prints nothing.
+    fn eval_forms(&self, src: &str, name: &str, module: &mut String) -> (Vec<Option<String>>, Option<Diagnostic>) {
         let source = self.add_source(name, src);
         let forms = match parse(src) {
             Ok(forms) => forms,
@@ -938,19 +944,19 @@ impl Image {
         let mut printed = Vec::new();
         for form in &forms {
             match self.eval_form(form, source, module, false) {
-                Ok(Some(text)) => printed.push(text),
-                Ok(None) => {}
+                Ok(text) => printed.push(text),
                 Err(d) => return (printed, Some(d)),
             }
         }
         (printed, None)
     }
 
-    /// Evaluate a source text in a module and return what its last form prints.
+    /// Evaluate a source text in a module and return what its last form
+    /// prints: nothing if that form's value is none, whatever came before.
     pub fn eval_in(&self, src: &str, name: &str, module: &str) -> Result<Option<String>, Diagnostic> {
-        match self.eval_each(src, name, &mut module.to_string()) {
+        match self.eval_forms(src, name, &mut module.to_string()) {
             (_, Some(d)) => Err(d),
-            (mut printed, None) => Ok(printed.pop()),
+            (mut printed, None) => Ok(printed.pop().flatten()),
         }
     }
 
@@ -1709,6 +1715,24 @@ let t = Node(1, Node(2, Node(3)), Node(4))
         assert_eq!(result(&image, "fn swap(p) { (p.1, p.0) }\nswap((1, \"a\"))"), "(\"a\", 1)");
         assert_eq!(result(&image, "(1, 2).2"), "error: this tuple has 2 parts, so it has no part 2");
         assert_eq!(result(&image, "(1, 2).first"), "error: a tuple has no field `first`");
+    }
+
+    #[test]
+    fn typed_globals_and_the_last_value() {
+        let (_turn, image) = image();
+        image.eval("var n: int = 1\nvar c: int? = none\nvar f: float = 1\nvar free = 1\nfn set_c(v) { c = v }", "test").unwrap();
+        assert_eq!(result(&image, "n = 3\nf = 2\nfree = \"a str\"\nset_c(5)\n(n, f, free, c)"), "(3, 2.0, \"a str\", 5)");
+        assert_eq!(result(&image, "n = 2.5"), "error: `n` must be an int, but this is a float");
+        assert_eq!(result(&image, "set_c(\"x\")"), "error: `c` must be an int or none, but this is a str");
+        assert_eq!(result(&image, "fn bad() { n = \"x\" }"), "error: `n` must be an int, but this is a str");
+        // Declared again, its new type is what a function compiled before checks.
+        assert_eq!(result(&image, "var c: str = \"\"\nset_c(\"text\")\nc"), "\"text\"");
+        assert_eq!(result(&image, "set_c(4)"), "error: `c` must be a str, but this is an int");
+        // Declared again without a type, it takes any value.
+        assert_eq!(result(&image, "var n = 1\nn = \"free\"\nn"), "\"free\"");
+        // What the last form gives is printed, not what an earlier one printed.
+        assert_eq!(result(&image, "struct Button { label: str }\nlet b = Button(\"ok\")"), "");
+        assert_eq!(result(&image, "struct Button2 { label: str }\nButton2(\"ok\")"), "Button2(\"ok\")");
     }
 
     #[test]

@@ -30,14 +30,29 @@ pub const UNARY_OPS: &[&str] = &["-", "!"];
 pub struct Global {
     pub cell: AtomicPtr<Value>,
     pub name: String,
+    /// The type a `var x: T` declares, which assignments are checked
+    /// against when they run; null for none. It may change while code that
+    /// assigns to the name is compiled, so it is not compiled into that code.
+    pub ty: AtomicPtr<Ty>,
 }
 
 impl Global {
     pub fn new(name: &str) -> &'static Global {
-        let global: &'static Global = Box::leak(Box::new(Global { cell: AtomicPtr::new(std::ptr::null_mut()), name: name.to_string() }));
+        let global: &'static Global = Box::leak(Box::new(Global { cell: AtomicPtr::new(std::ptr::null_mut()), name: name.to_string(), ty: AtomicPtr::new(std::ptr::null_mut()) }));
         // Whatever a name holds is reachable.
         gc::add_global(global);
         global
+    }
+
+    /// Declare the type that what is assigned must fit, or none.
+    pub fn declare(&self, ty: Option<Ty>) {
+        let kept = ty.map_or(std::ptr::null_mut(), |ty| Box::leak(Box::new(ty)) as *mut Ty);
+        self.ty.store(kept, Ordering::Release);
+    }
+
+    pub fn declared(&self) -> Option<Ty> {
+        let ty = self.ty.load(Ordering::Acquire);
+        (!ty.is_null()).then(|| unsafe { *ty })
     }
 
     pub fn set(&self, v: Value) {
@@ -694,6 +709,20 @@ pub extern "C" fn rhom_unary(op_at: u64, v: Value) -> Value {
 
 pub extern "C" fn rhom_global_set(global: *const Global, v: Value) -> Value {
     unsafe { &*global }.set(v);
+    Value::NONE
+}
+
+/// `x = v` for a global: v must fit the type that `var x: T` declares now.
+/// An int given to a float is converted.
+pub extern "C" fn rhom_global_assign(global: *const Global, v: Value, at: u64) -> Value {
+    let global = unsafe { &*global };
+    let v = match global.declared() {
+        Some(ty) if ty.fit_value(v).is_none() => return wrong_type(v, &format!("`{}`", global.name), ty.kind(), at),
+        Some(Ty::Float) if v.tag == INT => Value::float(v.bits as i64 as f64),
+        Some(Ty::Or(Ty::Float)) if v.tag == INT => Value::float(v.bits as i64 as f64),
+        _ => v,
+    };
+    global.set(v);
     Value::NONE
 }
 

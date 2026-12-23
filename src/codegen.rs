@@ -75,6 +75,8 @@ pub struct GlobalInfo {
     pub global: &'static Global,
     /// Defined with `var`, so assignment is allowed.
     pub mutable: bool,
+    /// The type a `var x: T` declares, which what is assigned to it must fit.
+    pub ty: Option<Ty>,
     /// A definition of the name has been compiled; before that it has only been mentioned.
     pub declared: bool,
     /// Marked `pub`: other modules may use it.
@@ -163,6 +165,7 @@ impl Globals {
         self.module(module).names.entry(name.to_string()).or_insert_with(|| GlobalInfo {
             global: Global::new(name),
             mutable: false,
+            ty: None,
             declared: false,
             public: false,
             generic: None,
@@ -2456,8 +2459,25 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 }
                 None => {
                     let home = self.home.clone();
-                    let global = self.globals.info(&home, name).global;
-                    self.write_global(global, self.boxed(v)?)
+                    let info = self.globals.info(&home, name);
+                    let global = info.global;
+                    // A `var x: int` at the top level keeps its type, as a local does.
+                    // A value that can never fit is an error now; the rest is checked when
+                    // it runs, against the type the name has then.
+                    if let Some(ty) = info.ty.filter(|_| !v.ty.tagged()) {
+                        if matches!(ty.fit_ty(v.ty), crate::types::Fit::No) {
+                            let (msg, hint) = rt::expected(&format!("`{name}`"), ty.kind(), v.ty.kind());
+                            let d = Diagnostic::new(msg, value_pos);
+                            return Err(match hint {
+                                Some(hint) => d.hint(hint),
+                                None => d,
+                            });
+                        }
+                    }
+                    let [tag, bits] = self.words(self.boxed(v)?)?;
+                    self.mark(pos)?;
+                    self.check(self.rt(rt::rhom_global_assign as *const () as usize, &[self.addr(global), tag, bits, self.loc(value_pos)])?)?;
+                    Ok(())
                 }
             },
             ExprKind::Field { object, name } => {
@@ -2504,6 +2524,8 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 let info = self.globals.info(&home, name);
                 info.declared = true;
                 info.mutable = mutable;
+                info.ty = declared.filter(|_| mutable);
+                info.global.declare(info.ty);
                 info.public = public;
                 info.generic = None;
                 info.strukt = None;
