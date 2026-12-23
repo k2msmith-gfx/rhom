@@ -238,7 +238,7 @@ cargo test
 cargo run                # the REPL; ,help lists its commands
 cargo run -- file.rhom   # load a file and call main()
 cargo run -- -e '1 + 2'
-cargo run --release -- examples/raytracer.rhom   # writes raytracer.png
+cargo run --release -- examples/raytracer.rhom   # writes target/renders/raytracer.png
 cargo run --release -- examples/window.rhom      # opens a window; Esc closes it
 cargo run --release -- run examples/cube         # a package: a cube, with `gpu` and `math`
 cargo run --release -- run examples/triangle     # a triangle, with WebGPU's own functions

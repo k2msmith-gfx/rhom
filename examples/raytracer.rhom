@@ -2,7 +2,7 @@
 //
 //     rhom examples/raytracer.rhom
 //
-// writes raytracer.png. To change the picture while it is being drawn, serve
+// writes target/renders/raytracer.png. To change the picture while it is being drawn, serve
 // the image and call `animate` from an editor:
 //
 //     rhom run examples/raytracer.rhom --serve 127.0.0.1:4005
@@ -95,7 +95,7 @@ fn animate(frames: int) {
     let spheres = scene()
     for frame in 0..frames {
         render(spheres, img, frame * 0.1)
-        img.save("raytracer.png")
+        img.save("target/renders/raytracer.png")
     }
 }
 
@@ -104,5 +104,5 @@ fn main() {
     let start = clock()
     render(scene(), img, 0.8)
     print("drawn in", round((clock() - start) * 1000), "ms")
-    img.save("raytracer.png")
+    img.save("target/renders/raytracer.png")
 }

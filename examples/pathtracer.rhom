@@ -3,7 +3,7 @@
 //
 //     rhom examples/pathtracer.rhom
 //
-// writes pathtracer.png. `samples` (paths per pixel) and `depth` (the most
+// writes target/renders/pathtracer.png. `samples` (paths per pixel) and `depth` (the most
 // surfaces a path meets) in `main` trade time for a cleaner picture.
 //
 // Each pixel averages many paths of light. At a surface a path goes on in
@@ -300,5 +300,5 @@ fn main() {
     let start = clock()
     render(scene(), img, samples, depth)
     print(width, "x", height, "with", samples, "samples and depth", depth, "drawn in", round((clock() - start) * 10) / 10, "s")
-    img.save("pathtracer.png")
+    img.save("target/renders/pathtracer.png")
 }
