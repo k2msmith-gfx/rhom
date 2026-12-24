@@ -56,7 +56,7 @@ fn run(frames: int? = none) {
 
     free(event)
     sdl.SDL_DestroySurface(picture)
-    sdl.SDL_DestroyWindow(window)
+    sdl.close_window(window)
     sdl.SDL_Quit()
     turns
 }

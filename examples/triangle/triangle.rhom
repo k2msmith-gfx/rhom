@@ -275,7 +275,7 @@ fn run(frames: int? = none) {
     wgpu.wgpuInstanceRelease(gpu.instance)
     if metal != none { sdl.SDL_Metal_DestroyView(metal) }
     metal = none
-    sdl.SDL_DestroyWindow(window)
+    sdl.close_window(window)
     sdl.SDL_Quit()
     drawn
 }

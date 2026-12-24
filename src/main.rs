@@ -172,6 +172,7 @@ fn main() {
         }
     }
 
+    image.serve_waiting();
     // A prompt started in a package's directory works in that package.
     if file.is_none() {
         if let Err(d) = image.adopt_package(std::path::Path::new("."), false) {
@@ -187,9 +188,16 @@ fn main() {
         // Swank's sends run on this thread when it is free: a window opens only here.
         swank::lend_main_thread();
     } else if served {
-        // Nothing more to do on this thread; the image lives until it is killed.
+        // Nothing more to do on this thread; the image lives until it is
+        // killed. A window the program left open stays alive meanwhile.
+        let (_never, nothing) = std::sync::mpsc::channel::<()>();
         loop {
-            std::thread::park();
+            if runtime::has_waiting_hook() {
+                image.waiting_tick();
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            } else {
+                let _ = nothing.recv_timeout(std::time::Duration::from_secs(1));
+            }
         }
     }
 }

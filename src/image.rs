@@ -123,6 +123,33 @@ pub struct Description {
     pub doc: Option<String>,
 }
 
+static WAITING_IMAGE: std::sync::atomic::AtomicPtr<Image> = std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+/// How often a waiting thread calls what `while_waiting` was given.
+const WAITING_TICK: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Wait for a value from a channel as `recv` does, calling the program's
+/// `while_waiting` function while nothing comes. While it only waits, the
+/// collector need not wait for this thread.
+pub fn wait_for<T>(queue: &std::sync::mpsc::Receiver<T>) -> Result<T, std::sync::mpsc::RecvError> {
+    loop {
+        let got = {
+            let _waiting = crate::gc::waiting();
+            if runtime::has_waiting_hook() { queue.recv_timeout(WAITING_TICK) } else { queue.recv().map_err(|_| std::sync::mpsc::RecvTimeoutError::Disconnected) }
+        };
+        match got {
+            Ok(v) => return Ok(v),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err(std::sync::mpsc::RecvError),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                let image = WAITING_IMAGE.load(std::sync::atomic::Ordering::Acquire);
+                if !image.is_null() {
+                    unsafe { &*image }.waiting_tick();
+                }
+            }
+        }
+    }
+}
+
 thread_local! {
     /// Whether an evaluated form is running on this thread, and the seconds
     /// such forms have run in all.
@@ -1556,6 +1583,26 @@ impl Image {
         self.prepare_program(path).map_or(loaded, |(module, _)| module)
     }
 
+    /// Call what the program gave `while_waiting`, if anything: for a
+    /// thread that is waiting for the programmer.
+    pub fn waiting_tick(&self) {
+        if !runtime::has_waiting_hook() {
+            return;
+        }
+        let evaluation = runtime::enter_eval(self.operators);
+        let jit = ffi::enter(&self.jit);
+        runtime::call_waiting_hook();
+        ffi::enter(jit);
+        runtime::leave_eval(evaluation);
+    }
+
+    /// Make this the image whose `while_waiting` function `wait_for` calls.
+    pub fn serve_waiting(self: &std::sync::Arc<Self>) {
+        WAITING_IMAGE.store(std::sync::Arc::as_ptr(self) as *mut Image, std::sync::atomic::Ordering::Release);
+        // The image lives as long as the process.
+        std::mem::forget(self.clone());
+    }
+
     /// For the prompt: if the image has no package yet and `dir`, or a
     /// directory above it, has a package file, the image works in that
     /// package, so that `import` finds the packages it needs. With `here`,
@@ -2371,6 +2418,33 @@ let t = Node(1, Node(2, Node(3)), Node(4))
         assert_eq!(result(&image, "import lib\nlib.nine()"), "9");
         // Once it has a package it keeps it.
         assert_eq!(image.adopt_package(&lib.0, true).unwrap(), None);
+    }
+
+    #[test]
+    fn a_function_is_called_while_the_program_waits() {
+        let (_turn, image) = image();
+        let ok = |src: &str| result(&image, src);
+        assert_eq!(ok("var ticks = 0\nwhile_waiting(fn() { ticks += 1 })"), "");
+        // A thread waiting on a queue calls it until something comes.
+        let (tx, rx) = std::sync::mpsc::channel();
+        WAITING_IMAGE.store(&image as *const Image as *mut Image, std::sync::atomic::Ordering::Release);
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            tx.send(7).unwrap();
+        });
+        assert_eq!(wait_for(&rx), Ok(7));
+        sender.join().unwrap();
+        WAITING_IMAGE.store(std::ptr::null_mut(), std::sync::atomic::Ordering::Release);
+        assert_eq!(ok("ticks > 2"), "true");
+        // An error in it is dropped, and the next call still happens.
+        assert_eq!(ok("while_waiting(fn() {\n    ticks += 1\n    [1][5]\n})\nticks = 0"), "");
+        image.waiting_tick();
+        image.waiting_tick();
+        assert_eq!(ok("ticks"), "2");
+        assert_eq!(ok("while_waiting(none)\nticks = 0"), "");
+        image.waiting_tick();
+        assert_eq!(ok("ticks"), "0");
+        assert_eq!(ok("while_waiting(3)"), "error: `while_waiting` needs a function of no arguments, or none, but it was given an int");
     }
 
     #[test]

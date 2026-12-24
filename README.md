@@ -215,6 +215,11 @@ fn main() {
   `time` and `step` are for input and motion; `capture` gives the picture
   back as an image. A mistake that WebGPU finds, such as one in a shader, is
   printed, and the program goes on.
+- A window stays alive while its program is stopped. `while_waiting(f)` names
+  a function Rhom calls while it waits for you, at the prompt, at the break
+  prompt after an error, or between sends from an editor; `sdl` and `gpu` use
+  it to read the window's events and to close it when its close button is
+  pressed. `sdl.close_window(w)` takes a window off the screen at once.
 - `math` follows glam: a vector is a column and the matrix stands on its
   left, so in `move * turn * scale` the scale reaches the object first. A
   mat4 is kept column by column, the space is right-handed, and depth goes

@@ -8,7 +8,7 @@ use crate::runtime::{self, LiveFrame, Raised};
 use crate::session::Session;
 use crate::value::{Value, NONE};
 use std::io::{self, BufRead, IsTerminal, Write};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// Ctrl-C stops the running code at its next safe point.
 pub fn interrupt_on_ctrl_c() {
@@ -176,6 +176,38 @@ pub fn break_prompt(image: &Image, error: &Raised, frames: &[LiveFrame], out: &m
     }
 }
 
+/// A line from the terminal, as `read_line` gives it. While the programmer
+/// types, the program's `while_waiting` function is called, so a window
+/// the program has open stays alive. For that the line is read on another
+/// thread, which once started reads every line after it.
+fn read_line(line: &mut String) -> io::Result<usize> {
+    use std::sync::mpsc;
+    static READER: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<io::Result<String>>)>> = Mutex::new(None);
+    let mut reader = READER.lock().unwrap();
+    if reader.is_none() && !runtime::has_waiting_hook() {
+        let _waiting = crate::gc::waiting();
+        return io::stdin().lock().read_line(line);
+    }
+    let (ask, lines) = reader.get_or_insert_with(|| {
+        let (ask, asked) = mpsc::channel::<()>();
+        let (give, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for () in asked {
+                let mut text = String::new();
+                let read = io::stdin().lock().read_line(&mut text).map(|_| text);
+                if give.send(read).is_err() {
+                    break;
+                }
+            }
+        });
+        (ask, lines)
+    });
+    ask.send(()).map_err(io::Error::other)?;
+    let text = crate::image::wait_for(lines).map_err(io::Error::other)??;
+    line.push_str(&text);
+    Ok(text.len())
+}
+
 /// From now on, an error on this thread stops at the break prompt on the terminal.
 pub fn break_on_errors(image: Arc<Image>) {
     let prompts = io::stdin().is_terminal();
@@ -186,12 +218,7 @@ pub fn break_on_errors(image: Arc<Image>) {
                 io::stdout().flush().ok();
             }
             let mut line = String::new();
-            // While the programmer thinks, the collector need not wait for this thread.
-            let read = {
-                let _waiting = crate::gc::waiting();
-                io::stdin().lock().read_line(&mut line)
-            };
-            match read {
+            match read_line(&mut line) {
                 Ok(0) | Err(_) => None,
                 Ok(_) => Some(line),
             }
@@ -287,7 +314,7 @@ pub fn run(session: &Session) {
             io::stdout().flush().ok();
         }
         let mut line = String::new();
-        match stdin.lock().read_line(&mut line) {
+        match read_line(&mut line) {
             Ok(0) | Err(_) => break,
             Ok(_) => {}
         }

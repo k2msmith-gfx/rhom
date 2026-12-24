@@ -66,6 +66,58 @@ pub extern fn SDL_DestroySurface(surface: ptr<void>) from sdl
 // key of a key event is the seventh 32-bit number.
 pub extern fn SDL_PollEvent(event: ptr<void>) -> bool from sdl
 pub extern fn SDL_PushEvent(event: ptr<void>) -> bool from sdl
+pub extern fn SDL_PumpEvents() from sdl
+pub extern fn SDL_WasInit(flags: u32) -> u32 from sdl
+
+pub extern fn SDL_PeepEvents(events: ptr<void>, count: i32, action: i32, least: u32, most: u32) -> i32 from sdl
+pub extern fn SDL_GetWindowFromID(id: u32) -> ptr<void> from sdl
+let SDL_GETEVENT = 2
+
+/// Read the window's events from the system, if this is the thread that
+/// may and there is a window to read them for. What they say waits in
+/// SDL's queue until the program's own loop asks for it. True if it read.
+pub fn keep_alive() {
+    if !SDL_IsMainThread() || SDL_WasInit(SDL_INIT_VIDEO) == 0 { return false }
+    SDL_PumpEvents()
+    true
+}
+
+/// The window whose close button was pressed, if one was: the event is
+/// taken out of SDL's queue. `none` if there is none.
+pub fn close_requested() {
+    let event = alloc(128)
+    let found = SDL_PeepEvents(event, 1, SDL_GETEVENT, SDL_EVENT_WINDOW_CLOSE_REQUESTED, SDL_EVENT_WINDOW_CLOSE_REQUESTED)
+    let window = if found > 0 { SDL_GetWindowFromID(read_i32(event, 4)) } else { none }
+    free(event)
+    window
+}
+
+/// What Rhom calls while it waits for the programmer. A program stopped at
+/// a prompt, after an error or when its `main` has returned, reads no
+/// events, and a window whose events go unread is a picture that answers
+/// nothing. So the events are read here, and a window whose close button
+/// is pressed meanwhile is closed.
+fn waiting() {
+    if !keep_alive() { return none }
+    let window = close_requested()
+    if window != none { close_window(window) }
+}
+
+while_waiting(waiting)
+
+/// Close a window and take it off the screen now. On a Mac a destroyed
+/// window stays up, as a picture that answers nothing, until the program
+/// next reads its events, and it leaves the screen over a fifth of a
+/// second. A program that goes on without a window, as one run from the
+/// prompt does, never reads its events again. So read them here, for as
+/// long as the window takes to go.
+pub fn close_window(window) {
+    SDL_DestroyWindow(window)
+    for i in 0..30 {
+        SDL_PumpEvents()
+        sleep(0.01)
+    }
+}
 
 /// Ask the program's event loop to stop, as closing its window does: the
 /// loop reads SDL_EVENT_QUIT. Any thread may call it, as an editor does to

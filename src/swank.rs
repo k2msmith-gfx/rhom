@@ -252,7 +252,8 @@ pub fn lend_main_thread() -> ! {
     let (tx, rx) = mpsc::channel::<MainJob>();
     *MAIN.lock().unwrap() = Some(tx);
     // Each job frees the thread itself, before its answer is sent.
-    for job in rx {
+    // Between sends a window the program has open stays alive.
+    while let Ok(job) = crate::image::wait_for(&rx) {
         job();
     }
     loop {
@@ -414,11 +415,9 @@ fn serve_break(w: &Worker, error: &Raised, frames: &[LiveFrame], level: i64) -> 
             out.send(&format!("(:debug-return {} {level} nil)", w.thread));
             return None;
         }
-        // While the programmer thinks, the collector need not wait for this thread.
-        let job = {
-            let _waiting = gc::waiting();
-            w.queue.recv()
-        };
+        // While the programmer thinks, the collector need not wait for this
+        // thread, and a window the program has open stays alive.
+        let job = crate::image::wait_for(&w.queue);
         let Ok(job) = job else { return None };
         let Job::Rex { form, package, id } = job else { continue };
         let Datum::List(items) = &form else {
@@ -545,10 +544,7 @@ fn ask(w: &Worker, prompt: &str, busy: &str) -> Option<String> {
     w.next_tag.set(tag);
     out.send(&format!("(:read-from-minibuffer {} {tag} {} \"\")", w.thread, lq(prompt)));
     loop {
-        let job = {
-            let _waiting = gc::waiting();
-            w.queue.recv().ok()?
-        };
+        let job = crate::image::wait_for(&w.queue).ok()?;
         match job {
             Job::Answer { tag: t, text } if t == tag => return text,
             Job::Answer { .. } => {}

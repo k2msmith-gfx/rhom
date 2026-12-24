@@ -187,6 +187,45 @@ pub fn raise(mut error: Raised) -> Value {
 }
 
 /// Install this thread's break prompt, or remove it. Without one an error unwinds and is reported.
+/// The function `while_waiting` was given: called while the program waits
+/// for the programmer.
+fn waiting_hook() -> &'static Global {
+    static HOOK: std::sync::OnceLock<&'static Global> = std::sync::OnceLock::new();
+    HOOK.get_or_init(|| Global::new("while_waiting"))
+}
+
+/// Whether there is something to call while waiting.
+pub fn has_waiting_hook() -> bool {
+    !waiting_hook().cell.load(std::sync::atomic::Ordering::Acquire).is_null()
+}
+
+/// Call what `while_waiting` was given. The caller has entered an
+/// evaluation. An error in it is dropped, and does not stop at a break
+/// prompt: this runs under a prompt already.
+pub fn call_waiting_hook() {
+    let at = waiting_hook().cell.load(std::sync::atomic::Ordering::Acquire);
+    if at.is_null() {
+        return;
+    }
+    let f = unsafe { *at };
+    let handler = BREAK.with(|b| b.borrow_mut().take());
+    if call(f, &[]).tag == ERROR {
+        take_error();
+    }
+    BREAK.with(|b| *b.borrow_mut() = handler);
+}
+
+unsafe extern "C" fn builtin_while_waiting(_: *const Closure, _: u64, argv: *const Value) -> Value {
+    let f = *argv;
+    let cell = match f.tag {
+        NONE => std::ptr::null_mut(),
+        FN => Box::into_raw(Box::new(f)),
+        _ => return unusable("while_waiting", "a function of no arguments, or none", f),
+    };
+    waiting_hook().cell.store(cell, std::sync::atomic::Ordering::Release);
+    Value::NONE
+}
+
 pub fn set_break_handler(handler: Option<BreakHandler>) {
     BREAK.with(|b| *b.borrow_mut() = handler);
 }
@@ -2016,6 +2055,7 @@ pub fn builtins() -> Vec<Builtin> {
         ("ticks", "fn ticks()", "Nanoseconds since the program started, as an int, for timing short things: `let t = ticks()`, then `ticks() - t`.", 0, builtin_ticks),
         ("time", "fn time()", "Seconds since the start of 1970 by the computer's clock, as a float.", 0, builtin_time),
         ("date", "fn date(t)", "The local date and time as text, as in \"2026-12-22 14:05:09\": now, or at `t`, seconds as `time()` gives them.", VARIADIC, builtin_date),
+        ("while_waiting", "fn while_waiting(f)", "Call f, a function of no arguments, about twenty times a second whenever the program is stopped and waiting for the programmer: at the prompt, at the break prompt after an error, or between sends from an editor. It is how a window stays alive while its program is stopped; `import sdl` sets it. There is one such function; `none` takes it away.", 1, builtin_while_waiting),
         ("abs", "fn abs(x)", "A number without its sign.", 1, builtin_abs),
         ("sign", "fn sign(x)", "-1, 0 or 1 as x is below, at or above zero; each part of a vector.", 1, builtin_sign),
         ("fract", "fn fract(x)", "The part of x after the point: `x - floor(x)`, so `fract(-0.25)` is 0.75.", 1, builtin_fract),
