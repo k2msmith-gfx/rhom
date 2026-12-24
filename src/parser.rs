@@ -154,6 +154,7 @@ fn describe(t: &Tok) -> String {
         Tok::Int(n) => format!("`{n}`"),
         Tok::Float(x) => format!("`{x}`"),
         Tok::Str(_) | Tok::Template(_) => "a string".into(),
+        Tok::Char(c) => format!("`{}`", crate::value::show_char(*c)),
         Tok::Ident(s) => format!("`{s}`"),
         Tok::Kw(s) | Tok::Sym(s) => format!("`{s}`"),
         Tok::Newline => "end of line".into(),
@@ -260,7 +261,7 @@ impl Parser {
     fn likely_meant(&self, found: &Tok, wanted: &str) -> Option<String> {
         let back = |n: usize| self.i.checked_sub(n).map(|i| &self.toks[i].tok);
         let ended = matches!(found, Tok::Eof | Tok::Newline);
-        let value = matches!(found, Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Template(_) | Tok::Ident(_));
+        let value = matches!(found, Tok::Int(_) | Tok::Float(_) | Tok::Str(_) | Tok::Char(_) | Tok::Template(_) | Tok::Ident(_));
         Some(match (found, wanted, back(1)) {
             (_, "an expression", Some(Tok::Sym("++"))) if ended => "Rhom has no `++` that adds one: write `x += 1`; `++` joins strs and arrays".into(),
             (_, "an expression", Some(Tok::Sym("-"))) if ended && back(2) == Some(&Tok::Sym("-")) => "Rhom has no `--` that takes one away: write `x -= 1`".into(),
@@ -763,6 +764,7 @@ impl Parser {
             Tok::Int(n) => ExprKind::Int(n),
             Tok::Float(x) => ExprKind::Float(x),
             Tok::Str(s) => ExprKind::Str(s),
+            Tok::Char(c) => ExprKind::Char(c),
             Tok::Ident(s) => ExprKind::Name(s),
             Tok::Kw("true") => ExprKind::Bool(true),
             Tok::Kw("false") => ExprKind::Bool(false),
@@ -1100,6 +1102,7 @@ impl Parser {
                 self.unexpected("a number")
             }
             Tok::Str(s) => literal(ExprKind::Str(s)),
+            Tok::Char(c) => literal(ExprKind::Char(c)),
             Tok::Kw("true") => literal(ExprKind::Bool(true)),
             Tok::Kw("false") => literal(ExprKind::Bool(false)),
             Tok::Kw("none") => literal(ExprKind::None),

@@ -130,7 +130,7 @@ fn feed(v: Value, h: &mut impl Hasher) -> Option<()> {
                 (FLOAT, if x == 0.0 { 0 } else { v.bits }).hash(h)
             }
         }
-        NONE | BOOL | FN | PTR | THREAD | CHANNEL | MUTEX | IMAGE => (v.tag, v.bits).hash(h),
+        NONE | BOOL | CHAR | FN | PTR | THREAD | CHANNEL | MUTEX | IMAGE => (v.tag, v.bits).hash(h),
         STR => (STR, v.as_str()).hash(h),
         TUPLE => {
             TUPLE.hash(h);

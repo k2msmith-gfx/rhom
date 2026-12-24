@@ -124,7 +124,10 @@ unsafe extern "C" fn builtin_env(_: *const Closure, _: u64, argv: *const Value) 
 }
 
 unsafe extern "C" fn builtin_ord(_: *const Closure, _: u64, argv: *const Value) -> Value {
-    let c = match text("ord", "one character", *argv, "as in `ord(\"a\")`, which is 97") {
+    if (*argv).tag == CHAR {
+        return Value::int((*argv).bits as i64);
+    }
+    let c = match text("ord", "a char", *argv, "as in `ord('a')`, which is 97") {
         Ok(c) => c,
         Err(e) => return e,
     };
@@ -134,7 +137,7 @@ unsafe extern "C" fn builtin_ord(_: *const Closure, _: u64, argv: *const Value) 
         _ => fail(
             format!("`ord` needs one character, but \"{c}\" has {}", c.chars().count()),
             0,
-            Some("give one character, as in `ord(\"a\")`, or go through a str's characters with `for c in s`"),
+            Some("give one char, as in `ord('a')`, or go through a str's chars with `for c in s`"),
         ),
     }
 }
@@ -142,12 +145,12 @@ unsafe extern "C" fn builtin_ord(_: *const Closure, _: u64, argv: *const Value) 
 unsafe extern "C" fn builtin_chr(_: *const Closure, _: u64, argv: *const Value) -> Value {
     let n = *argv;
     if n.tag != INT {
-        return fail(format!("`chr` needs the number of a character, an int, but it was given {}", Kind::of(n).a()), 0, Some("as in `chr(97)`, which is \"a\""));
+        return fail(format!("`chr` needs the number of a character, an int, but it was given {}", Kind::of(n).a()), 0, Some("as in `chr(97)`, which is 'a'"));
     }
     let code = n.bits as i64;
     match u32::try_from(code).ok().and_then(char::from_u32) {
-        Some(c) => Value::str(c.to_string()),
-        None => fail(format!("{code} is not the number of a character"), 0, Some("characters are numbered from 0 to 1114111; `ord(\"a\")` gives a character's number")),
+        Some(c) => Value::char(c),
+        None => fail(format!("{code} is not the number of a character"), 0, Some("characters are numbered from 0 to 1114111; `ord('a')` gives a char's number")),
     }
 }
 
@@ -160,7 +163,7 @@ pub fn builtins() -> Vec<Entry> {
         ("lines", "fn lines(text)", "The lines of some text, as an array of strs, without their line breaks.", 1, builtin_lines),
         ("args", "fn args()", "What was written after the program's file on the command line, as an array of strs: for `rhom run app.rhom a b`, `[\"a\", \"b\"]`.", 0, builtin_args),
         ("env", "fn env(name)", "The value of an environment variable, such as `env(\"HOME\")`, or `none` if it is not set.", 1, builtin_env),
-        ("ord", "fn ord(c)", "The number of a character: `ord(\"a\")` is 97.", 1, builtin_ord),
-        ("chr", "fn chr(n)", "The character with a number, as a str: `chr(97)` is \"a\".", 1, builtin_chr),
+        ("ord", "fn ord(c)", "The number of a char: `ord('a')` is 97.", 1, builtin_ord),
+        ("chr", "fn chr(n)", "The char with a number: `chr(97)` is 'a'.", 1, builtin_chr),
     ]
 }

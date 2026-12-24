@@ -20,12 +20,24 @@ fn text(name: &str, which: usize, v: Value) -> Result<&'static str, Value> {
     if v.tag == STR {
         return Ok(v.as_str());
     }
+    // A char does where a str of one character would.
+    if v.tag == CHAR {
+        return Ok(char_text(v.as_char()));
+    }
     let place = ["first", "second", "third"].get(which - 1).copied().unwrap_or("next");
     Err(fail(
         format!("`{name}` needs a str as its {place} value, but it was given {}", Kind::of(v).a()),
         0,
         Some("`str(...)` makes text of any value"),
     ))
+}
+
+/// A char as a str of one character, kept for good: there is one for each
+/// char that a program has ever used this way.
+pub fn char_text(c: char) -> &'static str {
+    static KNOWN: std::sync::Mutex<Option<std::collections::HashMap<char, &'static str>>> = std::sync::Mutex::new(None);
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    known.get_or_insert_with(Default::default).entry(c).or_insert_with(|| Box::leak(c.to_string().into_boxed_str()))
 }
 
 /// `s.len` and `s.chars`, for the runtime and for typed code.
@@ -125,6 +137,7 @@ pub unsafe fn join_text(argv: *const Value) -> Value {
             }
             match v.tag {
                 STR => out.push_str(v.as_str()),
+                CHAR => out.push(v.as_char()),
                 _ => {
                     return Err(fail(
                         format!("`join` puts strs together, but element {i} is {}", Kind::of(v).a()),
@@ -152,10 +165,29 @@ macro_rules! of_one {
 
 of_one! {
     builtin_trim, "trim", |s: &str| Value::str(s.trim().to_string());
-    builtin_upper, "upper", |s: &str| Value::str(s.to_uppercase());
-    builtin_lower, "lower", |s: &str| Value::str(s.to_lowercase());
+    upper_str, "upper", |s: &str| Value::str(s.to_uppercase());
+    lower_str, "lower", |s: &str| Value::str(s.to_lowercase());
     builtin_parse_int, "parse_int", |s: &str| s.trim().parse::<i64>().map_or(Value::NONE, Value::int);
     builtin_parse_float, "parse_float", |s: &str| s.trim().parse::<f64>().map_or(Value::NONE, Value::float);
+}
+
+/// A char in the other case, when that is one char too; a str gives a str.
+unsafe extern "C" fn builtin_upper(f: *const Closure, argc: u64, argv: *const Value) -> Value {
+    let v = *argv;
+    let mut up = if v.tag == CHAR { v.as_char().to_uppercase() } else { return upper_str(f, argc, argv) };
+    match (up.next(), up.next()) {
+        (Some(c), None) => Value::char(c),
+        _ => v,
+    }
+}
+
+unsafe extern "C" fn builtin_lower(f: *const Closure, argc: u64, argv: *const Value) -> Value {
+    let v = *argv;
+    let mut low = if v.tag == CHAR { v.as_char().to_lowercase() } else { return lower_str(f, argc, argv) };
+    match (low.next(), low.next()) {
+        (Some(c), None) => Value::char(c),
+        _ => v,
+    }
 }
 
 macro_rules! of_two {
@@ -196,8 +228,8 @@ pub fn builtins() -> Vec<Entry> {
         ("str", "fn str(value, format)", "The value as text. A format for numbers and vectors may follow: `str(x, \".2\")` shows two digits after the point, as `\"{x:.2}\"` does.", VARIADIC, builtin_str),
         ("split", "fn split(s, sep)", "The parts of s between each sep, as an array of strs: `split(\"a,b\", \",\")` is `[\"a\", \"b\"]`.", 2, builtin_split),
         ("trim", "fn trim(s)", "s without spaces, tabs and line breaks at its ends.", 1, builtin_trim),
-        ("upper", "fn upper(s)", "s in capital letters.", 1, builtin_upper),
-        ("lower", "fn lower(s)", "s in small letters.", 1, builtin_lower),
+        ("upper", "fn upper(s)", "s in capital letters; a char gives a char.", 1, builtin_upper),
+        ("lower", "fn lower(s)", "s in small letters; a char gives a char.", 1, builtin_lower),
         ("starts_with", "fn starts_with(s, part)", "Whether s begins with part.", 2, builtin_starts_with),
         ("ends_with", "fn ends_with(s, part)", "Whether s ends with part.", 2, builtin_ends_with),
         ("contains", "fn contains(s, part)", "Whether part is somewhere in s.", 2, builtin_contains),
@@ -313,12 +345,13 @@ pub fn printf(name: &str, fmt: &str, values: &[Value]) -> Result<String, Value> 
                 (precision.map_or(s.clone(), |p| s.chars().take(p).collect()), false)
             }
             'c' => match v.tag {
+                CHAR => (v.as_char().to_string(), false),
                 INT => match char::from_u32(v.bits as u32) {
                     Some(c) => (c.to_string(), false),
                     None => return Err(wrong("the number of a character")),
                 },
                 STR if v.as_str().chars().count() == 1 => (v.as_str().to_string(), false),
-                _ => return Err(wrong("a character: an int, or a str of one character")),
+                _ => return Err(wrong("a char, or the number of one")),
             },
             other => {
                 return Err(fail(format!("`%{other}` is not a place that `{name}` knows"), 0, Some(hint)));

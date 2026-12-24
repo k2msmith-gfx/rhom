@@ -153,6 +153,7 @@ fn zero(ty: Ty) -> Option<Value> {
         Ty::Int => Value::int(0),
         Ty::Float => Value::float(0.0),
         Ty::Bool => Value::bool(false),
+        Ty::Char => Value::char('\0'),
         Ty::Str => Value::str(String::new()),
         Ty::Quat => Value::floats(QUAT, &[0.0, 0.0, 0.0, 1.0]),
         Ty::Mat(n) => identity(n as usize),
@@ -292,12 +293,12 @@ unsafe extern "C" fn builtin_slice(_: *const Closure, _: u64, argv: *const Value
     slice(*argv, *argv.add(1), *argv.add(2)).unwrap_or_else(|e| e)
 }
 
-/// The value a `for` loop goes through: a str's characters, as an array of strs.
+/// The value a `for` loop goes through: a str's characters, as an array of chars.
 pub extern "C" fn rhom_for_start(v: Value, at: u64) -> Value {
     match v.tag {
         STR => {
-            let chars: Vec<Value> = v.as_str().chars().map(|c| Value::str(c.to_string())).collect();
-            array_from(Ty::Str, &chars).unwrap_or_else(|e| e)
+            let chars: Vec<Value> = v.as_str().chars().map(Value::char).collect();
+            array_from(Ty::Char, &chars).unwrap_or_else(|e| e)
         }
         // An array or a map is gone through as it is; anything else is an error.
         _ => {
@@ -345,7 +346,7 @@ pub fn index(args: &[Value]) -> Value {
         STR => {
             let s = object.as_str();
             let i = index_of(one("a str")?, s.len() as u64, "str")?;
-            Ok(Value::str(s[char_start(s, i)?..].chars().next().unwrap().to_string()))
+            Ok(Value::char(s[char_start(s, i)?..].chars().next().unwrap()))
         }
         MAP => match indices {
             [k] => Ok(crate::map::get(object, *k)),
@@ -584,12 +585,14 @@ unsafe extern "C" fn builtin_sort(_: *const Closure, argc: u64, argv: *const Val
         } else if values.iter().all(|v| matches!(v.tag, INT | FLOAT)) {
             let number = |v: Value| if v.tag == INT { v.bits as i64 as f64 } else { f64::from_bits(v.bits) };
             merge_sort(values, &mut |x, y| number(x).total_cmp(&number(y)).is_lt())
+        } else if values.iter().all(|v| v.tag == CHAR) {
+            merge_sort(values, &mut |x, y| x.bits < y.bits)
         } else if values.iter().all(|v| v.tag == STR) {
             merge_sort(values, &mut |x, y| x.as_str() < y.as_str())
         } else {
-            let odd = values.iter().find(|v| !matches!(v.tag, INT | FLOAT | STR)).copied().unwrap_or(values[0]);
+            let odd = values.iter().find(|v| !matches!(v.tag, INT | FLOAT | STR | CHAR)).copied().unwrap_or(values[0]);
             return Err(fail(
-                format!("`sort` alone puts numbers or strs in order, but this array has {}", Kind::of(odd).a()),
+                format!("`sort` alone puts numbers, strs or chars in order, but this array has {}", Kind::of(odd).a()),
                 0,
                 Some("give `sort` a function that says which of two comes first: `sort(a, fn(x, y) { x.age < y.age })`"),
             ));
@@ -1545,11 +1548,13 @@ pub fn result_type(name: &str, args: &[Ty]) -> Option<Ty> {
         ("ticks", []) => Ty::Int,
         ("format" | "date" | "doc" | "signature", _) => Ty::Str,
         ("apropos", _) => array_of(Ty::Str),
-        ("read_file" | "chr", _) => Ty::Str,
+        ("read_file", _) => Ty::Str,
+        ("chr", [Ty::Int]) => Ty::Char,
         ("lines", [Ty::Str]) | ("args", []) => array_of(Ty::Str),
-        ("ord", [Ty::Str]) => Ty::Int,
+        ("ord", [Ty::Str | Ty::Char]) => Ty::Int,
         ("slice", [array @ Ty::Array(_), ..]) => *array,
-        ("slice", [Ty::Str, ..]) | ("[]", [Ty::Str, Ty::Int]) => Ty::Str,
+        ("slice", [Ty::Str, ..]) => Ty::Str,
+        ("[]", [Ty::Str, Ty::Int]) => Ty::Char,
         ("random", []) => Ty::Float,
         ("random", [Ty::Int, Ty::Int]) => Ty::Int,
         ("random", [a, b]) if number(a) && number(b) => Ty::Float,

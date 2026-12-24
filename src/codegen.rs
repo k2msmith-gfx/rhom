@@ -480,7 +480,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
         match ty {
             Ty::Any | Ty::Or(_) | Ty::Fn(_) => self.value_ty.into(),
             // A str, a struct, an array and an image are pointers to heap objects.
-            Ty::Int | Ty::Str | Ty::Struct(_) | Ty::Maybe(_) | Ty::Array(_) | Ty::Image | Ty::Map(_) => self.i64t.into(),
+            Ty::Int | Ty::Char | Ty::Str | Ty::Struct(_) | Ty::Maybe(_) | Ty::Array(_) | Ty::Image | Ty::Map(_) => self.i64t.into(),
             Ty::Float => self.f64t.into(),
             Ty::Bool => self.bool_t.into(),
             // A vector, a quaternion and a matrix are SIMD vectors of floats.
@@ -538,8 +538,9 @@ impl<'c, 'g> Codegen<'c, 'g> {
 
     /// The type an annotation names.
     fn annotation(&self, ty: &Type, pos: Pos) -> R<Ty> {
-        const KNOWN: [(&str, Ty); 13] = [
+        const KNOWN: [(&str, Ty); 14] = [
             ("int", Ty::Int),
+            ("char", Ty::Char),
             ("float", Ty::Float),
             ("bool", Ty::Bool),
             ("str", Ty::Str),
@@ -687,7 +688,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 let tag = self.b.build_select(none, self.int(value::NONE), self.int(value::STRUCT), "tag")?.into_int_value();
                 return self.make(tag, bits);
             }
-            Ty::Int | Ty::Str | Ty::Struct(_) | Ty::Array(_) | Ty::Image | Ty::Map(_) => tv.v.into_int_value(),
+            Ty::Int | Ty::Char | Ty::Str | Ty::Struct(_) | Ty::Array(_) | Ty::Image | Ty::Map(_) => tv.v.into_int_value(),
             Ty::Float => self.b.build_bit_cast(tv.v, self.i64t, "bits")?.into_int_value(),
             Ty::Bool => self.b.build_int_z_extend(tv.v.into_int_value(), self.i64t, "bits")?,
             // The floats are copied to the heap.
@@ -706,7 +707,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
         Ok(match ty {
             Ty::Any | Ty::Or(_) | Ty::Fn(_) => v.into(),
             // none's bits are 0, which is what a `Node?` holds for it.
-            Ty::Int | Ty::Str | Ty::Struct(_) | Ty::Maybe(_) | Ty::Array(_) | Ty::Image | Ty::Map(_) => bits.into(),
+            Ty::Int | Ty::Char | Ty::Str | Ty::Struct(_) | Ty::Maybe(_) | Ty::Array(_) | Ty::Image | Ty::Map(_) => bits.into(),
             Ty::Vec(_) | Ty::Quat | Ty::Mat(_) => self.load_floats(self.to_ptr(bits)?, ty)?,
             Ty::Float => self.b.build_bit_cast(bits, self.f64t, "f")?,
             Ty::Bool => self.b.build_int_compare(IntPredicate::NE, bits, self.int(0), "b")?.into(),
@@ -1602,7 +1603,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
         let mut made = Vec::new();
         for param in params {
             made.push(match &param.default {
-                Some(default) if matches!(default.kind, ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Bool(_) | ExprKind::None) => {
+                Some(default) if matches!(default.kind, ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Str(_) | ExprKind::Char(_) | ExprKind::Bool(_) | ExprKind::None) => {
                     let value = self.expr(default)?;
                     any(self.boxed(value)?)
                 }
@@ -2912,6 +2913,19 @@ impl<'c, 'g> Codegen<'c, 'g> {
             return Ok(TV { ty: Ty::Bool, v: self.b.build_float_compare(predicate, x, y, "cmp")?.into() });
         }
 
+        // Two chars are compared as their numbers are.
+        if a.ty == Ty::Char && b.ty == Ty::Char && !arithmetic && op != "++" && !rt::BITWISE.contains(&op) {
+            let predicate = match op {
+                "==" => IntPredicate::EQ,
+                "!=" => IntPredicate::NE,
+                "<" => IntPredicate::ULT,
+                "<=" => IntPredicate::ULE,
+                ">" => IntPredicate::UGT,
+                _ => IntPredicate::UGE,
+            };
+            return Ok(TV { ty: Ty::Bool, v: self.b.build_int_compare(predicate, a.v.into_int_value(), b.v.into_int_value(), "cmp")?.into() });
+        }
+
         if a.ty == Ty::Bool && b.ty == Ty::Bool && equality {
             let predicate = if op == "==" { IntPredicate::EQ } else { IntPredicate::NE };
             return Ok(TV { ty: Ty::Bool, v: self.b.build_int_compare(predicate, a.v.into_int_value(), b.v.into_int_value(), "cmp")?.into() });
@@ -2927,7 +2941,12 @@ impl<'c, 'g> Codegen<'c, 'g> {
         let dynamic = a.ty.tagged() || b.ty.tagged() || structs;
         let strings = a.ty == Ty::Str && b.ty == Ty::Str && !arithmetic;
         let arrays = matches!((a.ty, b.ty), (Ty::Array(_), Ty::Array(_))) && op == "++";
-        if !(dynamic || equality || strings || arrays) {
+        // A char is joined to text, moved by an int, and taken from a char.
+        let text = |t: Ty| matches!(t, Ty::Str | Ty::Char);
+        let chars = (op == "++" && text(a.ty) && text(b.ty))
+            || matches!((a.ty, b.ty, op), (Ty::Char, Ty::Int, "+" | "-") | (Ty::Int, Ty::Char, "+") | (Ty::Char, Ty::Char, "-"));
+        let unequal = equality && matches!((a.ty, b.ty), (Ty::Char, Ty::Str) | (Ty::Str, Ty::Char));
+        if !(dynamic || equality || strings || arrays || chars) || unequal {
             let (msg, hint) = rt::no_binary(op, a.ty.kind(), b.ty.kind());
             let d = Diagnostic::new(msg, pos);
             return Err(hint.map_or(d.clone(), |h| d.hint(h)));
@@ -2941,9 +2960,13 @@ impl<'c, 'g> Codegen<'c, 'g> {
         // What the operator gives is known even when its operands are not.
         Ok(match op {
             // Two strings give a string, and two arrays of one type an array of that type.
-            "++" if a.ty == Ty::Str || b.ty == Ty::Str => TV { ty: Ty::Str, v: self.recover(v, Ty::Str, "the result of `++`")? },
+            "++" if text(a.ty) || text(b.ty) => TV { ty: Ty::Str, v: self.recover(v, Ty::Str, "the result of `++`")? },
             "++" if arrays && a.ty == b.ty => TV { ty: a.ty, v: self.recover(v, a.ty, "the result of `++`")? },
             "++" => any(self.check(v)?),
+            "+" | "-" if chars => {
+                let ty = if b.ty == Ty::Char && op == "-" { Ty::Int } else { Ty::Char };
+                TV { ty, v: self.recover(v, ty, &format!("the result of `{op}`"))? }
+            }
             // A struct may define `&` to give anything.
             _ if arithmetic || rt::BITWISE.contains(&op) => any(self.check(v)?),
             _ => TV { ty: Ty::Bool, v: self.recover(v, Ty::Bool, &format!("the result of `{op}`"))? },
@@ -2996,6 +3019,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
             ExprKind::Bool(b) => TV { ty: Ty::Bool, v: self.bool_t.const_int(*b as u64, false).into() },
             ExprKind::None => self.none(),
             ExprKind::Str(s) => TV { ty: Ty::Str, v: self.text(s).into() },
+            ExprKind::Char(c) => TV { ty: Ty::Char, v: self.int(*c as u64).into() },
             // Only `[Node?](...)` makes a name with a `?`.
             ExprKind::Name(name) if name.ends_with('?') => {
                 return Err(Diagnostic::new(format!("`[{name}]` is a type, not a value"), pos)
@@ -3442,6 +3466,7 @@ pub(crate) fn children(e: &Expr) -> Vec<&Expr> {
         ExprKind::Int(_)
         | ExprKind::Float(_)
         | ExprKind::Str(_)
+        | ExprKind::Char(_)
         | ExprKind::Bool(_)
         | ExprKind::None
         | ExprKind::Name(_)

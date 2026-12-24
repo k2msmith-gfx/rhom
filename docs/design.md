@@ -156,7 +156,7 @@ let total = grid |> fold(0.0, fn(a, b) { a + b })
 
 ### Strings
 
-`str` is an immutable UTF-8 string. `char` is one Unicode code point.
+`str` is an immutable UTF-8 string. `char` is one Unicode code point, written between single quotes: `'a'`, `'\n'`.
 
 ```
 let name  = "rhom"
@@ -175,7 +175,8 @@ let line  = parts.join(" ")
 
 - **Literals:** double quotes, `{expr}` interpolation with an optional format after a colon, and triple quotes for several lines. `"n = {n}"` is `"n = " ++ str(n)`, and `{ms:.2}` is `str(ms, ".2")`, two digits after the point; a brace itself is `\{`. The code between the braces may hold strings and brackets of its own. Between triple quotes nothing has a special meaning, neither `\` nor `{`, so a shader or a pattern goes in as written.
 - **Immutability:** a string never changes; operations return new strings. Build long text by collecting pieces in an array and calling `join`.
-- **Length and indexing:** `s.len` is the length in bytes and `s.chars` the count of code points. `for c in s` goes through the characters, each a str of one. `s[i]` is the character that starts at byte i, and `s[i..j]` slices by byte offset; either must fall on a character boundary, or it is an error that names the character. `ord(c)` is a character's number and `chr(n)` the character.
+- **Length and indexing:** `s.len` is the length in bytes and `s.chars` the count of code points. `for c in s` goes through the characters, each a char. `s[i]` is the char that starts at byte i, and `s[i..j]` slices by byte offset; either must fall on a character boundary, or it is an error that names the character. `ord(c)` is a char's number and `chr(n)` the char.
+- **Chars:** a char is held as its number, with no allocation, and `[char]` is an array of them. Two chars are compared with `==`, `<` and the like. `c + n` and `c - n` move a char by an int, and `c - d` is the int between two chars, so `c - '0'` is a digit's value; other arithmetic is an error, and `int(c)` is refused with a hint, since it could mean either `ord(c)` or the digit. `++` joins chars and strs into a str, `str(c)` is the str of one char, and a char does wherever a function wants a str to look for or cut at: `contains(s, 'x')`, `split(s, ',')`. `upper` and `lower` of a char give a char. A char is never equal to a str: `'a' == "a"` is an error with a hint, not `false`. The escapes are `\n`, `\t`, `\r`, `\0`, `\'`, `\"` and `\\`.
 - **Comparison:** `==` and `<` compare contents. Strings hash by content and are the usual map key.
 - **Operations:** `split`, `join`, `trim`, `find`, `replace`, `starts_with`, `ends_with`, `contains`, `upper`, `lower`, as functions that `.` also calls: `line.split(",")`. `find` gives a byte offset, or -1. `join(parts, sep)` shares its name with the `join` that waits for a thread; the number of values tells them apart.
 - **Conversion:** `str(x)` works on any value, and `str(x, ".2")` formats a number or vector; `parse_int` and `parse_float` give `none` for text that is not a number.

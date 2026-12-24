@@ -139,6 +139,7 @@ pub fn children_mut(e: &mut Expr) -> Vec<&mut Expr> {
         ExprKind::Int(_)
         | ExprKind::Float(_)
         | ExprKind::Str(_)
+        | ExprKind::Char(_)
         | ExprKind::Bool(_)
         | ExprKind::None
         | ExprKind::Name(_)
@@ -329,6 +330,7 @@ pub fn tree_of(v: Value) -> Result<Expr, Value> {
         INT => ExprKind::Int(v.bits as i64),
         FLOAT => ExprKind::Float(f64::from_bits(v.bits)),
         STR => ExprKind::Str(v.as_str().to_string()),
+        crate::value::CHAR => ExprKind::Char(v.as_char()),
         BOOL => ExprKind::Bool(v.bits != 0),
         NONE => ExprKind::None,
         ARRAY => ExprKind::Array(v.as_array().values().into_iter().map(tree_of).collect::<Result<_, _>>()?),
@@ -379,6 +381,7 @@ pub fn show(e: &Expr) -> String {
         ExprKind::Int(n) => n.to_string(),
         ExprKind::Float(x) => format!("{x:?}"),
         ExprKind::Str(s) => format!("{s:?}"),
+        ExprKind::Char(c) => crate::value::show_char(*c),
         ExprKind::Bool(b) => b.to_string(),
         ExprKind::None => "none".into(),
         ExprKind::Name(n) => shown_name(n.strip_prefix('%').unwrap_or(n)),
@@ -519,6 +522,7 @@ pub fn kind_of(e: &Expr) -> &'static str {
         ExprKind::Int(_) => "int",
         ExprKind::Float(_) => "float",
         ExprKind::Str(_) => "str",
+        ExprKind::Char(_) => "char",
         ExprKind::Bool(_) => "bool",
         ExprKind::None => "none",
         ExprKind::Name(_) => "name",

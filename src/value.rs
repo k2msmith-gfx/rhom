@@ -44,6 +44,8 @@ pub const PACKED: u64 = 23;
 pub const MAP: u64 = 24;
 /// A syntax tree, for macros: a pointer to a `syntax::SyntaxObj`.
 pub const SYNTAX: u64 = 25;
+/// One character: its Unicode number, held in the value itself.
+pub const CHAR: u64 = 26;
 
 /// How many `f32`s a value with this tag holds.
 pub fn float_count(tag: u64) -> usize {
@@ -60,6 +62,19 @@ pub fn float_count(tag: u64) -> usize {
 /// An `f32` as it is printed: `0.1`, `2.0`.
 pub fn show_f32(x: f32) -> String {
     format!("{x:?}")
+}
+
+/// A char as it is written: `'a'`, `'\n'`, `'\''`.
+pub fn show_char(c: char) -> String {
+    match c {
+        '\n' => "'\\n'".into(),
+        '\t' => "'\\t'".into(),
+        '\r' => "'\\r'".into(),
+        '\0' => "'\\0'".into(),
+        '\\' => "'\\\\'".into(),
+        '\'' => "'\\''".into(),
+        c => format!("'{c}'"),
+    }
 }
 
 /// Two machine words, so the C ABI passes and returns it in registers.
@@ -121,6 +136,10 @@ impl Value {
 
     pub fn float(x: f64) -> Value {
         Value { tag: FLOAT, bits: x.to_bits() }
+    }
+
+    pub fn char(c: char) -> Value {
+        Value { tag: CHAR, bits: c as u64 }
     }
 
     pub fn str(s: String) -> Value {
@@ -190,6 +209,11 @@ impl Value {
     pub fn as_str(&self) -> &'static str {
         debug_assert_eq!(self.tag, STR);
         unsafe { &*(self.bits as *const String) }
+    }
+
+    pub fn as_char(&self) -> char {
+        debug_assert_eq!(self.tag, CHAR);
+        char::from_u32(self.bits as u32).unwrap_or('\u{fffd}')
     }
 
     pub fn as_tuple(&self) -> &'static [Value] {
@@ -269,6 +293,7 @@ impl Value {
             PTR => "ptr",
             MAP => "map",
             SYNTAX => "tree",
+            CHAR => "char",
             _ => "internal",
         }
     }
@@ -277,6 +302,7 @@ impl Value {
     pub fn repr(&self) -> String {
         match self.tag {
             STR => format!("{:?}", self.as_str()),
+            CHAR => show_char(self.as_char()),
             TUPLE => {
                 let items: Vec<String> = self.as_tuple().iter().map(Value::repr).collect();
                 // `(x,)` keeps a one-element tuple distinct from grouping.
@@ -315,6 +341,7 @@ impl Value {
             // Debug formatting keeps the `.0` that tells a float from an int.
             FLOAT => format!("{:?}", f64::from_bits(self.bits)),
             STR => self.as_str().to_string(),
+            CHAR => self.as_char().to_string(),
             FN => {
                 let name = self.as_closure().name;
                 if name.is_null() { "<fn>".into() } else { format!("<fn {}>", unsafe { &*name }) }

@@ -583,7 +583,7 @@ fn numbers(a: Value, b: Value) -> Option<(f64, f64)> {
 
 pub fn equal(a: Value, b: Value) -> bool {
     match (a.tag, b.tag) {
-        (INT, INT) | (BOOL, BOOL) | (FN, FN) => a.bits == b.bits,
+        (INT, INT) | (BOOL, BOOL) | (CHAR, CHAR) | (FN, FN) => a.bits == b.bits,
         (NONE, NONE) => true,
         (PTR, PTR) | (THREAD, THREAD) | (CHANNEL, CHANNEL) | (MUTEX, MUTEX) => a.bits == b.bits,
         // The null pointer is C's `none`.
@@ -616,6 +616,7 @@ pub fn no_binary(op: &str, a: Kind, b: Kind) -> (String, Option<String>) {
             INT => "ints".into(),
             FLOAT => "floats".into(),
             STR => "strs".into(),
+            CHAR => "chars".into(),
             FN => "functions".into(),
             TUPLE => "tuples".into(),
             ARRAY => "arrays".into(),
@@ -626,13 +627,19 @@ pub fn no_binary(op: &str, a: Kind, b: Kind) -> (String, Option<String>) {
         format!("`{op}` is not defined for {} and {}", a.a(), b.a())
     };
     let either = |tag| a.tag == tag || b.tag == tag;
-    let hint = if op == "+" && a.tag == STR && b.tag == STR {
+    let hint = if matches!(op, "==" | "!=") && either(CHAR) && either(STR) {
+        "a char is written in single quotes, as in `c == 'a'`; `str(c)` makes a str of a char, and `s[0]` is the first char of a str".to_string()
+    } else if op == "+" && either(CHAR) && (either(STR) || a.tag == b.tag) {
+        "to join chars and strs use `++`; `c + 1` is the char after c".into()
+    } else if either(CHAR) && !either(STR) && !either(NONE) && op != "++" {
+        "a char can be compared with a char, and moved by an int: `c + 1`; `c - '0'` is the value of a digit, and `ord(c)` the char's number".into()
+    } else if op == "+" && a.tag == STR && b.tag == STR {
         "to join two strings use `++`".to_string()
     } else if op == "+" && either(STR) {
         "to join text use `++`, and turn the other value into text with `str(...)`".into()
     } else if op == "++" && either(ARRAY) {
         "`++` joins two arrays; to add one value to an array use `push(array, value)`".into()
-    } else if op == "++" && !either(STR) {
+    } else if op == "++" && !either(STR) && !either(CHAR) {
         "`++` joins strs and arrays; to add one to a number write `x += 1` (a line that ends with `++` carries on to the next)".into()
     } else if op == "++" {
         "`++` joins two strings; turn the other value into text with `str(...)`".into()
@@ -675,6 +682,7 @@ pub fn no_unary(op: &str, kind: Kind) -> (String, Option<String>) {
         ("!", NONE) => Some("to test for `none` write `x == none`".into()),
         ("!", VEC2..=MAT4) => Some("`!` works on a bool".into()),
         ("-", ARRAY) => Some("arithmetic does not work on a whole array; go through it with `for`, or use `map`".into()),
+        (_, CHAR) => Some("`ord(c)` is a char's number, which arithmetic works on; `c + 1` is the char after c".into()),
         ("-", STR) => Some("a str is text, not a number; `int(...)` or `float(...)` reads a number from text".into()),
         _ => None,
     };
@@ -705,11 +713,16 @@ pub extern "C" fn rhom_binary(op_at: u64, a: Value, b: Value) -> Value {
         };
     }
     match op {
+        // A char and a str are never equal, which is said rather than answered with false.
+        "==" | "!=" if matches!((a.tag, b.tag), (CHAR, STR) | (STR, CHAR)) => return undefined(),
         "==" => return Value::bool(equal(a, b)),
         "!=" => return Value::bool(!equal(a, b)),
         "++" => {
             return match (a.tag, b.tag) {
                 (STR, STR) => Value::str(format!("{}{}", a.as_str(), b.as_str())),
+                (STR, CHAR) => Value::str(format!("{}{}", a.as_str(), b.as_char())),
+                (CHAR, STR) => Value::str(format!("{}{}", a.as_char(), b.as_str())),
+                (CHAR, CHAR) => Value::str(format!("{}{}", a.as_char(), b.as_char())),
                 _ => graphics::concat_arrays(a, b).unwrap_or_else(undefined),
             }
         }
@@ -717,6 +730,9 @@ pub extern "C" fn rhom_binary(op_at: u64, a: Value, b: Value) -> Value {
     }
     if a.is_floats() || b.is_floats() {
         return graphics::binary(op, a, b).unwrap_or_else(undefined);
+    }
+    if a.tag == CHAR || b.tag == CHAR {
+        return char_binary(op, a, b, op_at).unwrap_or_else(undefined);
     }
     if let (STR, STR, "<" | "<=" | ">" | ">=") = (a.tag, b.tag, op) {
         let (x, y) = (a.as_str(), b.as_str());
@@ -765,6 +781,33 @@ pub extern "C" fn rhom_binary(op_at: u64, a: Value, b: Value) -> Value {
         "<=" => Value::bool(x <= y),
         ">" => Value::bool(x > y),
         _ => Value::bool(x >= y),
+    }
+}
+
+/// An operator with a char on one side: two chars are compared, or taken
+/// apart to give the distance between them; a char is moved by an int.
+fn char_binary(op: &str, a: Value, b: Value, op_at: u64) -> Option<Value> {
+    let moved = |c: Value, by: i64| {
+        let code = (c.bits as i64).checked_add(by);
+        Some(match code.and_then(|n| u32::try_from(n).ok()).and_then(char::from_u32) {
+            Some(c) => Value::char(c),
+            None => fail(
+                format!("{} moved by {by} is not a character", c.repr()),
+                op_at,
+                Some("characters are numbered from 0 to 1114111; `ord(c)` gives a char's number"),
+            ),
+        })
+    };
+    match (a.tag, b.tag, op) {
+        (CHAR, CHAR, "<") => Some(Value::bool(a.bits < b.bits)),
+        (CHAR, CHAR, "<=") => Some(Value::bool(a.bits <= b.bits)),
+        (CHAR, CHAR, ">") => Some(Value::bool(a.bits > b.bits)),
+        (CHAR, CHAR, ">=") => Some(Value::bool(a.bits >= b.bits)),
+        (CHAR, CHAR, "-") => Some(Value::int(a.bits as i64 - b.bits as i64)),
+        (CHAR, INT, "+") => moved(a, b.bits as i64),
+        (INT, CHAR, "+") => moved(b, a.bits as i64),
+        (CHAR, INT, "-") => moved(a, (b.bits as i64).checked_neg()?),
+        _ => None,
     }
 }
 
@@ -882,6 +925,7 @@ pub fn not_bool(kind: Kind) -> (String, &'static str) {
         INT | FLOAT => "compare the number with something, for example `n != 0`",
         NONE => "to test for `none` write `x != none`",
         STR => "compare the text with something, for example `s != \"\"`",
+        CHAR => "compare the char with something, for example `c == 'a'`",
         FN => "this is a function itself; to use its result, call it: `name(...)`",
         _ => "use a comparison such as `==` or `<`, which gives true or false",
     };
@@ -1018,6 +1062,9 @@ pub fn expected(what: &str, want: Kind, found: Kind) -> (String, Option<String>)
         (_, NONE) => Some("the value is `none`: perhaps a map has no such key, a function ended without giving a value, or an `if` has no `else`".into()),
         (INT, FLOAT) => Some("a float is not turned into an int automatically; `int(...)` drops the part after the point".into()),
         (INT | FLOAT, STR) => Some("to read a number from text use `int(...)` or `float(...)`".into()),
+        (INT, CHAR) => Some("`ord(c)` is a char's number, and `c - '0'` the value of a digit".into()),
+        (CHAR, STR) => Some("a char is written in single quotes: `'a'`; `s[0]` is the first char of a str".into()),
+        (CHAR, INT) => Some("`chr(n)` is the char with a number".into()),
         (STR, _) => Some("turn the value into text with `str(...)`".into()),
         (BOOL, INT | FLOAT) => Some("compare the number with something, for example `n != 0`".into()),
         (_, FN) => Some("this is a function itself; to use its result, call it: `name(...)`".into()),
@@ -1800,6 +1847,11 @@ unsafe extern "C" fn builtin_int(_: *const Closure, _: u64, argv: *const Value) 
                 Some("the text must be digits only, with an optional `-` in front; for a number with a point use `float(...)`"),
             ),
         },
+        CHAR => fail(
+            format!("`int` of the char {} could mean two things", v.repr()),
+            0,
+            Some("`ord(c)` is the char's number, 97 for 'a'; `c - '0'` is the value of a digit, 7 for '7'"),
+        ),
         _ => unusable("int", "a number or a str", v),
     }
 }

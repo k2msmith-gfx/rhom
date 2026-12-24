@@ -2257,18 +2257,36 @@ let t = Node(1, Node(2, Node(3)), Node(4))
     #[test]
     fn slices_and_characters() {
         let (_turn, image) = image();
-        image.eval("let a = [10, 20, 30, 40, 50]\nlet s = \"héllo world\"\nfn count(s: str, of: str) -> int {\n    var k = 0\n    for c in s {\n        if c == of { k += 1 }\n    }\n    k\n}", "test").unwrap();
+        image.eval("let a = [10, 20, 30, 40, 50]\nlet s = \"héllo world\"\nfn count(s: str, of: char) -> int {\n    var k = 0\n    for c in s {\n        if c == of { k += 1 }\n    }\n    k\n}", "test").unwrap();
         assert_eq!(result(&image, "(a[1..3], a[..2], a[3..], a[1..=2], a[2..2], slice(a, 4, none))"), "([20, 30], [10, 20], [40, 50], [20, 30], [], [50])");
-        assert_eq!(result(&image, "(s[0..6], s[7..], s[0], s[1], s.len, s.chars)"), "(\"héllo\", \"world\", \"h\", \"é\", 12, 11)");
+        assert_eq!(result(&image, "(s[0..6], s[7..], s[0], s[1], s.len, s.chars)"), "(\"héllo\", \"world\", 'h', 'é', 12, 11)");
         // Typed and untyped strs are gone through by character.
-        assert_eq!(result(&image, "(count(s, \"l\"), count(\"é\", \"é\"))"), "(3, 1)");
-        assert_eq!(result(&image, "let x: any = \"ab\"\nvar r = []\nfor c in x { push(r, c) }\nr"), "[\"a\", \"b\"]");
-        assert_eq!(result(&image, "(ord(\"a\"), chr(97), chr(ord(\"é\")), lines(\"one\\r\\ntwo\\n\"))"), "(97, \"a\", \"é\", [\"one\", \"two\"])");
+        assert_eq!(result(&image, "(count(s, 'l'), count(\"é\", 'é'))"), "(3, 1)");
+        assert_eq!(result(&image, "let x: any = \"ab\"\nvar r = []\nfor c in x { push(r, c) }\nr"), "['a', 'b']");
+        assert_eq!(result(&image, "(ord(\"a\"), ord('a'), chr(97), chr(ord('é')), lines(\"one\\r\\ntwo\\n\"))"), "(97, 97, 'a', 'é', [\"one\", \"two\"])");
         assert_eq!(result(&image, "s[2]"), "error: place 2 of this str is inside the character \"é\", which takes 2 bytes from place 1");
         assert_eq!(result(&image, "a[3..1]"), "error: the start of a slice, 3, is after its end, 1");
         assert_eq!(result(&image, "a[0..9]"), "error: the end of a slice, 9, is outside 0 to 5, the length");
         assert_eq!(result(&image, "ord(\"ab\")"), "error: `ord` needs one character, but \"ab\" has 2");
         assert_eq!(result(&image, "a[0..1] = [1]"), "error: a slice cannot be assigned to");
+    }
+
+    #[test]
+    fn chars() {
+        let (_turn, image) = image();
+        image.eval("fn digit(c: char) -> int { c - '0' }\nfn next(c) { c + 1 }\nstruct Key { c: char }", "test").unwrap();
+        assert_eq!(result(&image, "('a', '\\n', '\\'', ' ')"), "('a', '\\n', '\\'', ' ')");
+        assert_eq!(result(&image, "(digit('7'), next('a'), 'c' - 2, 'd' - 'a', 1 + 'a')"), "(7, 'b', 'a', 3, 'b')");
+        assert_eq!(result(&image, "('a' < 'b', 'a' == 'a', 'a' != 'a', 'b' >= 'c')"), "(true, true, false, false)");
+        assert_eq!(result(&image, "('a' ++ \"bc\", \"ab\" ++ 'c', 'a' ++ 'b', str('a'), \"{'x'}!\")"), "(\"abc\", \"abc\", \"ab\", \"a\", \"x!\")");
+        assert_eq!(result(&image, "let cs: [char] = ['c', 'a', 'b']\n(sort(cs), [char](2, '-'), Key('k'), ['a': 1]['a'])"), "(['a', 'b', 'c'], ['-', '-'], Key('k'), 1)");
+        assert_eq!(result(&image, "(upper('a'), lower('Q'), contains(\"abc\", 'b'), split(\"a b\", ' '), join(['a', 'b'], \"-\"))"), "('A', 'q', true, [\"a\", \"b\"], \"a-b\")");
+        assert_eq!(result(&image, "match 'b' {\n    'a' => 1\n    'b' => 2\n    _ => 3\n}"), "2");
+        assert_eq!(result(&image, "'a' == \"a\""), "error: `==` is not defined for a char and a str");
+        assert_eq!(result(&image, "'a' + 'b'"), "error: `+` is not defined for two chars");
+        assert_eq!(result(&image, "int('7')"), "error: `int` of the char '7' could mean two things");
+        assert_eq!(result(&image, "digit(\"7\")"), "error: argument 1 of `digit` must be a char, but this is a str");
+        assert!(image.eval("'ab'", "test").is_err() && image.eval("''", "test").is_err() && image.eval("'a", "test").is_err());
     }
 
     #[test]

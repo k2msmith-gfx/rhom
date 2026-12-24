@@ -10,6 +10,8 @@ pub enum Tok {
     Int(i64),
     Float(f64),
     Str(String),
+    /// One character between single quotes: `'a'`.
+    Char(char),
     /// A string with `{...}` in it: its text, and the code between the braces.
     Template(Vec<Piece>),
     Ident(String),
@@ -223,6 +225,36 @@ pub fn lex(src: &str) -> Result<Lexed, Diagnostic> {
                 pieces.push(Piece::Text(s));
                 out.push(Token { tok: Tok::Template(pieces), pos });
             }
+        } else if c == '\'' {
+            // One character between single quotes: `'a'`, `'\n'`.
+            let one = "a char is one character between single quotes, as in `'a'`; text of any length goes in double quotes: \"like this\"";
+            let (ch, len) = match (b.get(i + 1).copied(), b.get(i + 2).copied()) {
+                (None | Some('\n'), _) => return Err(fail("this `'` starts a char that never ends").hint(one)),
+                (Some('\''), _) => return Err(fail("there is no character between these single quotes").hint("put one character between them, as in `'a'`; a space is `' '`, and an empty str is `\"\"`")),
+                (Some('\\'), Some(e)) => {
+                    let ch = match e {
+                        'n' => '\n',
+                        't' => '\t',
+                        'r' => '\r',
+                        '0' => '\0',
+                        '\\' | '\'' | '"' => e,
+                        _ => {
+                            return Err(fail(&format!("`\\{e}` is not an escape that a char understands"))
+                                .hint("the escapes are `'\\n'` (new line), `'\\t'` (tab), `'\\r'` (carriage return), `'\\0'`, `'\\''` and `'\\\\'`"))
+                        }
+                    };
+                    (ch, 3)
+                }
+                (Some(ch), _) => (ch, 2),
+            };
+            if b.get(i + len) != Some(&'\'') {
+                // `'hello'`: text in the quotes of another language.
+                let closed = (i + len..b.len()).take_while(|k| b[*k] != '\n').any(|k| b[k] == '\'');
+                let msg = if closed { "single quotes hold one character, but these hold more" } else { "this char has no closing `'`" };
+                return Err(fail(msg).hint(one));
+            }
+            i += len + 1;
+            out.push(Token { tok: Tok::Char(ch), pos });
         } else if c.is_ascii_digit() {
             let start = i;
             let digit = |k: usize| b.get(k).is_some_and(|d| d.is_ascii_digit());
@@ -282,7 +314,6 @@ pub fn lex(src: &str) -> Result<Lexed, Diagnostic> {
             let Some(sym) = sym else {
                 let hint = match c {
                     ';' => "Rhom has no semicolons: a statement ends at the end of its line",
-                    '\'' => "text is written in double quotes: \"like this\"",
                     '#' => "a comment starts with `//`",
                     '&' => "\"and\" is written `&&`",
                     '|' => "\"or\" is written `||`",
