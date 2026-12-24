@@ -94,7 +94,7 @@ still callable from untyped code.
   on (`,continue`) or go on a step: `,step` stops at the next function
   entered or loop turn, `,next` steps over calls, `,out` stops in the caller.
 - `rhom --swank ADDR` serves SLIME's protocol, so an editor drives the image
-  as it drives a Lisp: vel sends a `.rhom` file's code, and an error or an
+  as it drives a Lisp: rayed sends a `.rhom` file's code, and an error or an
   interrupt stops in its debugger with the frames and their locals. There
   it steps, and evaluates in a frame; `input()` asks in its minibuffer, and
   who-calls, the inspector and M-. answer from the image. A program that

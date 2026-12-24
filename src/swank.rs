@@ -1,6 +1,6 @@
 //! Swank, SLIME's protocol, over TCP: `rhom --swank 127.0.0.1:4005`.
 //!
-//! An editor that drives an SBCL through Swank -- vel (~/devel/vel) --
+//! An editor that drives an SBCL through Swank -- rayed (~/devel/rayed) --
 //! drives a Rhom image the same way: its debugger shows a break with its
 //! frames, their locals and the restarts, its inspector opens a value, M-.
 //! finds a definition. The wire is SLIME's: six hexadecimal digits giving

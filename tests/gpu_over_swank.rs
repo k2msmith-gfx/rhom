@@ -1,6 +1,6 @@
 //! An editor's send that opens a window works: `rhom --swank` lends its
 //! main thread to the sends, and on macOS a window opens only there. This
-//! runs the built `rhom`, as vel does, since a test thread is not a main
+//! runs the built `rhom`, as rayed does, since a test thread is not a main
 //! thread. It opens the cube example's window for a few frames.
 //!
 //! Skipped where there is no display (Linux without one), or when
@@ -82,7 +82,7 @@ fn a_gpu_example_sent_over_swank_opens_its_window() {
     let drawn = c.eval("run(3)", "cube", "<test>", 2);
     assert!(drawn.starts_with("(:return (:ok (:values (\"3\") :module \"cube\")) 2)"), "{drawn}");
 
-    // A run that goes on until its window is closed is stopped, as vel's Run
+    // A run that goes on until its window is closed is stopped, as rayed's Run
     // does before it runs the file again: the loop ends, and closes the window.
     c.send("(:emacs-rex (RHOM::EVAL \"run()\" \"cube\" \"<test>\") \"main\" :REPL-THREAD 3)");
     std::thread::sleep(Duration::from_millis(1500));

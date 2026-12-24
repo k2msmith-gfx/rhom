@@ -40,7 +40,7 @@ usage: rhom                         a prompt on an empty image
        rhom packages                list the packages that come with Rhom
        rhom -e CODE                 evaluate and print
        rhom [run FILE] --serve ADDR also serve the REPL protocol, e.g. on 127.0.0.1:4005
-       rhom [run FILE] --swank ADDR also serve Swank, SLIME's protocol, for an editor such as vel
+       rhom [run FILE] --swank ADDR also serve Swank, SLIME's protocol, for an editor such as rayed
 options:
        --break   stop at the break prompt on an error, also when input is not a terminal
        -O        faster code, whose locals the break prompt cannot show";

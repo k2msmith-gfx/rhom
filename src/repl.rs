@@ -135,7 +135,7 @@ pub fn break_prompt(image: &Image, error: &Raised, frames: &[LiveFrame], out: &m
                                 let file = file.map_or(String::new(), |f| format!(" of {}", f.display()));
                                 writeln!(out, "  `{name}` is in the sealed module `{module}`, so its variables are not kept; to see them, take `seal` out of the file{file}, `reload {module}`, then `,restart {selected}`")
                             }
-                            None => writeln!(out, "  this code was compiled fast, without its variables, as `rhom -O` does; run it without -O to see them (in vel: turn Fast code off, then `,restart {selected}`)"),
+                            None => writeln!(out, "  this code was compiled fast, without its variables, as `rhom -O` does; run it without -O to see them (in rayed: turn Fast code off, then `,restart {selected}`)"),
                         };
                     }
                     _ if locals.is_empty() => {
