@@ -41,9 +41,11 @@ still callable from untyped code.
 - `"frame {n}: {ms:.2} ms"` puts values into text. `split`, `join`, `trim`,
   `find`, `replace`, `contains`, `upper`, `lower`, `parse_int` and the like
   work on strs, and `s.len` is a str's length in bytes, `s.chars` in
-  characters. `for c in s` goes through its characters, each a str of one;
-  `s[i]` is the character at place i and `s[1..4]` a slice, where places
-  count bytes as `find` does. `ord("a")` is 97 and `chr(97)` is "a".
+  characters. A char is one character, written `'a'`: `for c in s` goes
+  through a str's chars, `s[i]` is the char at place i and `s[1..4]` a
+  slice, where places count bytes as `find` does. Chars compare with `==`
+  and `<`, `c + 1` is the next char, `'7' - '0'` is 7, `ord('a')` is 97 and
+  `chr(97)` is 'a'. `++` joins chars and strs.
   `sort(a)` gives a new array in
   order, and `sort(a, fn(x, y) { x.age < y.age })` an order of your own.
 - `struct Point { x: float, y: float }`, built with `Point(1, 2)`. A struct is a
@@ -263,5 +265,7 @@ cargo run -- run file.rhom --serve 127.0.0.1:4005   # and take requests while it
 - Growable arrays, strings and hash maps built in
 - Modules, OS threads, and a C FFI
 - A terminal REPL in the manner of `scm`
+
+The book, from the first prompt to a program that flocks: [docs/book](docs/book/README.md)
 
 Design doc: [docs/design.md](docs/design.md)

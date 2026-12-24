@@ -1,0 +1,5 @@
+// The smallest program: `rhom hello.rhom` loads the file and calls main().
+
+fn main() {
+    print("Hello, Rhom")
+}

@@ -1,0 +1,41 @@
+// The gradient, grown into a sunset: the colour of a pixel is now the
+// work of small functions, each of which can be tried at the prompt.
+//
+//     rhom sunset.rhom          writes sunset.png
+
+let night  = vec3(0.10, 0.10, 0.30)
+let orange = vec3(1.00, 0.55, 0.20)
+let yellow = vec3(1.00, 0.95, 0.70)
+
+/// The sky's colour at height v: 0 is the top of the picture, 1 the horizon.
+fn sky(v) {
+    mix(night, orange, v * v)
+}
+
+/// How much of the sun covers the point (u, v): 1 inside it, 0 outside,
+/// and in between for the width of a soft edge.
+fn sun(u, v) {
+    let d = length(vec2(u, v) - vec2(0.5, 0.8))
+    1.0 - smoothstep(0.10, 0.11, d)
+}
+
+fn colour(u, v) {
+    if v > 0.8 {
+        vec3(0.05, 0.05, 0.12)                  // the sea, below the horizon
+    } else {
+        mix(sky(v / 0.8), yellow, sun(u, v))
+    }
+}
+
+fn main() {
+    let img = image(480, 240)
+    let h = float(img.height)
+    for y in 0..img.height {
+        for x in 0..img.width {
+            // u is measured in picture heights, so the sun stays round
+            let u = (x - img.width / 2) / h + 0.5
+            img[x, y] = colour(u, y / h)
+        }
+    }
+    img.save("sunset.png")
+}

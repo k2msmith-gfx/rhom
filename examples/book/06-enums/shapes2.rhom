@@ -1,0 +1,93 @@
+// Shapes that make new shapes: `moved` and `scaled` take a shape apart
+// with `match` and build another, groups and all. One tree becomes a wood.
+//
+//     rhom shapes2.rhom         writes shapes2.png
+
+import canvas { Canvas, Pen, canvas, disc, line, outline, polygon, save }
+
+enum Shape {
+    Disc(centre: vec2, radius: float, colour: vec3)
+    Line(a: vec2, b: vec2, pen: Pen = Pen())
+    Polygon(centre: vec2, radius: float, sides: int, pen: Pen = Pen())
+    Group(parts: [Shape])
+}
+
+fn draw(c: Canvas, s: Shape) {
+    match s {
+        Disc(centre, radius, colour) => c.disc(centre, radius, colour)
+        Line(a, b, pen) => c.line(a, b, pen)
+        Polygon(centre, radius, sides, pen) => c.outline(polygon(centre, radius, sides), pen)
+        Group(parts) => {
+            for part in parts { c.draw(part) }
+        }
+    }
+}
+
+/// How many shapes there are in s, counting the ones inside groups.
+fn count(s: Shape) -> int {
+    match s {
+        Group(parts) => parts |> fold(0, fn(n, part) { n + count(part) })
+        _ => 1
+    }
+}
+
+let green = vec3(0.23, 0.56, 0.36)
+let brown = Pen(vec3(0.45, 0.30, 0.20), 0.04)
+
+/// A tree: a trunk and three rounds of leaves.
+fn tree(at: vec2) -> Shape {
+    let parts: [Shape] = [
+        Line(at, at + vec2(0, 0.35), brown),
+        Disc(at + vec2(-0.12, 0.42), 0.16, green),
+        Disc(at + vec2(0.12, 0.42), 0.16, green),
+        Disc(at + vec2(0, 0.58), 0.17, green * 1.2)]
+    Group(parts)
+}
+
+/// The shape s, moved by a vector.
+fn moved(s: Shape, by: vec2) -> Shape {
+    match s {
+        Disc(centre, radius, colour) => Disc(centre + by, radius, colour)
+        Line(a, b, pen) => Line(a + by, b + by, pen)
+        Polygon(centre, radius, sides, pen) => Polygon(centre + by, radius, sides, pen)
+        Group(parts) => {
+            var out: [Shape] = []
+            for part in parts { out.push(moved(part, by)) }
+            Group(out)
+        }
+    }
+}
+
+/// The shape s, k times as big, measured from the point (0, 0).
+fn scaled(s: Shape, k: float) -> Shape {
+    match s {
+        Disc(centre, radius, colour) => Disc(centre * k, radius * k, colour)
+        Line(a, b, pen) => Line(a * k, b * k, Pen(pen.colour, pen.width * k))
+        Polygon(centre, radius, sides, pen) => Polygon(centre * k, radius * k, sides, pen)
+        Group(parts) => {
+            var out: [Shape] = []
+            for part in parts { out.push(scaled(part, k)) }
+            Group(out)
+        }
+    }
+}
+
+fn main() {
+    seed(7)
+    let one = tree(vec2(0, 0))
+    var wood: [Shape] = []
+    // far trees first, so that near ones are drawn over them
+    for row in 0..4 {
+        let size = 0.5 + row * 0.25
+        let y = 0.25 - row * 0.3
+        for i in 0..(9 - row * 2) {
+            let x = random(-1.9, 1.9)
+            wood.push(one |> scaled(size) |> moved(vec2(x, y)))
+        }
+    }
+
+    let c = canvas(480, 240, ground: vec3(0.80, 0.90, 0.95))
+    c.draw(Group(wood))
+    c.save("shapes2.png")
+    print("{count(Group(wood))} shapes in {wood.len} trees")
+}

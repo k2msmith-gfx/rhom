@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="170" viewBox="0 0 720 170" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#22272e">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#22272e"/>
+    </marker>
+  </defs>
+  <rect width="720" height="170" fill="#fbfaf7"/>
+  <g font-family="Menlo, Consolas, monospace" font-size="13" text-anchor="middle">
+    <rect x="20" y="40" width="150" height="50" rx="6" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+    <text x="95" y="62">[0.0, 0.5, 1.0,</text>
+    <text x="95" y="80">1.5, 2.0]</text>
+    <rect x="230" y="40" width="130" height="50" rx="6" fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5"/>
+    <text x="295" y="70">filter(x &gt; 0)</text>
+    <rect x="420" y="40" width="130" height="50" rx="6" fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5"/>
+    <text x="485" y="70">map(format)</text>
+    <rect x="610" y="40" width="90" height="50" rx="6" fill="#dcefe3" stroke="#3a8f5c" stroke-width="1.5"/>
+    <text x="655" y="70">rows</text>
+    <text x="200" y="58" fill="#d9772b">|&gt;</text>
+    <text x="390" y="58" fill="#d9772b">|&gt;</text>
+    <text x="580" y="58" fill="#d9772b">|&gt;</text>
+  </g>
+  <line x1="170" y1="68" x2="228" y2="68" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="360" y1="68" x2="418" y2="68" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="550" y1="68" x2="608" y2="68" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="295" y="112" text-anchor="middle" font-size="12" fill="#8a8f98">4 numbers left</text>
+  <text x="485" y="112" text-anchor="middle" font-size="12" fill="#8a8f98">4 strs</text>
+  <text x="360" y="148" text-anchor="middle"><tspan font-family="Menlo, Consolas, monospace" font-size="13">a |&gt; f(b)</tspan> means <tspan font-family="Menlo, Consolas, monospace" font-size="13">f(a, b)</tspan>: what is on the left becomes the first argument on the right.</text>
+</svg>

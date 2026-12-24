@@ -1,0 +1,6 @@
+// flock: birds that follow three rules, in a window or as a picture.
+package(
+    name: "flock",
+    version: "0.1.0",
+    main: "flock.rhom",
+    needs: ["gpu", "math", "../../10-modules/sketch"])

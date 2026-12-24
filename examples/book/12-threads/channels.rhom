@@ -1,0 +1,32 @@
+// A channel: a queue that one thread puts values into and another takes
+// them out of.
+//
+//     rhom examples/book/12-threads/channels.rhom
+
+import fractal
+
+fn main() {
+    let found = channel()
+
+    // The producer tries points just to the right of the set's tip at
+    // 0.25, each a hundred times nearer than the last, and reports how
+    // long each takes to leave. `none` says it has finished.
+    let producer = spawn(fn() {
+        var gap = 0.01
+        for step in 0..6 {
+            send(found, (gap, fractal.escape(0.25 + gap, 0.0, 100000000)))
+            gap = gap / 100
+        }
+        send(found, none)
+    })
+
+    // The consumer is this thread. `recv` waits until there is a value.
+    loop {
+        let message = recv(found)
+        if message == none { break }
+        let (gap, turns) = message
+        printf("%8.0e from the tip: %8d turns; turns * sqrt(gap) = %.5f\n",
+               gap, turns, turns * sqrt(gap))
+    }
+    join(producer)
+}

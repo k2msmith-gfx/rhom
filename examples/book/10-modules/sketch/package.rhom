@@ -1,0 +1,7 @@
+// The package `sketch`: a canvas, shapes and colours for 2D drawings.
+// It needs no other package.
+package(
+    name: "sketch",
+    version: "0.1.0",
+    main: "sketch.rhom",
+    needs: [])

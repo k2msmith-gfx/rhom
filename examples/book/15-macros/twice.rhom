@@ -1,0 +1,25 @@
+// A first macro. A function is given values; a macro is given code.
+//
+//     rhom examples/book/15-macros/twice.rhom
+
+var calls = 0
+
+fn next() -> int {
+    calls += 1
+    calls
+}
+
+// A function: `e` is a value, worked out once before the call.
+fn twice_fn(e) { e + e }
+
+// A macro: `e` is the code in the call, and goes in twice.
+macro twice(e) {
+    quote { $e + $e }
+}
+
+fn main() {
+    print(twice_fn(next()))      // next() runs once: 1 + 1
+    print(twice!(next()))        // next() runs twice: 2 + 3
+    print(twice!(10 * 2))
+    print(expand(quote { twice!(next()) }))
+}

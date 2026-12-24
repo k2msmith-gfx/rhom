@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="330" viewBox="0 0 720 330" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#22272e">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#22272e"/>
+    </marker>
+  </defs>
+  <rect width="720" height="330" fill="#fbfaf7"/>
+
+  <!-- left: untyped -->
+  <text x="180" y="30" text-anchor="middle" font-weight="bold">No types: a + b</text>
+  <text x="180" y="50" text-anchor="middle" font-size="12" fill="#8a8f98">each value carries a tag that says what it is</text>
+
+  <rect x="40" y="70" width="60" height="34" rx="6" fill="#fbe6d3" stroke="#d9772b" stroke-width="1.5"/>
+  <text x="70" y="92" text-anchor="middle" font-size="12">float</text>
+  <rect x="100" y="70" width="80" height="34" rx="6" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+  <text x="140" y="92" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="13">1.5</text>
+  <text x="24" y="92" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="13">a</text>
+
+  <rect x="220" y="70" width="60" height="34" rx="6" fill="#fbe6d3" stroke="#d9772b" stroke-width="1.5"/>
+  <text x="250" y="92" text-anchor="middle" font-size="12">float</text>
+  <rect x="280" y="70" width="80" height="34" rx="6" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+  <text x="320" y="92" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="13">2.25</text>
+  <text x="206" y="92" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="13">b</text>
+
+  <line x1="110" y1="104" x2="160" y2="134" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="290" y1="104" x2="210" y2="134" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <rect x="80" y="136" width="210" height="32" rx="6" fill="#fbe6d3" stroke="#d9772b" stroke-width="1.5"/>
+  <text x="185" y="157" text-anchor="middle" font-size="13">read both tags</text>
+  <line x1="185" y1="168" x2="185" y2="182" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <rect x="80" y="184" width="210" height="32" rx="6" fill="#fbe6d3" stroke="#d9772b" stroke-width="1.5"/>
+  <text x="185" y="205" text-anchor="middle" font-size="13">find the + for two floats</text>
+  <line x1="185" y1="216" x2="185" y2="230" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <rect x="80" y="232" width="210" height="32" rx="6" fill="#dcefe3" stroke="#3a8f5c" stroke-width="1.5"/>
+  <text x="185" y="253" text-anchor="middle" font-size="13">add</text>
+  <line x1="185" y1="264" x2="185" y2="278" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <rect x="80" y="280" width="210" height="32" rx="6" fill="#fbe6d3" stroke="#d9772b" stroke-width="1.5"/>
+  <text x="185" y="301" text-anchor="middle" font-size="13">put a tag on the result</text>
+
+  <line x1="380" y1="20" x2="380" y2="315" stroke="#8a8f98" stroke-width="1" stroke-dasharray="4 4"/>
+
+  <!-- right: typed -->
+  <text x="550" y="30" text-anchor="middle" font-weight="bold">a: float, b: float</text>
+  <text x="550" y="50" text-anchor="middle" font-size="12" fill="#8a8f98">the compiler knows; nothing is carried</text>
+
+  <rect x="430" y="70" width="80" height="34" rx="6" fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5"/>
+  <text x="470" y="92" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="13">1.5</text>
+  <text x="414" y="92" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="13">a</text>
+  <rect x="590" y="70" width="80" height="34" rx="6" fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5"/>
+  <text x="630" y="92" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="13">2.25</text>
+  <text x="574" y="92" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="13">b</text>
+  <text x="470" y="122" text-anchor="middle" font-size="12" fill="#2f6fb5">in a register</text>
+  <text x="630" y="122" text-anchor="middle" font-size="12" fill="#2f6fb5">in a register</text>
+
+  <line x1="480" y1="130" x2="525" y2="180" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="620" y1="130" x2="575" y2="180" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <rect x="445" y="184" width="210" height="32" rx="6" fill="#dcefe3" stroke="#3a8f5c" stroke-width="1.5"/>
+  <text x="550" y="205" text-anchor="middle" font-size="13">add: one machine instruction</text>
+
+  <text x="550" y="254" text-anchor="middle" font-size="12">The tags are checked once, where an</text>
+  <text x="550" y="271" text-anchor="middle" font-size="12">untyped caller enters the function.</text>
+  <text x="550" y="288" text-anchor="middle" font-size="12">Inside, there are none.</text>
+</svg>

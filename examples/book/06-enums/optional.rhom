@@ -1,0 +1,20 @@
+// `none` in a match, and an optional parameter.
+//
+//     rhom optional.rhom
+
+/// One more than the number in the text, if it is a number.
+fn next(text: str) -> int? {
+    match parse_int(text) {
+        none => none
+        n => n + 1
+    }
+}
+
+fn main() {
+    for text in ["41", "forty-one"] {
+        match next(text) {
+            none => print("{text}: not a number")
+            n => print("{text}: {n}")
+        }
+    }
+}

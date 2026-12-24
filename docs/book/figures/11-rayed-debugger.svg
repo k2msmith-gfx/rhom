@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="290" viewBox="0 0 720 290" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#22272e">
+  <rect width="720" height="290" fill="#fbfaf7"/>
+  <rect x="20" y="20" width="440" height="250" rx="6" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+  <rect x="20" y="20" width="110" height="22" rx="6" fill="#fbe6d3" stroke="#d9772b" stroke-width="1"/>
+  <text x="75" y="35" text-anchor="middle" font-size="11">debugger</text>
+  <g font-family="Menlo, Consolas, monospace" font-size="11" xml:space="preserve">
+    <text x="32" y="64" fill="#d9772b">index -1 is out of range for an array of length 3072</text>
+    <text x="32" y="79" fill="#8a8f98">  hint: the indices of this array go from 0 to 3071</text>
+    <text x="32" y="104" font-weight="bold">Restarts</text>
+    <text x="32" y="119">  0: [RETURN] go on, with a value in place of what failed</text>
+    <text x="32" y="134">  1: [ABORT] give up, back to the prompt</text>
+    <text x="32" y="159" font-weight="bold">Frames</text>
+    <rect x="28" y="164" width="424" height="18" rx="3" fill="#dbe8f6"/>
+    <text x="32" y="177">  0: neighbours   life2.rhom:37</text>
+    <text x="32" y="193" fill="#3a8f5c">       x = 0  y = 0  n = 0  dy = -1  dx = -1  nx = 63  ny = -1</text>
+    <text x="32" y="209">  1: step         life2.rhom:55</text>
+    <text x="32" y="225">  2: run          life2.rhom:101</text>
+    <text x="32" y="241">  3: main         life2.rhom:112</text>
+  </g>
+  <g font-size="12">
+    <text x="484" y="40" font-weight="bold" font-size="14">Single keys, on a frame</text>
+    <text x="484" y="64"><tspan font-family="Menlo, Consolas, monospace">t</tspan>   show its locals</text>
+    <text x="484" y="84"><tspan font-family="Menlo, Consolas, monospace">RET</tspan> or <tspan font-family="Menlo, Consolas, monospace">v</tspan>   go to its line in the file</text>
+    <text x="484" y="104"><tspan font-family="Menlo, Consolas, monospace">e</tspan>   evaluate in the frame</text>
+    <text x="484" y="124"><tspan font-family="Menlo, Consolas, monospace">r</tspan>   call its function again, as it is now</text>
+    <text x="484" y="144"><tspan font-family="Menlo, Consolas, monospace">R</tspan>   go on with a value</text>
+    <text x="484" y="164"><tspan font-family="Menlo, Consolas, monospace">a</tspan>   give up</text>
+    <text x="484" y="194" font-weight="bold" font-size="14">After C-c C-b</text>
+    <text x="484" y="218"><tspan font-family="Menlo, Consolas, monospace">c</tspan>   go on</text>
+    <text x="484" y="238"><tspan font-family="Menlo, Consolas, monospace">s</tspan> <tspan font-family="Menlo, Consolas, monospace">x</tspan> <tspan font-family="Menlo, Consolas, monospace">o</tspan>   step into, over, out</text>
+    <text x="484" y="262" fill="#8a8f98">A sketch: the real pane differs in detail.</text>
+  </g>
+</svg>

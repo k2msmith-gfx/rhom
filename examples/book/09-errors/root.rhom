@@ -1,0 +1,22 @@
+// A square root by halving, with a mistake: the loop never ends, so this
+// program runs until it is stopped. Run it with the break prompt on, press
+// Ctrl-C, and look around:
+//
+//     rhom --break examples/book/09-errors/root.rhom
+
+fn square(x) { x * x }
+
+/// The square root of x, found by halving the range it must be in.
+fn root(x) {
+    var lo = 0.0
+    var hi = x
+    while hi - lo > 0 {
+        let mid = (lo + hi) / 2
+        if square(mid) > x { hi = mid } else { lo = mid }
+    }
+    lo
+}
+
+fn main() {
+    print("the square root of 2 is {root(2.0)}")
+}

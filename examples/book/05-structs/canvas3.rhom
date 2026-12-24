@@ -1,0 +1,90 @@
+// A sunflower. Each seed is a struct; the head is an array of them, made
+// by one rule: turn by the golden angle, and step a little further out.
+//
+//     rhom canvas3.rhom         writes canvas3.png
+
+struct Canvas {
+    img
+    /// pixels to a unit
+    scale: float
+}
+
+/// A canvas of w by h pixels, filled with one colour.
+fn canvas(w: int, h: int, ground = vec3(0.98, 0.97, 0.94)) -> Canvas {
+    let img = image(w, h)
+    for y in 0..h {
+        for x in 0..w {
+            img[x, y] = ground
+        }
+    }
+    Canvas(img, h / 2.0)
+}
+
+/// Where the point p of the drawing is in the picture, in pixels.
+fn to_pixel(c: Canvas, p: vec2) -> vec2 {
+    vec2(c.img.width / 2.0 + p.x * c.scale, c.img.height / 2.0 - p.y * c.scale)
+}
+
+/// Lay a colour over the pixel (x, y): `cover` is how much of the pixel
+/// it hides, from 0 (none) to 1 (all of it). Off the picture, nothing.
+fn paint(c: Canvas, x: int, y: int, colour: vec3, cover: float) {
+    if x < 0 || y < 0 || x >= c.img.width || y >= c.img.height { return }
+    if cover <= 0 { return }
+    c.img[x, y] = mix(c.img[x, y].rgb, colour, min(cover, 1.0))
+}
+
+/// A filled circle.
+fn disc(c: Canvas, centre: vec2, radius: float, colour: vec3) {
+    let m = to_pixel(c, centre)
+    let r = radius * c.scale
+    for y in int(m.y - r - 1)..=int(m.y + r + 1) {
+        for x in int(m.x - r - 1)..=int(m.x + r + 1) {
+            // how far the middle of this pixel is inside the edge
+            let inside = r - length(vec2(x + 0.5, y + 0.5) - m)
+            paint(c, x, y, colour, inside + 0.5)
+        }
+    }
+}
+
+fn save(c: Canvas, path: str) {
+    c.img.save(path)
+}
+
+struct Seed {
+    at: vec2
+    size: float
+    colour: vec3
+}
+
+let golden = 0.381966       // the golden angle, in turns
+
+/// The point at an angle round a circle, in turns from straight up.
+fn around(centre: vec2, radius: float, turns: float) -> vec2 {
+    centre + vec2(sin(turns * TAU), cos(turns * TAU)) * radius
+}
+
+/// The seeds of a head with n of them, from the middle outwards.
+fn head(n: int, radius: float) -> [Seed] {
+    let brown = vec3(0.35, 0.20, 0.10)
+    let gold  = vec3(0.98, 0.78, 0.20)
+    var seeds: [Seed] = []
+    for i in 0..n {
+        let out = sqrt(i / float(n))        // 0 in the middle, 1 at the rim
+        let at = around(vec2(0, 0), out * radius, i * golden)
+        seeds.push(Seed(at, 0.012 + 0.02 * out, mix(brown, gold, out * out)))
+    }
+    seeds
+}
+
+fn main() {
+    let c = canvas(480, 240, ground: vec3(0.10, 0.14, 0.12))
+    let seeds = head(500, 0.95)
+    for s in seeds {
+        c.disc(s.at, s.size, s.colour)
+    }
+    c.save("canvas3.png")
+
+    // structs in an array are data like any other
+    let big = seeds |> filter(fn(s) { s.size > 0.03 })
+    print("{seeds.len} seeds, {big.len} of them big; the last is at {seeds[seeds.len - 1].at}")
+}

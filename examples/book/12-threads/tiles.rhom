@@ -1,0 +1,89 @@
+// Workers and a writer. The picture is cut into tiles; workers take tiles
+// from one channel, work them out, and put the finished pixels in another;
+// the main thread alone writes them into the image.
+//
+//     rhom examples/book/12-threads/tiles.rhom
+//
+// It writes tiles.png and tiles_workers.png in the directory it is run
+// from; the second tints each tile with the colour of its worker.
+
+import fractal
+
+struct Tile { left: int, top: int, width: int, height: int }
+
+/// A tile, the worker that did it, and its colours row after row.
+struct Done { tile: Tile, worker: int, pixels: [vec3] }
+
+/// The colours of one tile of a picture `w` by `h`.
+fn render(t: Tile, w: int, h: int, view: fractal.View, table: [vec3]) -> [vec3] {
+    let limit = table.len - 1
+    let scale = view.width / w
+    var pixels = [vec3](t.width * t.height, vec3(0, 0, 0))
+    for y in 0..t.height {
+        let ci = view.im + (t.top + y + 0.5 - h / 2.0) * scale
+        for x in 0..t.width {
+            let cr = view.re + (t.left + x + 0.5 - w / 2.0) * scale
+            pixels[y * t.width + x] = table[fractal.escape(cr, ci, limit)]
+        }
+    }
+    pixels
+}
+
+/// Take tiles from `jobs` until a `none` comes, and send each one's
+/// pixels to `results`.
+fn worker(id, jobs, results, w, h, view, table) {
+    loop {
+        let tile = recv(jobs)
+        if tile == none { break }
+        send(results, Done(tile, id, render(tile, w, h, view, table)))
+    }
+}
+
+fn main() {
+    let img = image(960, 640)
+    let view = fractal.View(-0.16, 1.035, 0.12)
+    let table = fractal.colours(600)
+    let size = 160
+    let workers = 6
+
+    let jobs = channel()
+    let results = channel()
+
+    var threads = []
+    for id in 0..workers {
+        threads.push(spawn(fn() { worker(id, jobs, results, img.width, img.height, view, table) }))
+    }
+
+    // Every tile goes into the queue, then one `none` for each worker.
+    var tiles = 0
+    for top in 0..img.height step size {
+        for left in 0..img.width step size {
+            send(jobs, Tile(left, top, size, size))
+            tiles += 1
+        }
+    }
+    for id in 0..workers { send(jobs, none) }
+
+    // The writer: the only thread that touches the image.
+    let who = image(img.width, img.height)
+    let tints = [vec3(0.9, 0.2, 0.2), vec3(0.95, 0.75, 0.1), vec3(0.2, 0.75, 0.3),
+                 vec3(0.1, 0.8, 0.85), vec3(0.6, 0.3, 0.9), vec3(1, 1, 1)]
+    var share = [int](workers, 0)
+    for n in 0..tiles {
+        let done = recv(results)
+        let t = done.tile
+        for y in 0..t.height {
+            for x in 0..t.width {
+                let colour = done.pixels[y * t.width + x]
+                img[t.left + x, t.top + y] = colour
+                who[t.left + x, t.top + y] = mix(colour, tints[done.worker], 0.45)
+            }
+        }
+        share[done.worker] += 1
+    }
+    for t in threads { join(t) }
+
+    print("{tiles} tiles; each worker did {share}")
+    img.save("tiles.png")
+    who.save("tiles_workers.png")
+}

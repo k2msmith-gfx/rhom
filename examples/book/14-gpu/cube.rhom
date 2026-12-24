@@ -1,0 +1,119 @@
+// A cube that turns, seen through a camera. This opens a window.
+//
+//     rhom examples/book/14-gpu/cube.rhom
+//
+// The arrow keys move the camera around the cube and Esc closes the
+// window. With a number it stops after that many pictures and saves the
+// last as cube.png.
+
+import gpu
+import math
+
+// What the shader is told for every picture: one matrix that takes a corner
+// of the cube all the way to the screen, and a colour to multiply by.
+// The fields are mat4 and vec4 so that the bytes fall where WGSL expects.
+struct Scene { transform: mat4, tint: vec4 }
+
+let shader = """
+    struct Scene {
+        transform: mat4x4f,
+        tint: vec4f,
+    }
+    @group(0) @binding(0) var<uniform> scene: Scene;
+
+    struct Corner {
+        @builtin(position) at: vec4f,
+        @location(0) colour: vec3f,
+    }
+
+    @vertex fn vertex(@location(0) at: vec3f, @location(1) colour: vec3f) -> Corner {
+        return Corner(scene.transform * vec4f(at, 1.0), colour);
+    }
+
+    @fragment fn fragment(corner: Corner) -> @location(0) vec4f {
+        return vec4f(corner.colour, 1.0) * scene.tint;
+    }
+    """
+
+// The eight corners: a position, then a colour. Each corner's colour is
+// its own position, with -1 as no light and 1 as full.
+let corners = [
+    -1, -1, -1,   0, 0, 0,
+     1, -1, -1,   1, 0, 0,
+     1,  1, -1,   1, 1, 0,
+    -1,  1, -1,   0, 1, 0,
+    -1, -1,  1,   0, 0, 1,
+     1, -1,  1,   1, 0, 1,
+     1,  1,  1,   1, 1, 1,
+    -1,  1,  1,   0, 1, 1]
+
+// The six faces, each two triangles. Seen from outside the cube, every
+// triangle names its corners anticlockwise: that is how `cull` knows
+// which side is the back, and skips it.
+let faces = [
+    0, 2, 1,  0, 3, 2,
+    4, 5, 6,  4, 6, 7,
+    0, 1, 5,  0, 5, 4,
+    3, 6, 2,  3, 7, 6,
+    0, 4, 7,  0, 7, 3,
+    1, 2, 6,  1, 6, 5]
+
+// Where the camera is, as two angles that the arrow keys change.
+var around = 0.6
+var above = 0.4
+
+/// Model: where the cube is in the world. The last matrix reaches the cube
+/// first, so it is scaled, then turned, then moved.
+fn model(time) {
+    math.from_translation(vec3(0, 0.3 * sin(time * 2), 0))
+        * math.from_rotation_y(time)
+        * math.from_scale(vec3(0.8, 0.8, 0.8))
+}
+
+/// View: the world as the camera sees it, from a point on a ball around
+/// the middle.
+fn view() {
+    let eye = vec3(sin(around) * cos(above), sin(above), cos(around) * cos(above)) * 5
+    math.look_at_rh(eye, vec3(0, 0, 0), vec3(0, 1, 0))
+}
+
+/// Projection: far things smaller, and the window's shape allowed for.
+fn projection() {
+    math.perspective_rh(radians(45), gpu.aspect(), 0.1, 100.0)
+}
+
+fn steer() {
+    let turn = 1.5 * gpu.step()
+    if gpu.key(gpu.KEY_LEFT) { around -= turn }
+    if gpu.key(gpu.KEY_RIGHT) { around += turn }
+    if gpu.key(gpu.KEY_UP) { above = min(above + turn, 1.5) }
+    if gpu.key(gpu.KEY_DOWN) { above = max(above - turn, -1.5) }
+}
+
+// Colours are amounts of light, which the card turns into what the screen
+// needs: a tenth of full light already looks a third of the way to white.
+let background = vec4(0.012, 0.014, 0.022, 1)
+
+fn run(frames: int? = none) {
+    if !gpu.open("Rhom: a cube", 640, 480) { return 0 }
+    let scene = gpu.uniform(size_of(Scene))
+    let pipeline = gpu.pipeline(shader, attributes: [3, 3], uniforms: [scene], cull: true)
+    let cube = gpu.mesh(corners, indices: faces)
+    while gpu.running() && (frames == none || gpu.frame() < frames) {
+        steer()
+        gpu.write(scene, Scene(projection() * view() * model(gpu.time()), vec4(1, 1, 1, 1)))
+        if gpu.begin(clear: background) {
+            gpu.draw(pipeline, cube)
+            if frames != none && gpu.frame() == frames - 1 { gpu.capture().save("cube.png") }
+            gpu.end()
+        }
+    }
+    let drawn = gpu.frame()
+    gpu.close()
+    drawn
+}
+
+fn main() {
+    let limit = if args().len > 0 { parse_int(args()[0]) } else { none }
+    run(limit)
+}

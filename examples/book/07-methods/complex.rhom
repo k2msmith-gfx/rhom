@@ -1,0 +1,48 @@
+// A complex number, with the operators defined for it.
+//
+//     rhom examples/book/07-methods/complex.rhom
+
+struct Complex { re: float, im: float }
+
+fn +(a: Complex, b: Complex) -> Complex { Complex(a.re + b.re, a.im + b.im) }
+fn -(a: Complex, b: Complex) -> Complex { Complex(a.re - b.re, a.im - b.im) }
+fn -(a: Complex) -> Complex { Complex(-a.re, -a.im) }
+
+fn *(a: Complex, b: Complex) -> Complex {
+    Complex(a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re)
+}
+
+// A second `*`: a complex number times a plain one.
+fn *(a: Complex, k: float) -> Complex { Complex(a.re * k, a.im * k) }
+
+fn ==(a: Complex, b: Complex) -> bool { a.re == b.re && a.im == b.im }
+
+// A new case of two built-in functions. `length` is the distance from 0;
+// `str` is what "{z}" puts into text.
+fn length(a: Complex) -> float { sqrt(a.re * a.re + a.im * a.im) }
+
+fn str(a: Complex) -> str {
+    if a.im < 0 { "{a.re} - {-a.im}i" } else { "{a.re} + {a.im}i" }
+}
+
+fn main() {
+    let a = Complex(1, 2)
+    let b = Complex(3, -1)
+    print("a      = {a}")
+    print("b      = {b}")
+    print("a + b  = {a + b}")
+    print("a - b  = {a - b}")
+    print("a * b  = {a * b}")
+    print("a * 2  = {a * 2}")
+    print("-a     = {-a}")
+    print("|a|    = {length(a):.4}, or {a.length():.4}")
+    print("a == a is {a == a}, a == b is {a == b}")
+
+    // i * i is -1.
+    let i = Complex(0, 1)
+    print("i * i  = {i * i}")
+
+    // The built-in length still works on what it worked on before.
+    print(length(vec2(3, 4)))
+    print(a)
+}

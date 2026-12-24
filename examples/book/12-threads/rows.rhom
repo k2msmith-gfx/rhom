@@ -1,0 +1,39 @@
+// `parallel_for` shares the rows out over every core, and that makes a
+// picture deep inside the set affordable.
+//
+//     rhom examples/book/12-threads/rows.rhom
+//
+// It writes whole.png and seahorse.png in the directory it is run from.
+
+import fractal
+
+/// Colours that go round the palette once every `period` counts, for a
+/// picture whose counts run into the thousands.
+fn cycling(limit: int, period: int) -> [vec3] {
+    var table = [vec3](limit + 1, vec3(0, 0, 0))
+    for n in 0..limit {
+        table[n] = fractal.palette(float(n) / period)
+    }
+    table
+}
+
+fn draw(img, view, table) {
+    parallel_for(0, img.height, fn(y) {
+        fractal.draw_row(img, view, table, y)
+    })
+}
+
+fn main() {
+    let img = image(960, 640)
+
+    var start = clock()
+    draw(img, fractal.View(-0.75, 0, 3.6), fractal.colours(1000))
+    print("the whole set: {(clock() - start) * 1000:.0} ms")
+    img.save("whole.png")
+
+    // 70,000 times closer in, in the valley between the two largest parts.
+    start = clock()
+    draw(img, fractal.View(-0.743643887037151, 0.131825904205330, 0.00005), cycling(5000, 400))
+    print("the seahorse:  {(clock() - start) * 1000:.0} ms")
+    img.save("seahorse.png")
+}

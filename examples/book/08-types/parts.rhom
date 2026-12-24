@@ -1,0 +1,61 @@
+// Where does the time go? The two halves of step 3's inner loop, each
+// timed alone over as many calls as the picture has pixels.
+//
+//     rhom examples/book/08-types/parts.rhom
+
+fn escape(cr: float, ci: float, limit: int) -> int {
+    var zr = 0.0
+    var zi = 0.0
+    var n = 0
+    while n < limit && zr * zr + zi * zi <= 4.0 {
+        let next = zr * zr - zi * zi + cr
+        zi = 2.0 * zr * zi + ci
+        zr = next
+        n += 1
+    }
+    n
+}
+
+fn palette(t: float) -> vec3 {
+    let phase = vec3(0.0, 0.10, 0.20)
+    vec3(0.5, 0.5, 0.5) + vec3(0.5, 0.5, 0.5) * cos((phase + vec3(t, t, t) + vec3(0.5, 0.5, 0.5)) * TAU)
+}
+
+fn counting(w: int, h: int) -> int {
+    var total = 0
+    for y in 0..h {
+        for x in 0..w {
+            total += escape(-2.55 + (x + 0.5) * 0.0075, -1.2 + (y + 0.5) * 0.0075, 100)
+        }
+    }
+    total
+}
+
+fn colouring(w: int, h: int) -> float {
+    var total = 0.0
+    for y in 0..h {
+        for x in 0..w {
+            total += palette(float(x) / w).x
+        }
+    }
+    total
+}
+
+/// The shortest of five runs of `work`, in seconds. The shortest is the
+/// one that the rest of the machine disturbed least.
+fn best(work: fn()) -> float {
+    var least = 1000.0
+    for turn in 0..5 {
+        let start = clock()
+        work()
+        least = min(least, clock() - start)
+    }
+    least
+}
+
+fn main() {
+    let counts = best(fn() { counting(480, 320) })
+    let colours = best(fn() { colouring(480, 320) })
+    print("counting:  {counts * 1000:.1} ms")
+    print("colouring: {colours * 1000:.1} ms")
+}

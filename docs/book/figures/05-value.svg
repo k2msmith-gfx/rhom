@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="210" viewBox="0 0 720 210" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#22272e">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#22272e"/>
+    </marker>
+  </defs>
+  <rect width="720" height="210" fill="#fbfaf7"/>
+
+  <text x="180" y="30" text-anchor="middle" font-weight="bold">A struct is a value</text>
+  <text x="180" y="50" text-anchor="middle" font-size="12" fill="#8a8f98">var q = p   makes a second Point</text>
+  <g font-family="Menlo, Consolas, monospace" font-size="13" text-anchor="middle">
+    <text x="50" y="96">p</text>
+    <rect x="80" y="74" width="100" height="34" fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5"/>
+    <rect x="180" y="74" width="100" height="34" fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5"/>
+    <text x="130" y="96">x: 1.0</text><text x="230" y="96">y: 2.0</text>
+    <text x="50" y="152">q</text>
+    <rect x="80" y="130" width="100" height="34" fill="#fbe6d3" stroke="#d9772b" stroke-width="1.5"/>
+    <rect x="180" y="130" width="100" height="34" fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5"/>
+    <text x="130" y="152" fill="#d9772b">x: 10.0</text><text x="230" y="152">y: 2.0</text>
+  </g>
+  <text x="180" y="190" text-anchor="middle" font-size="12" fill="#d9772b">q.x = 10 changes q only</text>
+
+  <line x1="360" y1="20" x2="360" y2="195" stroke="#8a8f98" stroke-width="1" stroke-dasharray="4 4"/>
+
+  <text x="540" y="30" text-anchor="middle" font-weight="bold">An array or an image is shared</text>
+  <text x="540" y="50" text-anchor="middle" font-size="12" fill="#8a8f98">a Canvas holds its image by reference</text>
+  <g font-family="Menlo, Consolas, monospace" font-size="13" text-anchor="middle">
+    <text x="392" y="96">c</text>
+    <rect x="410" y="74" width="70" height="34" fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5"/>
+    <rect x="480" y="74" width="100" height="34" fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5"/>
+    <text x="445" y="96">img</text><text x="530" y="96">scale: 120</text>
+    <text x="392" y="152">d</text>
+    <rect x="410" y="130" width="70" height="34" fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5"/>
+    <rect x="480" y="130" width="100" height="34" fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5"/>
+    <text x="445" y="152">img</text><text x="530" y="152">scale: 120</text>
+  </g>
+  <rect x="630" y="92" width="74" height="54" rx="6" fill="#dcefe3" stroke="#3a8f5c" stroke-width="1.5"/>
+  <text x="667" y="116" text-anchor="middle" font-size="12">the pixels,</text>
+  <text x="667" y="132" text-anchor="middle" font-size="12">once</text>
+  <path d="M445,74 C445,58 600,58 640,90" fill="none" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <path d="M445,164 C445,182 600,182 640,148" fill="none" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="530" y="200" text-anchor="middle" font-size="12" fill="#8a8f98">a copy of the struct draws on the same picture</text>
+</svg>

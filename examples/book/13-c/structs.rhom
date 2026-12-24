@@ -1,0 +1,45 @@
+// Structs that C understands: by value, by pointer, and in C's memory.
+//
+//     rhom examples/book/13-c/structs.rhom
+
+// C's `div_t`, which `div` returns by value: a quotient and a remainder.
+struct Div { quot: i32, rem: i32 }
+extern fn div(a: i32, b: i32) -> Div
+
+// C's `struct timeval`, which `gettimeofday` fills in through a pointer.
+struct Timeval { seconds: i64, micros: i32 }
+extern fn gettimeofday(now: ptr<Timeval>, zone: ptr<void>) -> i32
+
+// A struct with a gap in it: C lines each field up on its own size.
+struct Pixel { x: i16, y: i16, depth: f64, r: u8, g: u8, b: u8 }
+
+// One vertex as a graphics card wants it: 20 bytes, no gaps.
+struct Vertex { at: vec3, uv: vec2 }
+
+fn main() {
+    // By value: the struct comes back in registers, as C returns it.
+    let d = div(17, 5)
+    print(d, d.quot, d.rem)
+
+    // By pointer: C writes into memory, and read_struct makes a Rhom value of it.
+    let p = alloc(size_of(Timeval))
+    gettimeofday(p, none)
+    let now = read_struct(p, Timeval, 0)
+    free(p)
+    print("seconds since 1970 agree:", abs(now.seconds - time()) < 2)
+
+    // Sizes are C's, gaps and all.
+    print(size_of(Div), size_of(Timeval), size_of(Pixel), size_of(Vertex))
+
+    // pack copies structs into C's memory; an array of them goes side by side.
+    let corners = [Vertex(vec3(0, 1, 0), vec2(0.5, 0)), Vertex(vec3(-1, -1, 0), vec2(0, 1))]
+    let q = pack(corners)
+    print(read_f32(q, 1), read_f32(q, 5 + 4))      // the first y, the second uv.y
+    write_struct(q, 1, Vertex(vec3(1, -1, 0), vec2(1, 1)))
+    print(read_struct(q, Vertex, 1))
+    free(q)
+
+    // An array of numbers or vectors is already C's layout: no copy.
+    let points = [vec3(1, 2, 3), vec3(4, 5, 6)]
+    print(points.bytes, read_f32(points.ptr, 4))
+}

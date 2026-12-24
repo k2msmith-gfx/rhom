@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="260" viewBox="0 0 720 260" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#22272e">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#22272e"/>
+    </marker>
+    <marker id="arrowb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#2f6fb5"/>
+    </marker>
+  </defs>
+  <rect width="720" height="260" fill="#fbfaf7"/>
+
+  <text x="170" y="26" text-anchor="middle" font-weight="bold">Pixels: what the image counts in</text>
+  <rect x="30" y="50" width="280" height="140" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+  <line x1="30" y1="50" x2="120" y2="50" stroke="#d9772b" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <line x1="30" y1="50" x2="30" y2="120" stroke="#d9772b" stroke-width="2.5" marker-end="url(#arrow)"/>
+  <g font-family="Menlo, Consolas, monospace" font-size="13">
+    <text x="34" y="44">(0, 0)</text>
+    <text x="126" y="55" fill="#d9772b">x</text>
+    <text x="24" y="138" text-anchor="middle" fill="#d9772b">y</text>
+    <text x="306" y="206" text-anchor="end">(479, 239)</text>
+  </g>
+
+  <text x="545" y="26" text-anchor="middle" font-weight="bold">Units: what a drawing is written in</text>
+  <rect x="405" y="50" width="280" height="140" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+  <line x1="405" y1="120" x2="685" y2="120" stroke="#8a8f98" stroke-width="1"/>
+  <line x1="545" y1="50" x2="545" y2="190" stroke="#8a8f98" stroke-width="1"/>
+  <line x1="545" y1="120" x2="625" y2="120" stroke="#2f6fb5" stroke-width="2.5" marker-end="url(#arrowb)"/>
+  <line x1="545" y1="120" x2="545" y2="66" stroke="#2f6fb5" stroke-width="2.5" marker-end="url(#arrowb)"/>
+  <g font-family="Menlo, Consolas, monospace" font-size="13">
+    <text x="551" y="136">(0, 0)</text>
+    <text x="631" y="115" fill="#2f6fb5">x</text>
+    <text x="553" y="70" fill="#2f6fb5">y</text>
+    <text x="549" y="46" text-anchor="middle">y = 1</text>
+    <text x="549" y="206" text-anchor="middle">y = -1</text>
+    <text x="672" y="136" font-size="12">2</text>
+    <text x="409" y="136" font-size="12">-2</text>
+  </g>
+
+  <line x1="400" y1="120" x2="318" y2="120" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="358" y="110" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="12">to_pixel</text>
+
+  <text x="360" y="240" text-anchor="middle" font-size="12" fill="#8a8f98">The picture is always 2 units high, whatever its size in pixels. One unit is scale pixels: here 120.</text>
+</svg>

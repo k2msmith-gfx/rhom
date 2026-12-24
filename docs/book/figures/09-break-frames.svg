@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="330" viewBox="0 0 720 330" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#22272e">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#22272e"/>
+    </marker>
+    <marker id="arrow-o" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#d9772b"/>
+    </marker>
+    <marker id="arrow-g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#3a8f5c"/>
+    </marker>
+    <marker id="arrow-b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#2f6fb5"/>
+    </marker>
+  </defs>
+  <rect width="720" height="330" fill="#fbfaf7"/>
+
+  <text x="150" y="30" text-anchor="middle" font-weight="bold">The frames, still there</text>
+
+  <rect x="40" y="46" width="220" height="64" rx="6" fill="#fbe6d3" stroke="#d9772b" stroke-width="1.5"/>
+  <text x="54" y="68" font-family="Menlo, Consolas, monospace" font-size="13">[0] value</text>
+  <text x="54" y="87" font-size="12">count = none, price = 45.0</text>
+  <text x="54" y="103" font-size="12" fill="#d9772b">count * price failed here</text>
+
+  <rect x="40" y="122" width="220" height="52" rx="6" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+  <text x="54" y="144" font-family="Menlo, Consolas, monospace" font-size="13">[1] total</text>
+  <text x="54" y="163" font-size="12">sum = 114.0, waiting for value</text>
+
+  <rect x="40" y="186" width="220" height="52" rx="6" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+  <text x="54" y="208" font-family="Menlo, Consolas, monospace" font-size="13">[2] main</text>
+  <text x="54" y="227" font-size="12">waiting for total</text>
+
+  <rect x="40" y="250" width="220" height="40" rx="6" fill="#ffffff" stroke="#8a8f98" stroke-width="1.5" stroke-dasharray="4 3"/>
+  <text x="54" y="275" font-family="Menlo, Consolas, monospace" font-size="13" fill="#8a8f98">[3] top level</text>
+
+  <text x="150" y="314" text-anchor="middle" font-size="12" fill="#8a8f98">nothing has returned yet</text>
+
+  <text x="510" y="30" text-anchor="middle" font-weight="bold">Three ways out</text>
+
+  <path d="M262,70 C300,70 300,70 338,70" fill="none" stroke="#3a8f5c" stroke-width="1.5" marker-start="url(#arrow-g)"/>
+  <rect x="340" y="46" width="350" height="64" rx="6" fill="#dcefe3" stroke="#3a8f5c" stroke-width="1.5"/>
+  <text x="354" y="68" font-family="Menlo, Consolas, monospace" font-size="13">,return 0.0</text>
+  <text x="354" y="87" font-size="12">The failed expression gives 0.0 instead,</text>
+  <text x="354" y="103" font-size="12">and value goes on from that very place.</text>
+
+  <path d="M262,148 C300,148 300,160 338,160" fill="none" stroke="#2f6fb5" stroke-width="1.5" marker-start="url(#arrow-b)"/>
+  <rect x="340" y="128" width="350" height="64" rx="6" fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5"/>
+  <text x="354" y="150" font-family="Menlo, Consolas, monospace" font-size="13">,restart 1</text>
+  <text x="354" y="169" font-size="12">Frames 0 and 1 are dropped; total is called again,</text>
+  <text x="354" y="185" font-size="12">as it is defined now, with the same arguments.</text>
+
+  <path d="M262,270 C300,270 300,242 338,242" fill="none" stroke="#d9772b" stroke-width="1.5" marker-start="url(#arrow-o)"/>
+  <rect x="340" y="210" width="350" height="64" rx="6" fill="#fbe6d3" stroke="#d9772b" stroke-width="1.5"/>
+  <text x="354" y="232" font-family="Menlo, Consolas, monospace" font-size="13">,abort</text>
+  <text x="354" y="251" font-size="12">Every frame is dropped. You are back at the</text>
+  <text x="354" y="267" font-size="12">prompt, and the image is as the run left it.</text>
+</svg>

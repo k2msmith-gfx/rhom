@@ -1,0 +1,53 @@
+// One triangle, drawn by the graphics card. This opens a window.
+//
+//     rhom examples/book/14-gpu/triangle.rhom
+//
+// Esc closes it. With a number, `rhom .../triangle.rhom 60`, it stops
+// after that many pictures and saves the last as triangle.png.
+
+import gpu
+
+// The program for the card, in WGSL. `vertex` runs once for each corner
+// and says where it goes; `fragment` runs once for each pixel the triangle
+// covers and says what colour it is.
+let shader = """
+    @vertex fn vertex(@location(0) at: vec3f) -> @builtin(position) vec4f {
+        return vec4f(at, 1.0);
+    }
+
+    @fragment fn fragment() -> @location(0) vec4f {
+        return vec4f(1.0, 0.3, 0.05, 1.0);
+    }
+    """
+
+// Three corners, each an x, a y and a z. The window goes from -1 to 1
+// both ways, with y up, whatever its size in pixels.
+let corners = [
+     0.0,  0.7, 0,
+    -0.6, -0.5, 0,
+     0.6, -0.5, 0]
+
+// Colours are amounts of light, which the card turns into what the screen
+// needs: a tenth of full light already looks a third of the way to white.
+let background = vec4(0.012, 0.014, 0.022, 1)
+
+fn run(frames: int? = none) {
+    if !gpu.open("Rhom: a triangle", 640, 480) { return 0 }
+    let pipeline = gpu.pipeline(shader, attributes: [3])
+    let triangle = gpu.mesh(corners)
+    while gpu.running() && (frames == none || gpu.frame() < frames) {
+        if gpu.begin(clear: background) {
+            gpu.draw(pipeline, triangle)
+            if frames != none && gpu.frame() == frames - 1 { gpu.capture().save("triangle.png") }
+            gpu.end()
+        }
+    }
+    let drawn = gpu.frame()
+    gpu.close()
+    drawn
+}
+
+fn main() {
+    let limit = if args().len > 0 { parse_int(args()[0]) } else { none }
+    run(limit)
+}

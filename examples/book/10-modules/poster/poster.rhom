@@ -1,0 +1,28 @@
+// A poster of flowers, drawn with the package `sketch`.
+//
+//     rhom run examples/book/10-modules/poster      writes poster.png
+
+import sketch { Pen, canvas, save }
+import sketch.shapes { Shape, Line, draw }
+import sketch.colour as colour
+import petals { Flower }
+
+/// How many flowers have been drawn; `var`, since it changes.
+var drawn = 0
+
+fn main() {
+    seed(11)
+    let c = canvas(480, 240, ground: colour.navy)
+
+    // a row of stems, and a flower on each
+    for i in 0..7 {
+        let x = -1.65 + i * 0.55
+        let top = vec2(x, random(-0.1, 0.5))
+        let stem: Shape = Line(vec2(x, -1), top, Pen(colour.shade(colour.green, 0.8), 0.02))
+        c.draw(stem)
+        c.draw(Flower(top, petals: random(5, 12), size: random(0.18, 0.3), turns: i / 7.0))
+        drawn += 1
+    }
+    c.save("poster.png")
+    print("{drawn} flowers")
+}

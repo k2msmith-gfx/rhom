@@ -1,0 +1,38 @@
+// Two threads, each drawing half of the Mandelbrot set.
+//
+//     rhom examples/book/12-threads/spawn.rhom
+//
+// It writes halves.png in the directory it is run from.
+
+import fractal
+
+/// Draw the rows from `first` up to but not including `last`.
+fn draw_rows(img, view, table, first, last) {
+    for y in first..last { fractal.draw_row(img, view, table, y) }
+}
+
+fn main() {
+    let img = image(960, 640)
+    let view = fractal.View(-0.75, 0, 3.6)
+    let table = fractal.colours(1000)
+
+    var start = clock()
+    draw_rows(img, view, table, 0, 640)
+    let alone = clock() - start
+    print("one thread:  {alone * 1000:.0} ms")
+
+    start = clock()
+    let top = spawn(fn() { draw_rows(img, view, table, 0, 320) })
+    let bottom = spawn(fn() { draw_rows(img, view, table, 320, 640) })
+    join(top)
+    join(bottom)
+    let together = clock() - start
+    print("two threads: {together * 1000:.0} ms, {alone / together:.2} times as fast")
+
+    img.save("halves.png")
+
+    // A thread's result is what its function gave: `join` hands it over.
+    let a = spawn(fn() { fractal.escape(-0.75, 0.1, 1000000) })
+    let b = spawn(fn() { fractal.escape(0.3, 0.5, 1000000) })
+    print("{join(a)} and {join(b)} turns")
+}

@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="330" viewBox="0 0 720 330" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#22272e">
+  <rect width="720" height="330" fill="#fbfaf7"/>
+  <text x="360" y="28" text-anchor="middle" font-weight="bold">Time to draw the 480 by 320 Mandelbrot set, in milliseconds</text>
+  <text x="360" y="46" text-anchor="middle" font-size="12" fill="#8a8f98">shortest of seven runs on an Apple M4 Pro; each bar is as long as its time</text>
+
+  <g font-size="13">
+    <text x="232" y="86" text-anchor="end">1. no types</text>
+    <rect x="240" y="70" width="400" height="24" rx="3" fill="#fbe6d3" stroke="#d9772b" stroke-width="1.5"/>
+    <text x="648" y="87" font-family="Menlo, Consolas, monospace">656</text>
+
+    <text x="232" y="130" text-anchor="end">2. types on every function</text>
+    <rect x="240" y="114" width="221" height="24" rx="3" fill="#fbe6d3" stroke="#d9772b" stroke-width="1.5"/>
+    <text x="469" y="131" font-family="Menlo, Consolas, monospace">363</text>
+
+    <text x="232" y="174" text-anchor="end">3. two floats, no struct</text>
+    <rect x="240" y="158" width="30.5" height="24" rx="3" fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5"/>
+    <text x="279" y="175" font-family="Menlo, Consolas, monospace">50</text>
+
+    <text x="232" y="218" text-anchor="end">4. a table of colours</text>
+    <rect x="240" y="202" width="7.9" height="24" rx="2" fill="#dcefe3" stroke="#3a8f5c" stroke-width="1.5"/>
+    <text x="256" y="219" font-family="Menlo, Consolas, monospace">13</text>
+
+    <text x="232" y="262" text-anchor="end">5. vec2 for the number</text>
+    <rect x="240" y="246" width="11" height="24" rx="2" fill="#dcefe3" stroke="#3a8f5c" stroke-width="1.5"/>
+    <text x="259" y="263" font-family="Menlo, Consolas, monospace">18</text>
+
+    <text x="232" y="306" text-anchor="end">4, run with -O</text>
+    <rect x="240" y="290" width="3.7" height="24" rx="1" fill="#dcefe3" stroke="#3a8f5c" stroke-width="1.5"/>
+    <text x="252" y="307" font-family="Menlo, Consolas, monospace">6</text>
+  </g>
+  <line x1="240" y1="60" x2="240" y2="320" stroke="#22272e" stroke-width="1.5"/>
+</svg>

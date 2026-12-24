@@ -1,0 +1,21 @@
+// One name, several definitions. A call takes the definition that fits
+// its arguments best.
+//
+//     rhom examples/book/07-methods/describe.rhom
+
+fn describe(x) { "something" }
+fn describe(x: int) { "an int" }
+fn describe(x: float) { "a float" }
+fn describe(x: str) { "text" }
+fn describe(x, y) { "two things" }
+fn describe(x: int, y: int) { "two ints" }
+
+fn main() {
+    print(describe(7))
+    print(describe(7.5))
+    print(describe("seven"))
+    print(describe([7]))
+    print(describe(7, 8))
+    print(describe(7, "eight"))
+    print(signature(describe))
+}

@@ -1,0 +1,50 @@
+// What a type on a parameter, a result or a variable does.
+//
+//     rhom examples/book/08-types/types.rhom
+
+// No types: this works on anything that has a `+`.
+fn add(a, b) { a + b }
+
+// Types: ints only, and the `+` is one machine instruction.
+fn add_ints(a: int, b: int) -> int { a + b }
+
+// An int is given where a float is declared, and is converted.
+fn area(r: float) -> float { PI * r * r }
+
+// A typed array: every element is a float, stored side by side.
+fn total(xs: [float]) -> float {
+    var sum = 0.0
+    for x in xs { sum += x }
+    sum
+}
+
+// `int?` is an int or none.
+fn find(xs: [int], wanted: int) -> int? {
+    for i in 0..xs.len {
+        if xs[i] == wanted { return i }
+    }
+    none
+}
+
+// A function's type says what it takes and what it gives.
+fn twice(f: fn(int) -> int, x: int) -> int { f(f(x)) }
+
+fn main() {
+    print(add(1, 2), add(1.5, 2), add(vec2(1, 2), vec2(3, 4)))
+    print(add_ints(1, 2))
+    print(area(2))
+
+    var heights = [float](4, 0.0)
+    heights[1] = 7
+    heights.push(2.5)
+    print(heights, total(heights))
+
+    let primes = [2, 3, 5, 7, 11]
+    print(find(primes, 7), find(primes, 8))
+    match find(primes, 11) {
+        none => print("11 is not there")
+        i => print("11 is at {i}")
+    }
+
+    print(twice(fn(x) { x * 3 }, 2))
+}

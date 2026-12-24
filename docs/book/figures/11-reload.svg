@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="250" viewBox="0 0 720 250" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#22272e">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#22272e"/>
+    </marker>
+  </defs>
+  <rect width="720" height="250" fill="#fbfaf7"/>
+
+  <text x="130" y="28" text-anchor="middle" font-weight="bold">In the file</text>
+  <text x="400" y="28" text-anchor="middle" font-weight="bold">reload life2</text>
+  <text x="610" y="28" text-anchor="middle" font-weight="bold">In the image, after</text>
+
+  <g font-family="Menlo, Consolas, monospace" font-size="13">
+    <rect x="20" y="44" width="220" height="44" rx="6" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+    <text x="34" y="71">fn alive(was, n) { ... }</text>
+    <rect x="20" y="104" width="220" height="44" rx="6" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+    <text x="34" y="131">let pause = 0.01</text>
+    <rect x="20" y="164" width="220" height="44" rx="6" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+    <text x="34" y="191">var generation = 0</text>
+  </g>
+
+  <line x1="240" y1="66" x2="518" y2="66" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="380" y="58" text-anchor="middle" font-size="12">compiled again</text>
+  <line x1="240" y1="126" x2="518" y2="126" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="380" y="118" text-anchor="middle" font-size="12">worked out again</text>
+  <line x1="240" y1="186" x2="360" y2="186" stroke="#22272e" stroke-width="1.5"/>
+  <line x1="360" y1="174" x2="360" y2="198" stroke="#d9772b" stroke-width="3"/>
+  <text x="372" y="178" font-size="12" fill="#d9772b">it has a value, so</text>
+  <text x="372" y="195" font-size="12" fill="#d9772b">the = 0 is not run</text>
+
+  <rect x="520" y="44" width="180" height="44" rx="6" fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5"/>
+  <text x="610" y="71" text-anchor="middle" font-size="13">the new code</text>
+  <rect x="520" y="104" width="180" height="44" rx="6" fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5"/>
+  <text x="610" y="131" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="13">pause = 0.01</text>
+  <rect x="520" y="164" width="180" height="44" rx="6" fill="#dcefe3" stroke="#3a8f5c" stroke-width="1.5"/>
+  <text x="610" y="191" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="13">generation = 30</text>
+
+  <text x="360" y="236" text-anchor="middle" font-size="12" fill="#8a8f98">A let is a constant of the source. A var is the program's state, and outlives the reload.</text>
+</svg>

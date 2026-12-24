@@ -1,0 +1,67 @@
+// A canvas: a picture together with a way of measuring it. Points are
+// given in units where the picture is 2 high, (0, 0) is its middle and y
+// grows upwards, so a drawing does not care how many pixels it gets.
+//
+//     rhom canvas.rhom          writes canvas.png
+
+struct Canvas {
+    img
+    /// pixels to a unit
+    scale: float
+}
+
+/// A canvas of w by h pixels, filled with one colour.
+fn canvas(w: int, h: int, ground = vec3(0.98, 0.97, 0.94)) -> Canvas {
+    let img = image(w, h)
+    for y in 0..h {
+        for x in 0..w {
+            img[x, y] = ground
+        }
+    }
+    Canvas(img, h / 2.0)
+}
+
+/// Where the point p of the drawing is in the picture, in pixels.
+fn to_pixel(c: Canvas, p: vec2) -> vec2 {
+    vec2(c.img.width / 2.0 + p.x * c.scale, c.img.height / 2.0 - p.y * c.scale)
+}
+
+/// Lay a colour over the pixel (x, y): `cover` is how much of the pixel
+/// it hides, from 0 (none) to 1 (all of it). Off the picture, nothing.
+fn paint(c: Canvas, x: int, y: int, colour: vec3, cover: float) {
+    if x < 0 || y < 0 || x >= c.img.width || y >= c.img.height { return }
+    if cover <= 0 { return }
+    c.img[x, y] = mix(c.img[x, y].rgb, colour, min(cover, 1.0))
+}
+
+/// A filled circle.
+fn disc(c: Canvas, centre: vec2, radius: float, colour: vec3) {
+    let m = to_pixel(c, centre)
+    let r = radius * c.scale
+    for y in int(m.y - r - 1)..=int(m.y + r + 1) {
+        for x in int(m.x - r - 1)..=int(m.x + r + 1) {
+            // how far the middle of this pixel is inside the edge
+            let inside = r - length(vec2(x + 0.5, y + 0.5) - m)
+            paint(c, x, y, colour, inside + 0.5)
+        }
+    }
+}
+
+fn save(c: Canvas, path: str) {
+    c.img.save(path)
+}
+
+fn main() {
+    let c = canvas(480, 240)
+    let red  = vec3(0.85, 0.35, 0.25)
+    let blue = vec3(0.18, 0.44, 0.71)
+    let gold = vec3(0.95, 0.75, 0.35)
+
+    c.disc(vec2(-0.6, 0.0), 0.7, blue)
+    c.disc(vec2(0.6, 0.0), 0.7, red)
+    c.disc(vec2(0.0, 0.0), 0.35, gold)
+    for i in 0..9 {
+        c.disc(vec2(-1.6 + i * 0.4, -0.85), 0.03 + i * 0.012, blue)
+    }
+    c.save("canvas.png")
+}

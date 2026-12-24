@@ -1,0 +1,57 @@
+// Step 2: the same program with a type on every parameter and result.
+//
+//     rhom examples/book/08-types/mandel2.rhom
+//
+// It writes mandel2.png in the directory it is run from.
+
+struct Complex { re: float, im: float }
+
+fn +(a: Complex, b: Complex) -> Complex { Complex(a.re + b.re, a.im + b.im) }
+fn *(a: Complex, b: Complex) -> Complex {
+    Complex(a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re)
+}
+fn length(a: Complex) -> float { sqrt(a.re * a.re + a.im * a.im) }
+
+struct View { centre: Complex, width: float }
+
+fn point(v: View, img: image, x: int, y: int) -> Complex {
+    let scale = v.width / img.width
+    Complex(v.centre.re + (x + 0.5 - img.width / 2.0) * scale,
+            v.centre.im + (y + 0.5 - img.height / 2.0) * scale)
+}
+
+fn escape(c: Complex, limit: int) -> int {
+    var z = Complex(0, 0)
+    var n = 0
+    while n < limit && length(z) <= 2 {
+        z = z * z + c
+        n += 1
+    }
+    n
+}
+
+fn palette(t: float) -> vec3 {
+    let phase = vec3(0.0, 0.10, 0.20)
+    vec3(0.5, 0.5, 0.5) + vec3(0.5, 0.5, 0.5) * cos((phase + vec3(t, t, t) + vec3(0.5, 0.5, 0.5)) * TAU)
+}
+
+fn draw(img: image, view: View, limit: int) {
+    for y in 0..img.height {
+        for x in 0..img.width {
+            let n = escape(view.point(img, x, y), limit)
+            img[x, y] = if n == limit {
+                vec3(0, 0, 0)
+            } else {
+                palette(sqrt(float(n) / limit))
+            }
+        }
+    }
+}
+
+fn main() {
+    let img = image(480, 320)
+    let start = clock()
+    draw(img, View(Complex(-0.75, 0), 3.6), 100)
+    print("drawn in {clock() - start:.3} s")
+    img.save("mandel2.png")
+}

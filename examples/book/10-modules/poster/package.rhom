@@ -1,0 +1,7 @@
+// A program that uses the package `sketch`, which is in the directory
+// beside this one.
+package(
+    name: "poster",
+    version: "0.1.0",
+    main: "poster.rhom",
+    needs: ["../sketch"])

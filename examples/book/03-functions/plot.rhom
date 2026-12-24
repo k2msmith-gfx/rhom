@@ -1,0 +1,35 @@
+// Plot a function: one dot in each column of the picture.
+//
+//     rhom plot.rhom            writes plot.png
+
+let paper = vec3(0.98, 0.97, 0.94)
+let ink   = vec3(0.18, 0.44, 0.71)
+
+/// Give every pixel of the picture one colour.
+fn fill(img, colour) {
+    for y in 0..img.height {
+        for x in 0..img.width {
+            img[x, y] = colour
+        }
+    }
+}
+
+/// Draw f for x from -4 to 4, on a picture whose height shows -2 to 2.
+fn plot(img, f) {
+    for px in 0..img.width {
+        let x = (px / float(img.width) - 0.5) * 8
+        let y = f(x)
+        let py = int((0.5 - y / 4) * img.height)
+        if py >= 0 && py < img.height {
+            img[px, py] = ink
+        }
+    }
+}
+
+fn main() {
+    let img = image(480, 240)
+    fill(img, paper)
+    plot(img, sin)
+    plot(img, fn(x) { x * x - 1 })
+    img.save("plot.png")
+}

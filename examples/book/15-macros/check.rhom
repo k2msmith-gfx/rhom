@@ -1,0 +1,55 @@
+// `check!` is an assert that says which code failed and with what values.
+//
+//     rhom examples/book/15-macros/check.rhom
+
+macro check(e) {
+    // `source(e)` is the code as text: a str, which goes into the quote
+    // as itself.
+    let text = source(e)
+    if kind(e) == "binary" && is_comparison(name(e)) {
+        // For `a == b` and the like, work out each side once, compare
+        // them, and show both when the comparison fails.
+        let sides = parts(e)
+        let op = name(e)
+        return quote {
+            let l = $(sides[0])
+            let r = $(sides[1])
+            if !holds($op, l, r) {
+                print("check failed: " ++ $text)
+                print("    left:  " ++ str(l))
+                print("    right: " ++ str(r))
+            }
+        }
+    }
+    quote {
+        if !$e { print("check failed: " ++ $text) }
+    }
+}
+
+// The macro calls this one while it runs, at compile time.
+fn is_comparison(op) {
+    ["==", "!=", "<", "<=", ">", ">="] |> filter(fn(o) { o == op }) |> len > 0
+}
+
+// The code the macro makes calls this one, when the program runs.
+fn holds(op, l, r) {
+    match op {
+        "==" => l == r
+        "!=" => l != r
+        "<" => l < r
+        "<=" => l <= r
+        ">" => l > r
+        _ => l >= r
+    }
+}
+
+fn mean(xs) { fold(xs, 0, fn(a, b) { a + b }) / xs.len }
+
+fn main() {
+    let marks = [70, 85, 91]
+    check!(marks.len == 3)
+    check!(mean(marks) == 82)
+    check!(mean(marks) > 90)
+    check!(contains("rhom", "z"))
+    print("done")
+}

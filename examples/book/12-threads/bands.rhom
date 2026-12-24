@@ -1,0 +1,56 @@
+// The picture shared out among 1, 2, 4, 8 and 12 threads, two ways:
+// in bands, and row by row in turn.
+//
+//     rhom examples/book/12-threads/bands.rhom
+
+import fractal
+
+/// Thread `k` of `threads` takes one band of the picture.
+fn in_bands(img, view, table, threads) {
+    var workers = []
+    for k in 0..threads {
+        let first = img.height * k / threads
+        let last = img.height * (k + 1) / threads
+        workers.push(spawn(fn() {
+            for y in first..last { fractal.draw_row(img, view, table, y) }
+        }))
+    }
+    for w in workers { join(w) }
+}
+
+/// Thread `k` takes rows k, k + threads, k + 2 * threads, ...
+fn in_turn(img, view, table, threads) {
+    var workers = []
+    for k in 0..threads {
+        workers.push(spawn(fn() {
+            for y in k..img.height step threads { fractal.draw_row(img, view, table, y) }
+        }))
+    }
+    for w in workers { join(w) }
+}
+
+/// The shortest of three runs, in seconds.
+fn best(work) {
+    var least = 1000.0
+    for turn in 0..3 {
+        let start = clock()
+        work()
+        least = min(least, clock() - start)
+    }
+    least
+}
+
+fn main() {
+    let img = image(960, 640)
+    let view = fractal.View(-0.75, 0, 3.6)
+    let table = fractal.colours(1000)
+
+    let alone = best(fn() { in_bands(img, view, table, 1) })
+    printf("%7s  %9s  %6s  %9s  %6s\n", "threads", "bands ms", "faster", "in turn", "faster")
+    for threads in [1, 2, 4, 8, 12] {
+        let bands = best(fn() { in_bands(img, view, table, threads) })
+        let turn = best(fn() { in_turn(img, view, table, threads) })
+        printf("%7d  %9.1f  %6.2f  %9.1f  %6.2f\n",
+               threads, bands * 1000, alone / bands, turn * 1000, alone / turn)
+    }
+}

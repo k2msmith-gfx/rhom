@@ -1,0 +1,27 @@
+// sketch.colour: colours by name and by hue.
+
+pub let paper = vec3(0.98, 0.97, 0.94)
+pub let ink   = vec3(0.13, 0.15, 0.18)
+pub let navy  = vec3(0.15, 0.20, 0.30)
+pub let blue  = vec3(0.18, 0.44, 0.71)
+pub let red   = vec3(0.85, 0.35, 0.25)
+pub let gold  = vec3(0.98, 0.78, 0.20)
+pub let green = vec3(0.23, 0.56, 0.36)
+
+/// One part of a hue's colour: a wave that is 1 for a third of the circle.
+fn part(turns: float) -> float {
+    let t = turns - floor(turns)       // the fraction: where in the circle
+    clamp(abs(t * 6 - 3) - 1, 0.0, 1.0)
+}
+
+/// The colour at a place round the colour circle. `turns` 0 is red, a
+/// third green, two thirds blue. `rich` 0 is grey; `light` 0 is black.
+pub fn hue(turns: float, rich: float = 0.7, light: float = 0.9) -> vec3 {
+    let pure = vec3(part(turns), part(turns + 2.0 / 3), part(turns + 1.0 / 3))
+    mix(vec3(1, 1, 1), pure, rich) * light
+}
+
+/// A colour made darker (k below 1) or lighter (k above 1).
+pub fn shade(colour: vec3, k: float) -> vec3 {
+    clamp(colour * k, 0.0, 1.0)
+}

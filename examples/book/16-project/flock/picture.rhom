@@ -1,0 +1,31 @@
+// picture: the flock drawn on a sketch canvas, for a still picture.
+
+import sketch { Canvas, Pen, disc, line }
+import sketch.colour { hue }
+import boids { Boid, Thing, Food, Hawk }
+
+/// A boid's colour says which way it is going.
+pub fn colour_of(b: Boid) -> vec3 {
+    hue(atan2(b.going.y, b.going.x) / TAU)
+}
+
+/// A faint dot where a boid is: drawn step after step, these make a trail.
+pub fn trace(c: Canvas, flock: [Boid]) {
+    for b in flock {
+        c.disc(b.at, 0.006, colour_of(b) * 0.45)
+    }
+}
+
+/// A boid is a dot with a tail that points back the way it came.
+pub fn draw(c: Canvas, b: Boid) {
+    let colour = colour_of(b)
+    c.line(b.at, b.at - normalize(b.going) * 0.07, Pen(colour * 0.8, 0.012))
+    c.disc(b.at, 0.018, colour)
+}
+
+pub fn draw(c: Canvas, thing: Thing) {
+    match thing {
+        Food(at) => c.disc(at, 0.03, vec3(0.95, 0.95, 0.85))
+        Hawk(at) => c.disc(at, 0.05, vec3(0.9, 0.2, 0.2))
+    }
+}

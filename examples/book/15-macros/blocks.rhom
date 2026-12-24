@@ -1,0 +1,48 @@
+// Macros that take a block apart and build code line by line.
+//
+//     rhom examples/book/15-macros/blocks.rhom
+
+// `$n` stands where a name is bound, so the caller chooses the loop's name.
+macro repeat(n, count, body) {
+    quote {
+        for $n in 0..$count $body
+    }
+}
+
+// `parts` of a block is its lines. Each line becomes two: one that prints
+// its source, then the line itself. `$...lines` puts every tree of an
+// array in, one after another.
+macro trace(body) {
+    var lines = []
+    for line in parts(body) {
+        lines.push(quote { print("> " ++ $(source(line))) })
+        lines.push(line)
+    }
+    quote { $...lines }
+}
+
+// `$...` works in a call's arguments too: the lines of the block become
+// the elements of an array.
+macro list(body) {
+    let items = parts(body)
+    quote { [$...items] }
+}
+
+fn main() {
+    repeat!(i, 3) { print("turn {i}") }
+
+    trace! {
+        var total = 0
+        total += 40
+        total += 2
+        print(total)
+    }
+
+    let colours = list! {
+        "red"
+        "green"
+        "blue"
+    }
+    print(colours, colours.len)
+    print(expand(quote { repeat!(k, 2) { step(k) } }))
+}

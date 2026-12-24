@@ -1,0 +1,45 @@
+// The small points about functions, each in a few lines.
+//
+//     rhom functions.rhom
+
+/// Parameters after the first have defaults, so a call may leave them out.
+fn greet(name, greeting = "Hello", mark = "!") {
+    greeting ++ ", " ++ name ++ mark
+}
+
+/// `return` leaves early; the last line is the value otherwise.
+fn sign(x) {
+    if x < 0 { return -1 }
+    if x > 0 { return 1 }
+    0
+}
+
+/// A function that makes counters. Each one has an `n` of its own.
+fn counter() {
+    var n = 0
+    fn() {
+        n += 1
+        n
+    }
+}
+
+fn main() {
+    print(greet("Ada"))
+    print(greet("Ada", mark: "?"))
+    print(greet(greeting: "Hi", name: "Bo"))
+    print(sign(-3), sign(0), sign(12))
+
+    let a = counter()
+    let b = counter()
+    a()
+    a()
+    print(a(), b())
+
+    // functions are values: they go in arrays and come out again
+    for f in [sin, cos, sqrt] {
+        print(f, f(0.0))
+    }
+
+    // x |> f(y) is f(x, y), and so is x.f(y)
+    print(3 |> pow(2), 3.pow(2), pow(3, 2))
+}

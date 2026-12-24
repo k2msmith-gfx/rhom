@@ -1,0 +1,113 @@
+// Life that keeps running, for changing while it runs. The board and the
+// generation are in `var`s of the module, so they outlive a reload. It runs
+// until it is stopped: Ctrl-C, or `running = false` from a prompt.
+//
+// To change it while it runs, start it on a thread of its own at the prompt:
+//
+//     $ cd examples/book/11-live-image
+//     $ rhom
+//     main> import life2
+//     main> in life2
+//     life2> let t = spawn(fn() { run() })
+//
+// or open it in rayed and Run it (SPC m r r).
+
+let width = 64
+let height = 48
+
+/// A board with about a third of its cells alive, the same on every run.
+fn soup() -> [bool] {
+    seed(7)
+    var cells = [bool](width * height, false)
+    for i in 0..cells.len {
+        cells[i] = random() < 0.35
+    }
+    cells
+}
+
+/// How many of the eight cells around (x, y) are alive. The board wraps:
+/// the cell left of column 0 is in the last column.
+fn neighbours(cells: [bool], x: int, y: int) -> int {
+    var n = 0
+    for dy in -1..=1 {
+        for dx in -1..=1 {
+            if dx == 0 && dy == 0 { continue }
+            let nx = (x + dx + width) % width
+            let ny = (y + dy + height) % height
+            if cells[ny * width + nx] { n += 1 }
+        }
+    }
+    n
+}
+
+/// The rule: is a cell alive next, given what it was and how many
+/// neighbours it has?
+fn alive(was: bool, n: int) -> bool {
+    n == 3 || (was && n == 2)
+}
+
+/// The next generation, as a new board.
+fn step(cells: [bool]) -> [bool] {
+    var next = [bool](width * height, false)
+    for y in 0..height {
+        for x in 0..width {
+            let i = y * width + x
+            next[i] = alive(cells[i], neighbours(cells, x, y))
+        }
+    }
+    next
+}
+
+fn count(cells: [bool]) -> int {
+    var n = 0
+    for c in cells {
+        if c { n += 1 }
+    }
+    n
+}
+
+/// The colour of a cell in the picture.
+fn colour(on: bool) -> vec3 {
+    if on { vec3(0.95, 0.75, 0.2) } else { vec3(0.08, 0.09, 0.12) }
+}
+
+/// A picture of the board, each cell `scale` pixels wide with a dark line
+/// between cells.
+fn picture(cells: [bool], scale: int) {
+    let img = image(width * scale, height * scale)
+    for y in 0..img.height {
+        for x in 0..img.width {
+            let on = cells[(y / scale) * width + x / scale]
+            let line = x % scale == 0 || y % scale == 0
+            img[x, y] = if line { vec3(0.04, 0.04, 0.06) } else { colour(on) }
+        }
+    }
+    img
+}
+
+var cells = soup()
+var generation = 0
+var running = true
+
+/// How long to wait between generations, in seconds.
+let pause = 0.05
+
+/// Go from generation to generation until `running` is false, or for
+/// `turns` generations.
+fn run(turns: int? = none) {
+    running = true
+    var done = 0
+    while running && (turns == none || done < turns) {
+        cells = step(cells)
+        generation += 1
+        done += 1
+        if generation % 10 == 0 {
+            print("generation {generation}: {count(cells)} alive")
+        }
+        sleep(pause)
+    }
+}
+
+fn main() {
+    run()
+}

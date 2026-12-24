@@ -1,0 +1,157 @@
+// A field of cubes that rise and fall in a wave: one mesh, drawn many
+// times, each time with a matrix of its own. This opens a window.
+//
+//     rhom examples/book/14-gpu/field.rhom
+//
+// Drag with the left mouse button to move the camera around the field,
+// and turn the wheel to come nearer. W and S make the wave higher and
+// lower, Space stops it, P saves field.png, and Esc closes the window.
+// With a number it stops after that many pictures and saves the last.
+
+import gpu
+import math
+
+struct Scene { transform: mat4, tint: vec4 }
+
+// The corners carry no colour here: a corner is lighter the higher it is
+// on its cube, and the tint gives the whole cube its colour.
+let shader = """
+    struct Scene {
+        transform: mat4x4f,
+        tint: vec4f,
+    }
+    @group(0) @binding(0) var<uniform> scene: Scene;
+
+    struct Corner {
+        @builtin(position) at: vec4f,
+        @location(0) light: f32,
+    }
+
+    @vertex fn vertex(@location(0) at: vec3f) -> Corner {
+        return Corner(scene.transform * vec4f(at, 1.0), 0.55 + 0.45 * at.y);
+    }
+
+    @fragment fn fragment(corner: Corner) -> @location(0) vec4f {
+        return vec4f(scene.tint.rgb * corner.light, 1.0);
+    }
+    """
+
+let corners = [
+    -1, -1, -1,    1, -1, -1,    1,  1, -1,   -1,  1, -1,
+    -1, -1,  1,    1, -1,  1,    1,  1,  1,   -1,  1,  1]
+
+let faces = [
+    0, 2, 1,  0, 3, 2,
+    4, 5, 6,  4, 6, 7,
+    0, 1, 5,  0, 5, 4,
+    3, 6, 2,  3, 7, 6,
+    0, 4, 7,  0, 7, 3,
+    1, 2, 6,  1, 6, 5]
+
+let side = 9                    // cubes along each side of the field
+
+// What the keys and the mouse change.
+var around = 0.7
+var above = 0.6
+var distance = 16.0
+var wave = 1.0
+var moving = true
+var clock = 0.0
+var last_mouse = vec2(0, 0)
+
+/// How high the cube in column i and row j stands at a time.
+fn height(i, j, time) {
+    let x = i - (side - 1) / 2.0
+    let z = j - (side - 1) / 2.0
+    wave * sin(sqrt(x * x + z * z) * 0.9 - time * 2)
+}
+
+/// Where one cube is: made small, then moved to its place in the field.
+fn place(i, j, time) {
+    let x = (i - (side - 1) / 2.0) * 1.2
+    let z = (j - (side - 1) / 2.0) * 1.2
+    math.from_translation(vec3(x, height(i, j, time), z)) * math.from_scale(vec3(0.5, 0.5, 0.5))
+}
+
+/// Blue in the troughs, orange on the crests.
+fn tint(h) {
+    let t = clamp(0.5 + 0.5 * h / max(wave, 0.2), 0.0, 1.0)
+    let c = mix(vec3(0.02, 0.15, 0.7), vec3(1.0, 0.3, 0.03), t)
+    vec4(c.x, c.y, c.z, 1)
+}
+
+/// The projection times the view.
+fn camera() {
+    let eye = vec3(sin(around) * cos(above), sin(above), cos(around) * cos(above)) * distance
+    math.perspective_rh(radians(40), gpu.aspect(), 0.1, 200.0)
+        * math.look_at_rh(eye, vec3(0, 0, 0), vec3(0, 1, 0))
+}
+
+fn steer() {
+    let mouse = gpu.mouse()
+    if gpu.button(1) {
+        let moved = mouse - last_mouse
+        around -= moved.x * 0.01
+        above = clamp(above + moved.y * 0.01, 0.1, 1.5)
+    }
+    last_mouse = mouse
+    distance = clamp(distance - gpu.wheel(), 6.0, 60.0)
+    if gpu.key(gpu.KEY_W) { wave = min(wave + gpu.step(), 3.0) }
+    if gpu.key(gpu.KEY_S) { wave = max(wave - gpu.step(), 0.0) }
+}
+
+// A key that acts once when it goes down, not for as long as it is held.
+var was_down: any = [:]
+fn pressed(code) {
+    let down = gpu.key(code)
+    let before = was_down.get(code, false)
+    was_down[code] = down
+    down && !before
+}
+
+// Colours are amounts of light, which the card turns into what the screen
+// needs: a tenth of full light already looks a third of the way to white.
+let background = vec4(0.012, 0.014, 0.022, 1)
+
+fn run(frames: int? = none) {
+    if !gpu.open("Rhom: a field of cubes", 800, 600) { return 0 }
+    let pipeline = gpu.pipeline(shader, attributes: [3], uniforms: [gpu.uniform(size_of(Scene))], cull: true)
+    let cube = gpu.mesh(corners, indices: faces)
+
+    // Every cube has a uniform of its own, and bindings that point the
+    // pipeline at it for one draw.
+    var scenes = []
+    var groups = []
+    for n in 0..side * side {
+        let scene = gpu.uniform(size_of(Scene))
+        scenes.push(scene)
+        groups.push(gpu.bindings(pipeline, [scene]))
+    }
+
+    while gpu.running() && (frames == none || gpu.frame() < frames) {
+        steer()
+        if pressed(gpu.KEY_SPACE) { moving = !moving }
+        if moving { clock += gpu.step() }
+        let seen = camera()
+        for j in 0..side {
+            for i in 0..side {
+                let n = j * side + i
+                gpu.write(scenes[n], Scene(seen * place(i, j, clock), tint(height(i, j, clock))))
+            }
+        }
+        if gpu.begin(clear: background) {
+            for n in 0..side * side { gpu.draw(pipeline, cube, bindings: groups[n]) }
+            let last = frames != none && gpu.frame() == frames - 1
+            if last || pressed(gpu.KEY_P) { gpu.capture().save("field.png") }
+            gpu.end()
+        }
+    }
+    let drawn = gpu.frame()
+    gpu.close()
+    drawn
+}
+
+fn main() {
+    let limit = if args().len > 0 { parse_int(args()[0]) } else { none }
+    print("drew", run(limit), "pictures")
+}

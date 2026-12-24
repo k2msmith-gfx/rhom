@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="300" viewBox="0 0 720 300" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#22272e">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#22272e"/>
+    </marker>
+  </defs>
+  <rect width="720" height="300" fill="#fbfaf7"/>
+  <text x="120" y="30" text-anchor="middle" font-weight="bold">The macro</text>
+  <rect x="20" y="42" width="200" height="118" rx="6" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+  <text x="32" y="66" font-family="Menlo, Consolas, monospace" font-size="13" xml:space="preserve">quote {</text>
+  <text x="32" y="85" font-family="Menlo, Consolas, monospace" font-size="13" xml:space="preserve">    let <tspan fill="#d9772b" font-weight="bold">start</tspan> = clock()</text>
+  <text x="32" y="104" font-family="Menlo, Consolas, monospace" font-size="13" xml:space="preserve">    let result = $body</text>
+  <text x="32" y="123" font-family="Menlo, Consolas, monospace" font-size="13" xml:space="preserve">    ...</text>
+  <text x="32" y="142" font-family="Menlo, Consolas, monospace" font-size="13" xml:space="preserve">}</text>
+  <text x="120" y="180" text-anchor="middle" font-weight="bold">The caller</text>
+  <rect x="20" y="192" width="200" height="88" rx="6" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+  <text x="32" y="216" font-family="Menlo, Consolas, monospace" font-size="13" xml:space="preserve">let <tspan fill="#2f6fb5" font-weight="bold">start</tspan> = 2</text>
+  <text x="32" y="235" font-family="Menlo, Consolas, monospace" font-size="13" xml:space="preserve">timed!("primes") {</text>
+  <text x="32" y="254" font-family="Menlo, Consolas, monospace" font-size="13" xml:space="preserve">    count(<tspan fill="#2f6fb5" font-weight="bold">start</tspan> + 200)</text>
+  <text x="32" y="273" font-family="Menlo, Consolas, monospace" font-size="13" xml:space="preserve">}</text>
+  <line x1="220" y1="100" x2="298" y2="140" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="220" y1="236" x2="298" y2="170" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="259" y="100" text-anchor="middle" font-size="12" fill="#8a8f98">expand</text>
+  <text x="505" y="30" text-anchor="middle" font-weight="bold">What is compiled</text>
+  <rect x="300" y="42" width="400" height="160" rx="6" fill="#dcefe3" stroke="#3a8f5c" stroke-width="1.5"/>
+  <text x="314" y="68" font-family="Menlo, Consolas, monospace" font-size="13" xml:space="preserve">let <tspan fill="#2f6fb5" font-weight="bold">start</tspan> = 2</text>
+  <text x="314" y="87" font-family="Menlo, Consolas, monospace" font-size="13" xml:space="preserve">{</text>
+  <text x="314" y="106" font-family="Menlo, Consolas, monospace" font-size="13" xml:space="preserve">    let <tspan fill="#d9772b" font-weight="bold">start·3</tspan> = clock()</text>
+  <text x="314" y="125" font-family="Menlo, Consolas, monospace" font-size="13" xml:space="preserve">    let result·4 = { count(<tspan fill="#2f6fb5" font-weight="bold">start</tspan> + 200) }</text>
+  <text x="314" y="144" font-family="Menlo, Consolas, monospace" font-size="13" xml:space="preserve">    ...</text>
+  <text x="314" y="163" font-family="Menlo, Consolas, monospace" font-size="13" xml:space="preserve">}</text>
+  <text x="314" y="228" text-anchor="start" font-size="12">A name the quote binds gets a number of its own,</text>
+  <text x="314" y="246" text-anchor="start" font-size="12">so the macro’s start and the caller’s start are two</text>
+  <text x="314" y="264" text-anchor="start" font-size="12">variables. Code from the caller keeps its names.</text>
+</svg>

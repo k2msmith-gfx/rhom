@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="430" viewBox="0 0 720 430" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#22272e">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#22272e"/>
+    </marker>
+    <marker id="arrow-o" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#d9772b"/>
+    </marker>
+  </defs>
+  <rect width="720" height="430" fill="#fbfaf7"/>
+
+  <!-- editor window -->
+  <rect x="20" y="20" width="440" height="390" rx="8" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+  <rect x="20" y="20" width="440" height="26" rx="8" fill="#e9e8e4"/>
+  <rect x="20" y="38" width="440" height="8" fill="#e9e8e4"/>
+  <circle cx="36" cy="33" r="5" fill="#d9772b"/><circle cx="52" cy="33" r="5" fill="#e3c04a"/><circle cx="68" cy="33" r="5" fill="#3a8f5c"/>
+  <text x="240" y="38" text-anchor="middle" font-size="12">rayed</text>
+
+  <!-- file pane -->
+  <rect x="28" y="54" width="424" height="190" rx="4" fill="#fbfaf7" stroke="#8a8f98" stroke-width="1"/>
+  <rect x="28" y="54" width="110" height="20" rx="4" fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1"/>
+  <text x="83" y="68" text-anchor="middle" font-size="11">life2.rhom</text>
+  <g font-family="Menlo, Consolas, monospace" font-size="11" xml:space="preserve">
+    <text x="38" y="96" fill="#8a8f98">/// The rule: is a cell alive next ...</text>
+    <rect x="34" y="102" width="330" height="48" rx="3" fill="#fbe6d3"/>
+    <text x="38" y="116"><tspan fill="#2f6fb5">fn</tspan> alive(was: bool, n: int) -&gt; bool {</text>
+    <text x="38" y="131">    was || n == 3<tspan fill="#d9772b">▏</tspan></text>
+    <text x="38" y="146">}</text>
+    <text x="38" y="172"><tspan fill="#2f6fb5">fn</tspan> step(cells: [bool]) -&gt; [bool] {</text>
+    <text x="38" y="187">    <tspan fill="#2f6fb5">var</tspan> next = [bool](width * height, false)</text>
+    <text x="38" y="202">    <tspan fill="#2f6fb5">for</tspan> y <tspan fill="#2f6fb5">in</tspan> 0..height {</text>
+    <text x="38" y="217">        <tspan fill="#2f6fb5">for</tspan> x <tspan fill="#2f6fb5">in</tspan> 0..width {</text>
+    <text x="38" y="232">            ...</text>
+  </g>
+
+  <!-- repl pane -->
+  <rect x="28" y="252" width="424" height="150" rx="4" fill="#fbfaf7" stroke="#8a8f98" stroke-width="1"/>
+  <rect x="28" y="252" width="110" height="20" rx="4" fill="#dcefe3" stroke="#3a8f5c" stroke-width="1"/>
+  <text x="83" y="266" text-anchor="middle" font-size="11">Rhom REPL</text>
+  <g font-family="Menlo, Consolas, monospace" font-size="11" xml:space="preserve">
+    <text x="38" y="292">generation 30: 509 alive</text>
+    <text x="38" y="307">generation 40: 965 alive</text>
+    <text x="38" y="322">generation 50: 2050 alive</text>
+    <text x="38" y="345">life2 ◆&gt; count(cells)</text>
+    <text x="38" y="360">2287</text>
+    <text x="38" y="383">life2 ◆&gt; <tspan fill="#d9772b">▏</tspan></text>
+  </g>
+
+  <!-- notes -->
+  <line x1="478" y1="80" x2="456" y2="80" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="484" y="77" font-weight="bold">The file</text>
+  <text x="484" y="94" font-size="12" fill="#8a8f98">Rhom's colours and indentation.</text>
+  <text x="484" y="109" font-size="12" fill="#8a8f98">Run: SPC m r r</text>
+
+  <line x1="478" y1="140" x2="368" y2="126" stroke="#d9772b" stroke-width="1.5" marker-end="url(#arrow-o)"/>
+  <text x="484" y="137" font-weight="bold" fill="#d9772b">One definition</text>
+  <text x="484" y="154" font-size="12" fill="#8a8f98">C-M-x sends the function the</text>
+  <text x="484" y="169" font-size="12" fill="#8a8f98">point is in, and only that.</text>
+  <text x="484" y="184" font-size="12" fill="#8a8f98">The program does not stop.</text>
+
+  <line x1="478" y1="300" x2="456" y2="300" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="484" y="297" font-weight="bold">The REPL pane</text>
+  <text x="484" y="314" font-size="12" fill="#8a8f98">What the program prints, and a</text>
+  <text x="484" y="329" font-size="12" fill="#8a8f98">prompt in the file's module.</text>
+  <text x="484" y="352" font-size="12" fill="#8a8f98">On an error or C-c C-b, the</text>
+  <text x="484" y="367" font-size="12" fill="#8a8f98">debugger takes this place:</text>
+  <text x="484" y="382" font-size="12" fill="#8a8f98">frames, locals, restarts.</text>
+</svg>

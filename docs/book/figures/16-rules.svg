@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="250" viewBox="0 0 720 250" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#22272e">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#22272e"/>
+    </marker>
+    <marker id="arrowo" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#d9772b"/>
+    </marker>
+    <path id="bird" d="M12,0 L-8,6 L-4,0 L-8,-6 z"/>
+  </defs>
+  <rect width="720" height="250" fill="#fbfaf7"/>
+
+  <!-- 1 apart -->
+  <text x="120" y="28" text-anchor="middle" font-weight="bold">1. Keep apart</text>
+  <circle cx="120" cy="120" r="72" fill="none" stroke="#8a8f98" stroke-dasharray="4 4"/>
+  <circle cx="120" cy="120" r="26" fill="#fbe6d3" stroke="#d9772b" stroke-dasharray="3 3"/>
+  <use href="#bird" transform="translate(120,120)" fill="#2f6fb5"/>
+  <use href="#bird" transform="translate(138,108) rotate(-20)" fill="#22272e"/>
+  <use href="#bird" transform="translate(70,160) rotate(-30)" fill="#8a8f98"/>
+  <line x1="116" y1="123" x2="86" y2="143" stroke="#d9772b" stroke-width="2" marker-end="url(#arrowo)"/>
+  <text x="120" y="216" text-anchor="middle" font-size="12">away from any boid</text>
+  <text x="120" y="232" text-anchor="middle" font-size="12">nearer than <tspan font-family="Menlo, Consolas, monospace">crowd</tspan></text>
+
+  <!-- 2 align -->
+  <text x="360" y="28" text-anchor="middle" font-weight="bold">2. Head the same way</text>
+  <circle cx="360" cy="120" r="72" fill="none" stroke="#8a8f98" stroke-dasharray="4 4"/>
+  <use href="#bird" transform="translate(360,120) rotate(40)" fill="#2f6fb5"/>
+  <use href="#bird" transform="translate(320,90) rotate(-25)" fill="#22272e"/>
+  <use href="#bird" transform="translate(390,80) rotate(-25)" fill="#22272e"/>
+  <use href="#bird" transform="translate(330,160) rotate(-25)" fill="#22272e"/>
+  <path d="M378,134 A24,24 0 0 0 384,108" fill="none" stroke="#d9772b" stroke-width="2" marker-end="url(#arrowo)"/>
+  <text x="360" y="216" text-anchor="middle" font-size="12">towards the average heading</text>
+  <text x="360" y="232" text-anchor="middle" font-size="12">of the boids within <tspan font-family="Menlo, Consolas, monospace">see</tspan></text>
+
+  <!-- 3 together -->
+  <text x="600" y="28" text-anchor="middle" font-weight="bold">3. Stay together</text>
+  <circle cx="600" cy="120" r="72" fill="none" stroke="#8a8f98" stroke-dasharray="4 4"/>
+  <use href="#bird" transform="translate(560,150)" fill="#2f6fb5"/>
+  <use href="#bird" transform="translate(620,80)" fill="#22272e"/>
+  <use href="#bird" transform="translate(640,120)" fill="#22272e"/>
+  <use href="#bird" transform="translate(606,104)" fill="#22272e"/>
+  <circle cx="622" cy="101" r="4" fill="#3a8f5c"/>
+  <line x1="570" y1="143" x2="612" y2="109" stroke="#d9772b" stroke-width="2" marker-end="url(#arrowo)"/>
+  <text x="600" y="216" text-anchor="middle" font-size="12">towards the middle of</text>
+  <text x="600" y="232" text-anchor="middle" font-size="12">the boids it can see</text>
+</svg>

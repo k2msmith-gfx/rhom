@@ -1,0 +1,58 @@
+// sketch.shapes: drawings as data. A Shape can be drawn, counted, moved
+// and scaled; `import sketch.shapes` loads this file.
+
+import sketch { Canvas, Pen, disc, line, outline, polygon }
+
+pub enum Shape {
+    Disc(centre: vec2, radius: float, colour: vec3)
+    Line(a: vec2, b: vec2, pen: Pen = Pen())
+    Polygon(centre: vec2, radius: float, sides: int, pen: Pen = Pen())
+    Group(parts: [Shape])
+}
+
+pub fn draw(c: Canvas, s: Shape) {
+    match s {
+        Disc(centre, radius, colour) => c.disc(centre, radius, colour)
+        Line(a, b, pen) => c.line(a, b, pen)
+        Polygon(centre, radius, sides, pen) => c.outline(polygon(centre, radius, sides), pen)
+        Group(parts) => {
+            for part in parts { c.draw(part) }
+        }
+    }
+}
+
+/// How many shapes there are in s, counting the ones inside groups.
+pub fn count(s: Shape) -> int {
+    match s {
+        Group(parts) => parts |> fold(0, fn(n, part) { n + count(part) })
+        _ => 1
+    }
+}
+
+/// The shape s, moved by a vector.
+pub fn moved(s: Shape, by: vec2) -> Shape {
+    match s {
+        Disc(centre, radius, colour) => Disc(centre + by, radius, colour)
+        Line(a, b, pen) => Line(a + by, b + by, pen)
+        Polygon(centre, radius, sides, pen) => Polygon(centre + by, radius, sides, pen)
+        Group(parts) => {
+            var out: [Shape] = []
+            for part in parts { out.push(moved(part, by)) }
+            Group(out)
+        }
+    }
+}
+
+/// The shape s, k times as big, measured from the point (0, 0).
+pub fn scaled(s: Shape, k: float) -> Shape {
+    match s {
+        Disc(centre, radius, colour) => Disc(centre * k, radius * k, colour)
+        Line(a, b, pen) => Line(a * k, b * k, Pen(pen.colour, pen.width * k))
+        Polygon(centre, radius, sides, pen) => Polygon(centre * k, radius * k, sides, pen)
+        Group(parts) => {
+            var out: [Shape] = []
+            for part in parts { out.push(scaled(part, k)) }
+            Group(out)
+        }
+    }
+}

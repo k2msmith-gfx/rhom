@@ -1,0 +1,54 @@
+// Step 3: two floats in place of a Complex struct, so the inner loop
+// makes no objects.
+//
+//     rhom examples/book/08-types/mandel3.rhom
+//
+// It writes mandel3.png in the directory it is run from.
+
+/// The part of the complex plane that a picture shows.
+struct View { re: float, im: float, width: float }
+
+/// Turns of z = z * z + c until z leaves the circle of radius 2, for
+/// c = cr + ci·i. `zr * zr + zi * zi <= 4` is `length(z) <= 2` without
+/// the square root.
+fn escape(cr: float, ci: float, limit: int) -> int {
+    var zr = 0.0
+    var zi = 0.0
+    var n = 0
+    while n < limit && zr * zr + zi * zi <= 4.0 {
+        let next = zr * zr - zi * zi + cr
+        zi = 2.0 * zr * zi + ci
+        zr = next
+        n += 1
+    }
+    n
+}
+
+fn palette(t: float) -> vec3 {
+    let phase = vec3(0.0, 0.10, 0.20)
+    vec3(0.5, 0.5, 0.5) + vec3(0.5, 0.5, 0.5) * cos((phase + vec3(t, t, t) + vec3(0.5, 0.5, 0.5)) * TAU)
+}
+
+fn draw(img: image, view: View, limit: int) {
+    let scale = view.width / img.width
+    for y in 0..img.height {
+        let ci = view.im + (y + 0.5 - img.height / 2.0) * scale
+        for x in 0..img.width {
+            let cr = view.re + (x + 0.5 - img.width / 2.0) * scale
+            let n = escape(cr, ci, limit)
+            img[x, y] = if n == limit {
+                vec3(0, 0, 0)
+            } else {
+                palette(sqrt(float(n) / limit))
+            }
+        }
+    }
+}
+
+fn main() {
+    let img = image(480, 320)
+    let start = clock()
+    draw(img, View(-0.75, 0, 3.6), 100)
+    print("drawn in {clock() - start:.3} s")
+    img.save("mandel3.png")
+}

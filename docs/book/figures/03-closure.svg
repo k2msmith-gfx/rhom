@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="250" viewBox="0 0 720 250" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#22272e">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#22272e"/>
+    </marker>
+  </defs>
+  <rect width="720" height="250" fill="#fbfaf7"/>
+
+  <rect x="20" y="50" width="220" height="110" rx="6" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+  <g font-family="Menlo, Consolas, monospace" font-size="13" xml:space="preserve">
+    <text x="34" y="78">fn wave(k) {</text>
+    <text x="34" y="97">    fn(x) { sin(k * x) }</text>
+    <text x="34" y="116">}</text>
+    <text x="34" y="144" fill="#8a8f98">// called twice</text>
+  </g>
+
+  <line x1="240" y1="85" x2="358" y2="70" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="240" y1="125" x2="358" y2="170" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="298" y="62" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="13">wave(1)</text>
+  <text x="290" y="172" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="13">wave(3)</text>
+
+  <rect x="360" y="30" width="200" height="80" rx="6" fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5"/>
+  <text x="460" y="52" text-anchor="middle" font-weight="bold">a closure</text>
+  <rect x="374" y="64" width="80" height="32" rx="6" fill="#fbe6d3" stroke="#d9772b" stroke-width="1.5"/>
+  <text x="414" y="85" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="13">k = 1</text>
+  <text x="506" y="85" text-anchor="middle" font-size="12">+ the code</text>
+
+  <rect x="360" y="130" width="200" height="80" rx="6" fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5"/>
+  <text x="460" y="152" text-anchor="middle" font-weight="bold">another closure</text>
+  <rect x="374" y="164" width="80" height="32" rx="6" fill="#fbe6d3" stroke="#d9772b" stroke-width="1.5"/>
+  <text x="414" y="185" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="13">k = 3</text>
+  <text x="506" y="185" text-anchor="middle" font-size="12">+ the code</text>
+
+  <line x1="560" y1="85" x2="602" y2="110" stroke="#8a8f98" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="560" y1="165" x2="602" y2="134" stroke="#8a8f98" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <rect x="604" y="100" width="100" height="44" rx="6" fill="#dcefe3" stroke="#3a8f5c" stroke-width="1.5"/>
+  <text x="654" y="120" text-anchor="middle" font-size="12">one piece of</text>
+  <text x="654" y="136" text-anchor="middle" font-size="12">machine code</text>
+
+  <text x="360" y="236" text-anchor="middle" font-size="12" fill="#8a8f98">The code is compiled once. Each call of wave makes a small value that holds its own k.</text>
+</svg>

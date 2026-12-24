@@ -1,0 +1,40 @@
+// The stock again. Now a line that cannot be read gives `none`, and the
+// caller decides what to do with it: here, say so and go on.
+//
+//     rhom examples/book/09-errors/inventory2.rhom
+
+let stock = """
+brush, 12, 3.50
+canvas, 4, 18.00
+easel, two, 45.00
+ink, 30
+paper, 200, 0.05
+"""
+
+struct Item { name: str, count: int, price: float }
+
+/// The item a line describes, or `none` if the line is not
+/// `name, count, price`.
+fn item(line: str) -> Item? {
+    let parts = line.split(", ")
+    if parts.len != 3 { return none }
+    let count = parse_int(parts[1])
+    let price = parse_float(parts[2])
+    if count == none || price == none { return none }
+    Item(parts[0], count, price)
+}
+
+fn main() {
+    var sum = 0.0
+    var skipped = 0
+    for line in lines(stock) {
+        match item(line) {
+            none => {
+                print("skipped: {line}")
+                skipped += 1
+            }
+            Item(_, count, price) => { sum += count * price }
+        }
+    }
+    print("the stock is worth {sum:.2}, with {skipped} lines skipped")
+}

@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="300" viewBox="0 0 720 300" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#22272e">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#22272e"/>
+    </marker>
+  </defs>
+  <rect width="720" height="300" fill="#fbfaf7"/>
+
+  <!-- main thread -->
+  <rect x="20" y="30" width="130" height="240" rx="6" fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5"/>
+  <text x="85" y="54" text-anchor="middle" font-weight="bold">main thread</text>
+  <text x="85" y="92" text-anchor="middle" font-size="12">cuts the picture</text>
+  <text x="85" y="108" text-anchor="middle" font-size="12">into tiles</text>
+  <text x="85" y="208" text-anchor="middle" font-size="12">writes pixels</text>
+  <text x="85" y="224" text-anchor="middle" font-size="12">into the image:</text>
+  <text x="85" y="240" text-anchor="middle" font-size="12">the only thread</text>
+  <text x="85" y="256" text-anchor="middle" font-size="12">that does</text>
+
+  <!-- jobs channel -->
+  <text x="290" y="62" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="13">jobs</text>
+  <rect x="200" y="72" width="180" height="40" rx="6" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+  <rect x="208" y="79" width="34" height="26" rx="3" fill="#fbe6d3" stroke="#d9772b" stroke-width="1.2"/>
+  <rect x="248" y="79" width="34" height="26" rx="3" fill="#fbe6d3" stroke="#d9772b" stroke-width="1.2"/>
+  <rect x="288" y="79" width="34" height="26" rx="3" fill="#fbe6d3" stroke="#d9772b" stroke-width="1.2"/>
+  <rect x="328" y="79" width="44" height="26" rx="3" fill="#ffffff" stroke="#8a8f98" stroke-width="1.2" stroke-dasharray="3 2"/>
+  <text x="350" y="97" text-anchor="middle" font-size="11" fill="#8a8f98">none</text>
+  <text x="225" y="97" text-anchor="middle" font-size="11">Tile</text>
+  <text x="265" y="97" text-anchor="middle" font-size="11">Tile</text>
+  <text x="305" y="97" text-anchor="middle" font-size="11">Tile</text>
+  <line x1="150" y1="92" x2="198" y2="92" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="174" y="84" text-anchor="middle" font-size="11" fill="#8a8f98">send</text>
+
+  <!-- workers -->
+  <g>
+    <rect x="450" y="34" width="120" height="36" rx="6" fill="#fbe6d3" stroke="#d9772b" stroke-width="1.5"/>
+    <text x="510" y="57" text-anchor="middle" font-size="13">worker 0</text>
+    <rect x="450" y="80" width="120" height="36" rx="6" fill="#fbe6d3" stroke="#d9772b" stroke-width="1.5"/>
+    <text x="510" y="103" text-anchor="middle" font-size="13">worker 1</text>
+    <rect x="450" y="126" width="120" height="36" rx="6" fill="#fbe6d3" stroke="#d9772b" stroke-width="1.5"/>
+    <text x="510" y="149" text-anchor="middle" font-size="13">worker 2</text>
+    <text x="510" y="182" text-anchor="middle" font-size="16" fill="#8a8f98">...</text>
+  </g>
+  <line x1="380" y1="86" x2="448" y2="54" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="380" y1="92" x2="448" y2="98" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="380" y1="98" x2="448" y2="142" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="418" y="60" text-anchor="middle" font-size="11" fill="#8a8f98">recv</text>
+
+  <text x="640" y="88" text-anchor="middle" font-size="12">each works out</text>
+  <text x="640" y="104" text-anchor="middle" font-size="12">its tile's colours</text>
+  <text x="640" y="120" text-anchor="middle" font-size="12">in an array</text>
+  <text x="640" y="136" text-anchor="middle" font-size="12">of its own</text>
+
+  <!-- results channel -->
+  <text x="290" y="262" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="13">results</text>
+  <rect x="200" y="200" width="180" height="40" rx="6" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+  <rect x="290" y="207" width="38" height="26" rx="3" fill="#dcefe3" stroke="#3a8f5c" stroke-width="1.2"/>
+  <rect x="334" y="207" width="38" height="26" rx="3" fill="#dcefe3" stroke="#3a8f5c" stroke-width="1.2"/>
+  <text x="309" y="225" text-anchor="middle" font-size="11">Done</text>
+  <text x="353" y="225" text-anchor="middle" font-size="11">Done</text>
+  <path d="M510,196 C510,224 450,220 384,220" fill="none" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="470" y="238" text-anchor="middle" font-size="11" fill="#8a8f98">send</text>
+  <line x1="200" y1="220" x2="152" y2="220" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="176" y="212" text-anchor="middle" font-size="11" fill="#8a8f98">recv</text>
+</svg>

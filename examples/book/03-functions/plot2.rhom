@@ -1,0 +1,67 @@
+// The plot, made useful: curves without gaps, axes, colours and a range
+// you can choose, all through named arguments with defaults.
+//
+//     rhom plot2.rhom           writes plot2.png
+
+let paper = vec3(0.98, 0.97, 0.94)
+let grey  = vec3(0.75, 0.75, 0.75)
+let blue  = vec3(0.18, 0.44, 0.71)
+let red   = vec3(0.85, 0.35, 0.25)
+let green = vec3(0.23, 0.56, 0.36)
+
+fn fill(img, colour) {
+    for y in 0..img.height {
+        for x in 0..img.width {
+            img[x, y] = colour
+        }
+    }
+}
+
+/// Colour the pixels of column px from row a to row b, whichever is higher.
+fn column(img, px, a, b, colour) {
+    let top = max(min(a, b), 0)
+    let bottom = min(max(a, b), img.height - 1)
+    for py in top..=bottom {
+        img[px, py] = colour
+    }
+}
+
+/// Draw f. `span` is how much of x the picture's width shows, and `high`
+/// how much of y its height shows; the origin is in the middle.
+fn plot(img, f, colour = blue, span = 8.0, high = 4.0) {
+    // the row of the picture where a value y belongs
+    let row = fn(y) { int((0.5 - y / high) * img.height) }
+
+    var last = row(f(-span / 2))
+    for px in 0..img.width {
+        let x = (px / float(img.width) - 0.5) * span
+        let py = row(f(x))
+        // join this column's point to the last one, so steep parts have no gaps
+        if abs(py - last) < img.height {
+            column(img, px, last, py, colour)
+        }
+        last = py
+    }
+}
+
+fn axes(img) {
+    plot(img, fn(x) { 0.0 }, colour: grey)
+    for py in 0..img.height {
+        img[img.width / 2, py] = grey
+    }
+}
+
+/// A sine wave with k whole waves where sin has one.
+fn wave(k) {
+    fn(x) { sin(k * x) }
+}
+
+fn main() {
+    let img = image(480, 240)
+    fill(img, paper)
+    axes(img)
+    plot(img, wave(1))
+    plot(img, wave(3), colour: red)
+    plot(img, fn(x) { x * x - 1 }, colour: green)
+    img.save("plot2.png")
+}

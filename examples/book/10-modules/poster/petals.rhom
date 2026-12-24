@@ -1,0 +1,35 @@
+// petals: a module of the program itself, in the file beside poster.rhom.
+
+import sketch { Canvas, around }
+import sketch.shapes { Shape, Disc, Group, draw }
+import sketch.colour { hue, shade, gold }
+
+pub struct Flower {
+    at: vec2
+    petals: int = 8
+    size: float = 0.25
+    /// where its colour is on the colour circle
+    turns: float = 0.0
+}
+
+/// The flower as a Shape: a ring of discs, and one in the middle.
+pub fn shape(f: Flower) -> Shape {
+    var parts: [Shape] = []
+    for i in 0..f.petals {
+        let at = around(f.at, f.size * 0.6, i / float(f.petals))
+        parts.push(Disc(at, petal_size(f), hue(f.turns)))
+    }
+    parts.push(Disc(f.at, f.size * 0.35, shade(gold, 0.95)))
+    Group(parts)
+}
+
+/// A flower has a draw of its own. It joins the `draw` that came from
+/// sketch.shapes, so `c.draw(x)` works for shapes and flowers alike.
+fn draw(c: Canvas, f: Flower) {
+    c.draw(f.shape())
+}
+
+/// Petals just touch their neighbours, however many there are.
+fn petal_size(f: Flower) -> float {
+    f.size * 0.6 * sin(PI / f.petals) * 1.15
+}

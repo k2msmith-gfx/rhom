@@ -1,0 +1,106 @@
+// Formulas as data. An Expr is a tree; `eval` works one out, `show` writes
+// it down, and `slope` differentiates it by the rules of calculus. The
+// canvas plots a formula and its slope.
+//
+//     rhom expr.rhom            writes expr.png
+
+import canvas { Canvas, Pen, canvas, line, save }
+
+enum Expr {
+    Num(value: float)
+    X
+    Add(left: Expr, right: Expr)
+    Mul(left: Expr, right: Expr)
+    Sin(of: Expr)
+    Cos(of: Expr)
+}
+
+/// The value of e where x is the given number.
+fn eval(e: Expr, x: float) -> float {
+    match e {
+        Num(v) => v
+        X => x
+        Add(l, r) => eval(l, x) + eval(r, x)
+        Mul(l, r) => eval(l, x) * eval(r, x)
+        Sin(a) => sin(eval(a, x))
+        Cos(a) => cos(eval(a, x))
+    }
+}
+
+/// e as you would write it.
+fn show(e: Expr) -> str {
+    match e {
+        Num(v) => str(v)
+        X => "x"
+        Add(l, r) => "({show(l)} + {show(r)})"
+        Mul(l, r) => "{show(l)} * {show(r)}"
+        Sin(a) => "sin({show(a)})"
+        Cos(a) => "cos({show(a)})"
+    }
+}
+
+/// The formula for the slope of e: its derivative.
+fn slope(e: Expr) -> Expr {
+    match e {
+        Num(_) => Num(0)
+        X => Num(1)
+        Add(l, r) => Add(slope(l), slope(r))
+        Mul(l, r) => Add(Mul(slope(l), r), Mul(l, slope(r)))
+        Sin(a) => Mul(Cos(a), slope(a))
+        Cos(a) => Mul(Mul(Num(-1), Sin(a)), slope(a))
+    }
+}
+
+/// e with the pointless parts taken out: 0 + a, 1 * a, 0 * a, 2 * 3.
+fn tidy(e: Expr) -> Expr {
+    match e {
+        Add(l, r) => match (tidy(l), tidy(r)) {
+            (Num(a), Num(b)) => Num(a + b)
+            (Num(0.0), b) => b
+            (a, Num(0.0)) => a
+            (a, b) => Add(a, b)
+        }
+        Mul(l, r) => match (tidy(l), tidy(r)) {
+            (Num(a), Num(b)) => Num(a * b)
+            (Num(0.0), _) => Num(0)
+            (_, Num(0.0)) => Num(0)
+            (Num(1.0), b) => b
+            (a, Num(1.0)) => a
+            (a, b) => Mul(a, b)
+        }
+        Sin(a) => Sin(tidy(a))
+        Cos(a) => Cos(tidy(a))
+        _ => e
+    }
+}
+
+/// Plot e for x from -4 to 4.
+fn plot(c: Canvas, e: Expr, pen: Pen) {
+    let steps = 200
+    var last = vec2(-4, eval(e, -4.0))
+    for i in 1..=steps {
+        let x = -4 + 8.0 * i / steps
+        let p = vec2(x, eval(e, x))
+        c.line(last * 0.5, p * 0.5, pen)        // 2 units of x to 1 of canvas
+        last = p
+    }
+}
+
+fn main() {
+    // sin(2 * x) + 0.25 * x
+    let f = Add(Sin(Mul(Num(2), X)), Mul(Num(0.25), X))
+    let raw = slope(f)
+    let df = tidy(raw)
+    print("f(x)  = {show(f)}")
+    print("slope = {show(raw)}")
+    print("tidy  = {show(df)}")
+    print("f(1) = {eval(f, 1.0):.4}, slope there = {eval(df, 1.0):.4}")
+
+    let c = canvas(480, 240)
+    let grey = Pen(vec3(0.75, 0.75, 0.75), 0.006)
+    c.line(vec2(-2, 0), vec2(2, 0), grey)
+    c.line(vec2(0, -1), vec2(0, 1), grey)
+    c.plot(f, Pen(vec3(0.18, 0.44, 0.71), 0.015))
+    c.plot(df, Pen(vec3(0.85, 0.35, 0.25), 0.008))
+    c.save("expr.png")
+}

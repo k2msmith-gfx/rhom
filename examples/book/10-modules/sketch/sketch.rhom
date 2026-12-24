@@ -1,0 +1,101 @@
+// sketch: a canvas to draw on, in units of your own.
+//
+// This is the main file of the package `sketch`: `import sketch` loads it.
+// The picture is 2 units high, (0, 0) is its middle and y grows upwards.
+
+pub struct Canvas {
+    img
+    /// pixels to a unit
+    scale: float
+}
+
+/// A canvas of w by h pixels, filled with one colour.
+pub fn canvas(w: int, h: int, ground = vec3(0.98, 0.97, 0.94)) -> Canvas {
+    let img = image(w, h)
+    for y in 0..h {
+        for x in 0..w {
+            img[x, y] = ground
+        }
+    }
+    Canvas(img, h / 2.0)
+}
+
+/// Where the point p of the drawing is in the picture, in pixels.
+pub fn to_pixel(c: Canvas, p: vec2) -> vec2 {
+    vec2(c.img.width / 2.0 + p.x * c.scale, c.img.height / 2.0 - p.y * c.scale)
+}
+
+/// Lay a colour over the pixel (x, y): `cover` is how much of the pixel
+/// it hides, from 0 (none) to 1 (all of it). Off the picture, nothing.
+fn paint(c: Canvas, x: int, y: int, colour: vec3, cover: float) {
+    if x < 0 || y < 0 || x >= c.img.width || y >= c.img.height { return }
+    if cover <= 0 { return }
+    c.img[x, y] = mix(c.img[x, y].rgb, colour, min(cover, 1.0))
+}
+
+/// A filled circle.
+pub fn disc(c: Canvas, centre: vec2, radius: float, colour: vec3) {
+    let m = to_pixel(c, centre)
+    let r = radius * c.scale
+    for y in int(m.y - r - 1)..=int(m.y + r + 1) {
+        for x in int(m.x - r - 1)..=int(m.x + r + 1) {
+            // how far the middle of this pixel is inside the edge
+            let inside = r - length(vec2(x + 0.5, y + 0.5) - m)
+            paint(c, x, y, colour, inside + 0.5)
+        }
+    }
+}
+
+pub fn save(c: Canvas, path: str) {
+    c.img.save(path)
+}
+
+pub struct Pen {
+    colour: vec3 = vec3(0.13, 0.15, 0.18)
+    width: float = 0.01
+}
+
+/// How far the point p is from the nearest point of the line from a to b.
+fn distance_to_line(p: vec2, a: vec2, b: vec2) -> float {
+    let along = b - a
+    // how far along the line the nearest point is: 0 at a, 1 at b
+    let t = clamp(dot(p - a, along) / dot(along, along), 0.0, 1.0)
+    length(p - (a + along * t))
+}
+
+/// A straight line from a to b, with round ends.
+pub fn line(c: Canvas, a: vec2, b: vec2, pen: Pen = Pen()) {
+    let pa = to_pixel(c, a)
+    let pb = to_pixel(c, b)
+    let half = pen.width * c.scale / 2
+    let lo = min(pa, pb) - vec2(half + 1, half + 1)
+    let hi = max(pa, pb) + vec2(half + 1, half + 1)
+    for y in int(lo.y)..=int(hi.y) {
+        for x in int(lo.x)..=int(hi.x) {
+            let d = distance_to_line(vec2(x + 0.5, y + 0.5), pa, pb)
+            paint(c, x, y, pen.colour, half - d + 0.5)
+        }
+    }
+}
+
+/// Lines through all the points in turn, and back to the first.
+pub fn outline(c: Canvas, points: [vec2], pen: Pen = Pen()) {
+    for i in 0..points.len {
+        c.line(points[i], points[(i + 1) % points.len], pen)
+    }
+}
+
+/// The point at an angle round a circle; angle 0 is straight up, and
+/// angles are in turns: 0.25 is a quarter of the way round, clockwise.
+pub fn around(centre: vec2, radius: float, turns: float) -> vec2 {
+    centre + vec2(sin(turns * TAU), cos(turns * TAU)) * radius
+}
+
+/// The corners of a regular shape with n sides.
+pub fn polygon(centre: vec2, radius: float, n: int) -> [vec2] {
+    var corners: [vec2] = []
+    for i in 0..n {
+        corners.push(around(centre, radius, i / float(n)))
+    }
+    corners
+}

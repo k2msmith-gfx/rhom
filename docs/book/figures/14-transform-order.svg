@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="300" viewBox="0 0 720 300" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#22272e">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#22272e"/>
+    </marker>
+    <g id="axes">
+      <line x1="-70" y1="0" x2="70" y2="0" stroke="#8a8f98" stroke-width="1"/>
+      <line x1="0" y1="-70" x2="0" y2="70" stroke="#8a8f98" stroke-width="1"/>
+    </g>
+  </defs>
+  <rect width="720" height="300" fill="#fbfaf7"/>
+
+  <text x="24" y="30" font-family="Menlo, Consolas, monospace" font-size="13">move * turn * scale</text>
+  <text x="182" y="30" font-size="13">reads right to left: the scale reaches the square first.</text>
+
+  <g transform="translate(100 130)">
+    <use href="#axes"/>
+    <rect x="-30" y="-30" width="60" height="60" fill="#ffffff" stroke="#8a8f98" stroke-width="1.5" stroke-dasharray="4 3"/>
+    <rect x="-15" y="-15" width="30" height="30" fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5"/>
+    <text x="0" y="96" text-anchor="middle" font-weight="bold">1. scale</text>
+  </g>
+  <line x1="178" y1="130" x2="202" y2="130" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <g transform="translate(280 130)">
+    <use href="#axes"/>
+    <rect x="-15" y="-15" width="30" height="30" fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5" transform="rotate(-30)"/>
+    <text x="0" y="96" text-anchor="middle" font-weight="bold">2. turn</text>
+  </g>
+  <line x1="358" y1="130" x2="382" y2="130" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <g transform="translate(460 130)">
+    <use href="#axes"/>
+    <rect x="-15" y="-15" width="30" height="30" fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5" transform="translate(45 0) rotate(-30)"/>
+    <text x="0" y="96" text-anchor="middle" font-weight="bold">3. move</text>
+    <text x="0" y="114" text-anchor="middle" font-size="12" fill="#3a8f5c">turns on the spot, at its place</text>
+  </g>
+
+  <line x1="556" y1="56" x2="556" y2="250" stroke="#8a8f98" stroke-width="1" stroke-dasharray="4 4"/>
+
+  <g transform="translate(636 130)">
+    <use href="#axes"/>
+    <path d="M45,0 A45,45 0 0 0 38.97,-22.5" fill="none" stroke="#d9772b" stroke-width="1" stroke-dasharray="3 3"/>
+    <rect x="-15" y="-15" width="30" height="30" fill="#fbe6d3" stroke="#d9772b" stroke-width="1.5" transform="rotate(-30) translate(45 0)"/>
+    <text x="0" y="96" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="12">turn * move * scale</text>
+    <text x="0" y="114" text-anchor="middle" font-size="12" fill="#d9772b">moved first: it swings</text>
+    <text x="0" y="130" text-anchor="middle" font-size="12" fill="#d9772b">around the middle</text>
+  </g>
+  <text x="280" y="284" text-anchor="middle" font-size="12" fill="#8a8f98">Each step works about the origin, which is why the order matters.</text>
+</svg>

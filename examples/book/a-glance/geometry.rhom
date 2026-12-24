@@ -1,0 +1,12 @@
+// A module is a file. `pub` marks what other files may use.
+
+pub struct Size { w: float, h: float }
+
+/// The area of a size.
+pub fn area(s: Size) -> float { s.w * s.h }
+
+pub let unit = 1.0
+
+pub macro twice(e) { quote { $e + $e } }
+
+fn helper() { "private to this file" }

@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="290" viewBox="0 0 720 290" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#22272e">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#22272e"/>
+    </marker>
+  </defs>
+  <rect width="720" height="290" fill="#fbfaf7"/>
+
+  <!-- mesh -->
+  <rect x="16" y="70" width="112" height="110" rx="6" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+  <text x="72" y="60" text-anchor="middle" font-weight="bold">Mesh</text>
+  <g font-family="Menlo, Consolas, monospace" font-size="12">
+    <text x="28" y="96">0.0  0.7  0</text>
+    <text x="28" y="114">-0.6 -0.5 0</text>
+    <text x="28" y="132">0.6 -0.5  0</text>
+  </g>
+  <text x="72" y="164" text-anchor="middle" font-size="12" fill="#8a8f98">rows of numbers</text>
+  <line x1="128" y1="125" x2="154" y2="125" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <!-- vertex shader -->
+  <rect x="156" y="70" width="120" height="110" rx="6" fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5"/>
+  <text x="216" y="60" text-anchor="middle" font-weight="bold">Vertex shader</text>
+  <text x="216" y="100" text-anchor="middle" font-size="12">your WGSL, once</text>
+  <text x="216" y="117" text-anchor="middle" font-size="12">for each corner:</text>
+  <text x="216" y="142" text-anchor="middle" font-size="12">where does it go</text>
+  <text x="216" y="159" text-anchor="middle" font-size="12">on the screen?</text>
+  <line x1="276" y1="125" x2="302" y2="125" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <!-- rasteriser -->
+  <rect x="304" y="70" width="120" height="110" rx="6" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+  <text x="364" y="60" text-anchor="middle" font-weight="bold">Rasteriser</text>
+  <polygon points="364,84 328,146 400,146" fill="none" stroke="#8a8f98" stroke-width="1"/>
+  <g fill="#d9772b">
+    <rect x="358" y="96" width="10" height="10"/>
+    <rect x="352" y="108" width="10" height="10"/><rect x="364" y="108" width="10" height="10"/>
+    <rect x="346" y="120" width="10" height="10"/><rect x="358" y="120" width="10" height="10"/><rect x="370" y="120" width="10" height="10"/>
+    <rect x="340" y="132" width="10" height="10"/><rect x="352" y="132" width="10" height="10"/><rect x="364" y="132" width="10" height="10"/><rect x="376" y="132" width="10" height="10"/>
+  </g>
+  <text x="364" y="168" text-anchor="middle" font-size="12" fill="#8a8f98">which pixels?</text>
+  <line x1="424" y1="125" x2="450" y2="125" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <!-- fragment shader -->
+  <rect x="452" y="70" width="120" height="110" rx="6" fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5"/>
+  <text x="512" y="60" text-anchor="middle" font-weight="bold">Fragment shader</text>
+  <text x="512" y="100" text-anchor="middle" font-size="12">your WGSL, once</text>
+  <text x="512" y="117" text-anchor="middle" font-size="12">for each pixel:</text>
+  <text x="512" y="142" text-anchor="middle" font-size="12">what colour</text>
+  <text x="512" y="159" text-anchor="middle" font-size="12">is it?</text>
+  <line x1="572" y1="125" x2="598" y2="125" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <!-- picture -->
+  <rect x="600" y="70" width="104" height="110" rx="6" fill="#dcefe3" stroke="#3a8f5c" stroke-width="1.5"/>
+  <text x="652" y="60" text-anchor="middle" font-weight="bold">Picture</text>
+  <rect x="616" y="90" width="72" height="54" fill="#22272e"/>
+  <polygon points="652,98 630,136 674,136" fill="#d9772b"/>
+  <text x="652" y="166" text-anchor="middle" font-size="12">the window</text>
+
+  <!-- uniforms -->
+  <rect x="236" y="212" width="256" height="40" rx="6" fill="#fbe6d3" stroke="#d9772b" stroke-width="1.5"/>
+  <text x="364" y="237" text-anchor="middle">Uniforms: a matrix, a colour, the time</text>
+  <line x1="290" y1="212" x2="230" y2="182" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="440" y1="212" x2="500" y2="182" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="364" y="274" text-anchor="middle" font-size="12" fill="#8a8f98">set by your Rhom code for each picture, and read by both shaders</text>
+  <text x="16" y="28" font-size="13" fill="#8a8f98">A pipeline is the two shaders made ready, with the shape of a vertex. One draw sends a mesh through it.</text>
+</svg>

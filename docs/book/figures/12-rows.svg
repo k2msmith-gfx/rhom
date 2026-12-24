@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="330" viewBox="0 0 720 330" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#22272e">
+  <rect width="720" height="330" fill="#fbfaf7"/>
+
+  <!-- bands -->
+  <text x="180" y="28" text-anchor="middle" font-weight="bold">In bands: 4 threads</text>
+  <g stroke="#22272e" stroke-width="1.5">
+    <rect x="60" y="44" width="240" height="40" fill="#dbe8f6"/>
+    <rect x="60" y="84" width="240" height="40" fill="#fbe6d3"/>
+    <rect x="60" y="124" width="240" height="40" fill="#dcefe3"/>
+    <rect x="60" y="164" width="240" height="40" fill="#ffffff"/>
+  </g>
+  <!-- the set, roughly -->
+  <path d="M252,124 c0,-30 -24,-52 -54,-48 c-18,3 -30,18 -32,32 c-6,-10 -30,-14 -36,2 c-3,8 -3,20 0,28 c6,16 30,12 36,2 c2,14 14,29 32,32 c30,4 54,-18 54,-48 z" fill="#22272e" opacity="0.85"/>
+  <g font-size="12">
+    <text x="52" y="68" text-anchor="end">thread 0</text>
+    <text x="52" y="108" text-anchor="end">1</text>
+    <text x="52" y="148" text-anchor="end">2</text>
+    <text x="52" y="188" text-anchor="end">3</text>
+  </g>
+  <text x="180" y="228" text-anchor="middle" font-size="12">How long each thread works:</text>
+  <g>
+    <rect x="60" y="240" width="52" height="14" fill="#dbe8f6" stroke="#22272e"/>
+    <rect x="60" y="258" width="240" height="14" fill="#fbe6d3" stroke="#22272e"/>
+    <rect x="60" y="276" width="240" height="14" fill="#dcefe3" stroke="#22272e"/>
+    <rect x="60" y="294" width="52" height="14" fill="#ffffff" stroke="#22272e"/>
+  </g>
+  <text x="120" y="252" font-size="11" fill="#8a8f98">done early, then idle</text>
+  <text x="120" y="306" font-size="11" fill="#8a8f98">done early, then idle</text>
+
+  <line x1="360" y1="16" x2="360" y2="316" stroke="#8a8f98" stroke-width="1" stroke-dasharray="4 4"/>
+
+  <!-- in turn -->
+  <text x="540" y="28" text-anchor="middle" font-weight="bold">Row by row in turn: 4 threads</text>
+  <g stroke="#22272e" stroke-width="0.6">
+    <rect x="420" y="44" width="240" height="10" fill="#dbe8f6"/>
+    <rect x="420" y="54" width="240" height="10" fill="#fbe6d3"/>
+    <rect x="420" y="64" width="240" height="10" fill="#dcefe3"/>
+    <rect x="420" y="74" width="240" height="10" fill="#ffffff"/>
+    <rect x="420" y="84" width="240" height="10" fill="#dbe8f6"/>
+    <rect x="420" y="94" width="240" height="10" fill="#fbe6d3"/>
+    <rect x="420" y="104" width="240" height="10" fill="#dcefe3"/>
+    <rect x="420" y="114" width="240" height="10" fill="#ffffff"/>
+    <rect x="420" y="124" width="240" height="10" fill="#dbe8f6"/>
+    <rect x="420" y="134" width="240" height="10" fill="#fbe6d3"/>
+    <rect x="420" y="144" width="240" height="10" fill="#dcefe3"/>
+    <rect x="420" y="154" width="240" height="10" fill="#ffffff"/>
+    <rect x="420" y="164" width="240" height="10" fill="#dbe8f6"/>
+    <rect x="420" y="174" width="240" height="10" fill="#fbe6d3"/>
+    <rect x="420" y="184" width="240" height="10" fill="#dcefe3"/>
+    <rect x="420" y="194" width="240" height="10" fill="#ffffff"/>
+  </g>
+  <rect x="420" y="44" width="240" height="160" fill="none" stroke="#22272e" stroke-width="1.5"/>
+  <path d="M612,124 c0,-30 -24,-52 -54,-48 c-18,3 -30,18 -32,32 c-6,-10 -30,-14 -36,2 c-3,8 -3,20 0,28 c6,16 30,12 36,2 c2,14 14,29 32,32 c30,4 54,-18 54,-48 z" fill="#22272e" opacity="0.85"/>
+  <text x="540" y="228" text-anchor="middle" font-size="12">How long each thread works:</text>
+  <g>
+    <rect x="420" y="240" width="150" height="14" fill="#dbe8f6" stroke="#22272e"/>
+    <rect x="420" y="258" width="146" height="14" fill="#fbe6d3" stroke="#22272e"/>
+    <rect x="420" y="276" width="146" height="14" fill="#dcefe3" stroke="#22272e"/>
+    <rect x="420" y="294" width="150" height="14" fill="#ffffff" stroke="#22272e"/>
+  </g>
+  <text x="580" y="279" font-size="11" fill="#8a8f98">all busy to the end</text>
+</svg>

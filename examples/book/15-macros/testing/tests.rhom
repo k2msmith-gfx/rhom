@@ -1,0 +1,70 @@
+// A small test framework made of macros: `test!` and `expect!`.
+// Used by shapes_test.rhom, beside this file.
+
+var passed = 0
+var failed = 0
+var current = ""
+
+// Private: only this module can call them by name, yet the code that
+// `test!` and `expect!` make may call them from anywhere.
+fn begin(name) {
+    current = name
+}
+
+fn note(ok, text, detail) {
+    if ok {
+        passed += 1
+    } else {
+        failed += 1
+        print("FAIL {current}: {text}{detail}")
+    }
+}
+
+fn holds(op, l, r) {
+    match op {
+        "==" => l == r
+        "!=" => l != r
+        "<" => l < r
+        "<=" => l <= r
+        ">" => l > r
+        _ => l >= r
+    }
+}
+
+fn is_comparison(op) {
+    ["==", "!=", "<", "<=", ">", ">="] |> filter(fn(o) { o == op }) |> len > 0
+}
+
+/// A named group of expectations. An error inside it is a failure of the
+/// test, not the end of the run.
+pub macro test(name, body) {
+    if kind(name) != "str" {
+        fail(name, "test! needs its name as text, as in test!(\"area\")")
+    }
+    quote {
+        begin($name)
+        try $body catch e {
+            note(false, "stopped by an error", ": " ++ e.message)
+        }
+    }
+}
+
+/// `expect!(a == b)` counts a pass or prints the code and both values.
+pub macro expect(e) {
+    let text = source(e)
+    if kind(e) == "binary" && is_comparison(name(e)) {
+        let sides = parts(e)
+        return quote {
+            let l = $(sides[0])
+            let r = $(sides[1])
+            note(holds($(name(e)), l, r), $text, " (left {l}, right {r})")
+        }
+    }
+    quote { note($e, $text, "") }
+}
+
+/// Print the totals; true if nothing failed.
+pub fn report() -> bool {
+    print("{passed} passed, {failed} failed")
+    failed == 0
+}

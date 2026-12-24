@@ -1,0 +1,30 @@
+// Dispatch looks at every argument, not only the first.
+//
+//     rhom examples/book/07-methods/shapes.rhom
+
+enum Shape {
+    Circle(r: float)
+    Rect(w: float, h: float)
+}
+
+// One definition for each kind, in place of one function with a `match`.
+fn area(c: Circle) -> float { PI * c.r * c.r }
+fn area(r: Rect) -> float { r.w * r.h }
+
+// Which test to use depends on both shapes.
+fn overlap(a: Circle, b: Circle) { "compare the distance with the two radii" }
+fn overlap(a: Circle, b: Rect) { "clamp the centre to the rect" }
+fn overlap(a: Rect, b: Circle) { overlap(b, a) }
+fn overlap(a: Rect, b: Rect) { "compare the edges" }
+
+fn main() {
+    let shapes = [Circle(1), Rect(2, 3)]
+    for s in shapes {
+        print("{s} has area {s.area():.2}")
+    }
+    for a in shapes {
+        for b in shapes {
+            print("{a} and {b}: {overlap(a, b)}")
+        }
+    }
+}

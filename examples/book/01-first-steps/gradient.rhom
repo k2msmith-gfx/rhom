@@ -1,0 +1,16 @@
+// A first picture: every pixel gets a colour worked out from where it is.
+//
+//     rhom gradient.rhom        writes gradient.png
+
+fn main() {
+    let img = image(480, 240)
+    for y in 0..img.height {
+        for x in 0..img.width {
+            let u = x / float(img.width)    // 0 at the left edge, 1 at the right
+            let v = y / float(img.height)   // 0 at the top, 1 at the bottom
+            img[x, y] = vec3(u, v, 0.5)
+        }
+    }
+    img.save("gradient.png")
+    print("wrote gradient.png, {img.width} by {img.height}")
+}

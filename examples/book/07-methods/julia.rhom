@@ -1,0 +1,81 @@
+// Julia sets: the same sum as the Mandelbrot set, started another way,
+// and coloured without bands.
+//
+//     rhom examples/book/07-methods/julia.rhom
+//
+// It writes julia.png in the directory it is run from.
+
+struct Complex { re: float, im: float }
+
+fn +(a: Complex, b: Complex) -> Complex { Complex(a.re + b.re, a.im + b.im) }
+fn *(a: Complex, b: Complex) -> Complex {
+    Complex(a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re)
+}
+fn length(a: Complex) -> float { sqrt(a.re * a.re + a.im * a.im) }
+
+struct View { centre: Complex, width: float }
+
+/// The complex number at pixel (x, y) of a picture `w` by `h`.
+fn point(v: View, w, h, x, y) {
+    let scale = v.width / w
+    Complex(v.centre.re + (x + 0.5 - w / 2.0) * scale,
+            v.centre.im + (y + 0.5 - h / 2.0) * scale)
+}
+
+/// Turns of z = z * z + c until z is further than 8 from 0, starting from
+/// `z`. The result is a float: the last part says how far past 8 it went,
+/// which is what takes the bands out of the colours. `limit` if it stays.
+fn escape(z: Complex, c: Complex, limit: int) -> float {
+    var z = z
+    var n = 0
+    while n < limit && length(z) <= 8 {
+        z = z * z + c
+        n += 1
+    }
+    if n == limit { return float(limit) }
+    n + 1 - log(log(length(z))) / log(2)
+}
+
+/// With one number, the Mandelbrot set's count for it: z starts at 0.
+fn escape(c: Complex, limit: int) -> float { escape(Complex(0, 0), c, limit) }
+
+fn palette(t) {
+    let phase = vec3(0.0, 0.10, 0.20)
+    vec3(0.5, 0.5, 0.5) + vec3(0.5, 0.5, 0.5) * cos((phase + vec3(t, t, t) + vec3(0.5, 0.5, 0.5)) * TAU)
+}
+
+fn colour(count, limit) {
+    if count >= limit { vec3(0, 0, 0) } else { palette(sqrt(count / limit)) }
+}
+
+/// Draw into the part of `img` that starts at (left, top) and is w by h.
+/// `count` is a function from a Complex to its escape count.
+fn draw(img, left, top, w, h, view, limit, count) {
+    for y in 0..h {
+        for x in 0..w {
+            img[left + x, top + y] = colour(count(view.point(w, h, x, y)), limit)
+        }
+    }
+}
+
+fn main() {
+    let img = image(480, 320)
+    let limit = 200
+    let view = View(Complex(0, 0), 3.2)
+    let seeds = [Complex(-0.8, 0.156), Complex(0.285, 0.01),
+                 Complex(-0.4, 0.6), Complex(-0.7269, 0.1889)]
+    let start = clock()
+    for i in 0..4 {
+        let c = seeds[i]
+        draw(img, i % 2 * 240, i / 2 * 160, 240, 160, view, limit,
+             fn(z) { escape(z, c, limit) })
+    }
+    print("four Julia sets in {clock() - start:.2} s")
+    img.save("julia.png")
+
+    // The same `draw` makes the Mandelbrot set: only the function differs.
+    let whole = image(480, 320)
+    draw(whole, 0, 0, 480, 320, View(Complex(-0.75, 0), 3.6), limit,
+         fn(c) { escape(c, limit) })
+    whole.save("mandelbrot_smooth.png")
+}

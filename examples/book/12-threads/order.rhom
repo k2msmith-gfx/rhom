@@ -1,0 +1,21 @@
+// `parallel_for` calls a function for each number, on every core at once,
+// in no particular order. `pmap` does the same for each element of an
+// array, and gives the results back in the array's order.
+//
+//     rhom examples/book/12-threads/order.rhom
+
+import fractal
+
+fn main() {
+    var order = []
+    let guard = mutex()
+    parallel_for(0, 12, fn(i) {
+        sleep(0.001 * random(1, 5))
+        lock(guard, fn() { order.push(i) })
+    })
+    print("finished in the order {order}")
+
+    let points = [0.26, 0.251, 0.2501, 0.25001, 0.3, 0.5]
+    let turns = pmap(points, fn(cr) { fractal.escape(cr, 0.0, 1000000) })
+    print(turns)
+}

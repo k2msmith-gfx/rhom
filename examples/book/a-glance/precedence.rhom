@@ -1,0 +1,20 @@
+// Appendix A: which operator binds first. Each line prints true.
+//
+//     rhom examples/book/a-glance/precedence.rhom
+
+fn main() {
+    print(2 + 3 * 4 == 2 + (3 * 4))             // * / % before + -
+    print(-2 * 3 == (-2) * 3)                   // unary - and ! first of all
+    print(1 + 2 << 1 == (1 + 2) << 1)           // + before the shifts
+    print((1 << 2 & 6) == ((1 << 2) & 6))       // shifts before &
+    print((6 & 3 ^ 1) == ((6 & 3) ^ 1))         // & before ^
+    print((6 ^ 3 | 8) == ((6 ^ 3) | 8))         // ^ before |
+    print(1 | 2 == 3)                           // | before a comparison
+    print(([1] ++ [2] |> len) == 2)             // ++ before |>
+    print("n" ++ "1" < "n" ++ "2")              // ++ before a comparison
+    print((1 < 2 == true) && (1 == 1 || false))    // < before ==
+    print([1, 2] |> len > 1)                    // |> before a comparison
+    print(1 < 2 && 2 < 3)                       // comparisons before &&
+    print(true || false && false)               // && before ||
+    print(!false && true)                       // ! before &&
+}

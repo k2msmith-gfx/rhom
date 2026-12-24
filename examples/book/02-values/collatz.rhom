@@ -1,0 +1,49 @@
+// The Collatz walk: halve an even number, triple an odd one and add 1,
+// until you reach 1. Nobody has proved that every start gets there.
+//
+//     rhom collatz.rhom
+
+/// The number after n in the walk.
+fn next(n) {
+    if n % 2 == 0 { n / 2 } else { 3 * n + 1 }
+}
+
+/// How many steps the walk from n takes, and the highest number it meets.
+fn walk(n) {
+    var steps = 0
+    var peak = n
+    var at = n
+    while at != 1 {
+        at = next(at)
+        steps += 1
+        if at > peak { peak = at }
+    }
+    (steps, peak)
+}
+
+/// The first start, from 1 up, whose walk takes more than `limit` steps.
+fn first_longer_than(limit) {
+    var n = 1
+    loop {
+        let (steps, _) = walk(n)
+        if steps > limit { break n }
+        n += 1
+    }
+}
+
+fn describe(steps) {
+    match steps {
+        0 => "is already there"
+        1 => "takes one step"
+        _ => "takes {steps} steps"
+    }
+}
+
+fn main() {
+    for n in 1..=10 {
+        let (steps, peak) = walk(n)
+        print("{n} {describe(steps)}, and climbs to {peak}")
+    }
+    let n = first_longer_than(100)
+    print("the first walk of more than 100 steps starts at {n}")
+}

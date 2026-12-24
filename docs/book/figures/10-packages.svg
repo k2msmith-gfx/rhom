@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="300" viewBox="0 0 720 300" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#22272e">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#22272e"/>
+    </marker>
+  </defs>
+  <rect width="720" height="300" fill="#fbfaf7"/>
+
+  <rect x="20" y="40" width="290" height="230" rx="6" fill="#fbe6d3" stroke="#d9772b" stroke-width="1.5"/>
+  <text x="34" y="62" font-weight="bold">package poster</text>
+  <text x="296" y="62" text-anchor="end" font-size="12" fill="#8a8f98">poster/</text>
+  <rect x="410" y="40" width="290" height="230" rx="6" fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5"/>
+  <text x="424" y="62" font-weight="bold">package sketch</text>
+  <text x="686" y="62" text-anchor="end" font-size="12" fill="#8a8f98">sketch/</text>
+
+  <g font-family="Menlo, Consolas, monospace" font-size="13" text-anchor="middle">
+    <rect x="40" y="80" width="150" height="34" rx="6" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+    <text x="115" y="102">package.rhom</text>
+    <rect x="40" y="140" width="150" height="34" rx="6" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+    <text x="115" y="162">poster.rhom</text>
+    <rect x="40" y="216" width="150" height="34" rx="6" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+    <text x="115" y="238">petals.rhom</text>
+
+    <rect x="530" y="80" width="150" height="34" rx="6" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+    <text x="605" y="102">package.rhom</text>
+    <rect x="430" y="140" width="150" height="34" rx="6" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+    <text x="505" y="162">sketch.rhom</text>
+    <rect x="530" y="190" width="150" height="34" rx="6" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+    <text x="605" y="212">shapes.rhom</text>
+    <rect x="430" y="226" width="150" height="34" rx="6" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+    <text x="505" y="248">colour.rhom</text>
+  </g>
+  <g font-size="12" fill="#8a8f98">
+    <text x="196" y="162">module poster</text>
+    <text x="196" y="238">module petals</text>
+    <text x="505" y="134" text-anchor="middle">module sketch</text>
+    <text x="686" y="184" text-anchor="end">module sketch.shapes</text>
+    <text x="590" y="248">sketch.colour</text>
+  </g>
+
+  <line x1="190" y1="97" x2="526" y2="97" stroke="#d9772b" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+  <text x="360" y="90" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="12" fill="#d9772b">needs: ["../sketch"]</text>
+
+  <g stroke="#22272e" stroke-width="1.5" fill="none">
+    <line x1="115" y1="174" x2="115" y2="214" marker-end="url(#arrow)"/>
+    <path d="M190,150 L428,150" marker-end="url(#arrow)"/>
+    <path d="M190,166 C330,166 400,205 528,205" marker-end="url(#arrow)"/>
+    <path d="M190,230 C300,230 330,243 428,243" marker-end="url(#arrow)"/>
+    <line x1="560" y1="190" x2="540" y2="176" marker-end="url(#arrow)"/>
+  </g>
+  <text x="360" y="290" text-anchor="middle" font-size="12" fill="#8a8f98">A solid arrow is an import. A file is a module; a directory with package.rhom is a package.</text>
+</svg>

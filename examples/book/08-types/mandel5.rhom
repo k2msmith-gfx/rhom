@@ -1,0 +1,54 @@
+// Step 5: a vec2 as the complex number. A vec2 is two 32-bit floats side
+// by side, so this is the shortest version, and the least exact.
+//
+//     rhom examples/book/08-types/mandel5.rhom
+//
+// It writes mandel5.png in the directory it is run from.
+
+struct View { centre: vec2, width: float }
+
+/// z * z for a complex number kept as a vec2: x is re and y is im.
+fn square(z: vec2) -> vec2 { vec2(z.x * z.x - z.y * z.y, 2.0 * z.x * z.y) }
+
+fn escape(c: vec2, limit: int) -> int {
+    var z = vec2(0, 0)
+    var n = 0
+    while n < limit && dot(z, z) <= 4.0 {
+        z = square(z) + c
+        n += 1
+    }
+    n
+}
+
+fn palette(t: float) -> vec3 {
+    let phase = vec3(0.0, 0.10, 0.20)
+    vec3(0.5, 0.5, 0.5) + vec3(0.5, 0.5, 0.5) * cos((phase + vec3(t, t, t) + vec3(0.5, 0.5, 0.5)) * TAU)
+}
+
+fn colours(limit: int) -> [vec3] {
+    var table = [vec3](limit + 1, vec3(0, 0, 0))
+    for n in 0..limit {
+        table[n] = palette(sqrt(float(n) / limit))
+    }
+    table
+}
+
+fn draw(img: image, view: View, limit: int) {
+    let table = colours(limit)
+    let scale = view.width / img.width
+    let half = vec2(img.width, img.height) / 2.0
+    for y in 0..img.height {
+        for x in 0..img.width {
+            let c = view.centre + (vec2(x + 0.5, y + 0.5) - half) * scale
+            img[x, y] = table[escape(c, limit)]
+        }
+    }
+}
+
+fn main() {
+    let img = image(480, 320)
+    let start = clock()
+    draw(img, View(vec2(-0.75, 0), 3.6), 100)
+    print("drawn in {clock() - start:.3} s")
+    img.save("mandel5.png")
+}

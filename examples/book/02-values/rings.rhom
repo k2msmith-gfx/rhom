@@ -1,0 +1,27 @@
+// Rings round the middle of the picture: the checker's loops, with the
+// band worked out from a distance and the colour chosen by `match`.
+//
+//     rhom rings.rhom           writes rings.png
+
+let width = 24.0        // how wide a ring is, in pixels
+
+fn colour(band) {
+    match band % 4 {
+        0 => vec3(0.15, 0.20, 0.30)
+        1 => vec3(0.85, 0.35, 0.25)
+        2 => vec3(0.95, 0.75, 0.35)
+        _ => vec3(0.90, 0.88, 0.80)
+    }
+}
+
+fn main() {
+    let img = image(480, 240)
+    let centre = vec2(img.width / 2, img.height / 2)
+    for y in 0..img.height {
+        for x in 0..img.width {
+            let d = length(vec2(x, y) - centre)
+            img[x, y] = colour(int(d / width))
+        }
+    }
+    img.save("rings.png")
+}

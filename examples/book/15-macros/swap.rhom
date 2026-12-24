@@ -1,0 +1,41 @@
+// A macro can look at the code it is given, and refuse it with an error
+// that points at the caller's line.
+//
+//     rhom examples/book/15-macros/swap.rhom
+
+macro swap(a, b) {
+    if kind(a) != "name" {
+        fail(a, "swap! needs two variable names, and this is not one")
+    }
+    if kind(b) != "name" {
+        fail(b, "swap! needs two variable names, and this is not one")
+    }
+    quote {
+        let t = $a
+        $a = $b
+        $b = t
+    }
+}
+
+// What the tree-reading functions say about a piece of code.
+macro describe(e) {
+    let inside = parts(e) |> map(source)
+    print("{source(e)}: a {kind(e)} named {name(e)}, parts {inside}")
+    quote { none }
+}
+
+fn main() {
+    var low = 9
+    var high = 4
+    var t = "untouched"
+    if low > high { swap!(low, high) }
+    print("{low} to {high}, t is {t}")
+
+    describe!(low)
+    describe!(low + high * 2)
+    describe!(max(low, 10))
+    describe!("text")
+
+    // Take the comment marks off the next line to see the error.
+    // swap!(low, high + 1)
+}

@@ -1,0 +1,114 @@
+// window: the flock in a window, drawn by the graphics card.
+
+import gpu
+import math
+import boids { Boid, Thing, Food, Hawk, scatter, step, order, set_world }
+import picture { colour_of }
+import tools { measure! }
+
+struct Scene { transform: mat4, tint: vec4 }
+
+let shader = """
+    struct Scene {
+        transform: mat4x4f,
+        tint: vec4f,
+    }
+    @group(0) @binding(0) var<uniform> scene: Scene;
+
+    @vertex fn vertex(@location(0) at: vec2f) -> @builtin(position) vec4f {
+        return scene.transform * vec4f(at, 0.0, 1.0);
+    }
+
+    @fragment fn fragment() -> @location(0) vec4f {
+        return scene.tint;
+    }
+    """
+
+// A dart that points along +x, about 1 long.
+let dart = [0.6, 0.0,   -0.4, 0.3,   -0.2, 0.0,
+            0.6, 0.0,   -0.2, 0.0,   -0.4, -0.3]
+
+/// How many boids fly. Change it and press R.
+pub var count = 300
+
+/// How big a boid is drawn.
+pub var size = 0.05
+
+var paused = false
+
+/// Where the mouse is, in the world's units.
+fn pointer() -> vec2 {
+    let m = gpu.mouse()
+    let h = gpu.height() / 2.0
+    vec2((m.x - gpu.width() / 2.0) / h, (h - m.y) / h)
+}
+
+/// What the mouse buttons put in the world.
+fn things() -> [Thing] {
+    var all: [Thing] = []
+    if gpu.button(1) { all.push(Food(pointer())) }
+    if gpu.button(3) { all.push(Hawk(pointer())) }
+    all
+}
+
+/// Where and which way a boid is drawn: scale, then turn, then move.
+fn place(b: Boid, view: mat4) -> mat4 {
+    view * math.from_translation(vec3(b.at, 0))
+         * math.from_rotation_z(atan2(b.going.y, b.going.x))
+         * math.from_scale(vec3(size, size, 1))
+}
+
+var was_down: any = [:]
+fn pressed(code) {
+    let down = gpu.key(code)
+    let before = was_down.get(code, false)
+    was_down[code] = down
+    down && !before
+}
+
+/// Open the window and fly until it is closed: `run()`. Given a number,
+/// it stops after that many pictures and saves the last as window.png.
+pub fn run(frames: int? = none) {
+    if !gpu.open("Rhom: flock", 960, 480) { return 0 }
+    let pipeline = gpu.pipeline(shader, attributes: [2], uniforms: [gpu.uniform(size_of(Scene))])
+    let mesh = gpu.mesh(dart)
+
+    // room on the card for as many boids as there may ever be
+    var scenes = []
+    var groups = []
+    for n in 0..1000 {
+        let scene = gpu.uniform(size_of(Scene))
+        scenes.push(scene)
+        groups.push(gpu.bindings(pipeline, [scene]))
+    }
+
+    set_world(gpu.aspect())
+    var flock = scatter(count)
+    var spent = 0.0
+    while gpu.running() && (frames == none || gpu.frame() < frames) {
+        if pressed(gpu.KEY_SPACE) { paused = !paused }
+        if pressed(gpu.KEY_R) { flock = scatter(min(count, 1000)) }
+        if !paused {
+            flock = measure!(spent) { step(flock, things(), min(gpu.step(), 0.05)) }
+        }
+
+        // the world is 2 high and as wide as the window makes it
+        set_world(gpu.aspect())
+        let view = math.from_scale(vec3(1 / gpu.aspect(), 1, 1))
+        for i in 0..flock.len {
+            gpu.write(scenes[i], Scene(place(flock[i], view), vec4(colour_of(flock[i]), 1)))
+        }
+        if gpu.begin(clear: vec4(0.004, 0.006, 0.012, 1)) {
+            for i in 0..flock.len { gpu.draw(pipeline, mesh, bindings: groups[i]) }
+            if frames != none && gpu.frame() == frames - 1 { gpu.capture().save("window.png") }
+            gpu.end()
+        }
+        if gpu.frame() % 60 == 0 {
+            gpu.title("Rhom: {flock.len} boids, {spent / 60:.2} ms a step, order {order(flock):.2}")
+            spent = 0.0
+        }
+    }
+    let drawn = gpu.frame()
+    gpu.close()
+    drawn
+}

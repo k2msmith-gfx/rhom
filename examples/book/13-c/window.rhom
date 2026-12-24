@@ -1,0 +1,68 @@
+// A window with a picture in it, through SDL3, a C library. The package
+// `sdl` that comes with Rhom declares the C functions.
+//
+//     rhom examples/book/13-c/window.rhom
+//
+// Esc or the window's close button ends it.
+
+import sdl
+
+/// A colour for each place: three waves, one for each of red, green, blue.
+fn colour(u: float, v: float) -> vec3 {
+    let wave = sin(u * 9) + sin(v * 7) + sin((u + v) * 5)
+    vec3(0.5 + 0.5 * sin(wave), 0.5 + 0.5 * sin(wave + 2), 0.5 + 0.5 * sin(wave + 4))
+}
+
+fn paint(img) {
+    for y in 0..img.height {
+        for x in 0..img.width {
+            img[x, y] = colour(float(x) / img.width, float(y) / img.height)
+        }
+    }
+}
+
+/// Open the window and wait until it is closed: `run()`. Given a number,
+/// `run(60)`, it stops after that many turns of the loop.
+fn run(frames: int? = none) {
+    if !sdl.SDL_Init(sdl.SDL_INIT_VIDEO) {
+        print("SDL would not start: " ++ sdl.SDL_GetError())
+        return 0
+    }
+    let img = image(480, 320)
+    paint(img)
+
+    let window = sdl.SDL_CreateWindow("Rhom: a picture", img.width, img.height, 0)
+    // An SDL surface over the image's own pixels: nothing is copied to make it.
+    let picture = sdl.SDL_CreateSurfaceFrom(img.width, img.height,
+        sdl.SDL_PIXELFORMAT_RGBA128_FLOAT, img, img.width * 16)
+    sdl.SDL_SetSurfaceColorspace(picture, sdl.SDL_COLORSPACE_SRGB)
+
+    let event = alloc(128)                     // SDL writes each event here
+    var closing = false
+    var turns = 0
+    while !closing && (frames == none || turns < frames) {
+        while sdl.SDL_PollEvent(event) {
+            let kind = read_i32(event, 0)
+            if kind == sdl.SDL_EVENT_QUIT { closing = true }
+            if kind == sdl.SDL_EVENT_KEY_DOWN && read_i32(event, 6) == sdl.SDL_SCANCODE_ESCAPE {
+                closing = true
+            }
+        }
+        let surface = sdl.SDL_GetWindowSurface(window)
+        sdl.SDL_BlitSurfaceScaled(picture, none, surface, none, sdl.SDL_SCALEMODE_NEAREST)
+        sdl.SDL_UpdateWindowSurface(window)
+        turns += 1
+    }
+
+    free(event)
+    sdl.SDL_DestroySurface(picture)
+    sdl.SDL_DestroyWindow(window)
+    sdl.SDL_Quit()
+    turns
+}
+
+fn main() {
+    let limit = if args().len > 0 { parse_int(args()[0]) } else { none }
+    let turns = run(limit)
+    print("the loop turned {turns} times")
+}

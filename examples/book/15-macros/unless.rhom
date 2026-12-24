@@ -1,0 +1,34 @@
+// A macro that takes a block: `unless!` is an `if` the other way round.
+//
+//     rhom examples/book/15-macros/unless.rhom
+
+// `$body` stands where a block goes.
+macro unless(condition, body) {
+    quote {
+        if !$condition $body
+    }
+}
+
+macro twice(e) {
+    quote { $e + $e }
+}
+
+fn check_speed(speed) {
+    // The block after the call is the macro's last argument.
+    unless!(speed <= 30) {
+        print("{speed} is too fast")
+    }
+}
+
+fn main() {
+    check_speed(20)
+    check_speed(45)
+
+    // In the header of an `if`, a `{` starts the body of the `if`. It is
+    // not taken as a block for the macro call before it.
+    let speed = 50
+    if twice!(speed) > 90 {
+        print("twice {speed} is over 90")
+    }
+    print(expand(quote { unless!(speed <= 30) { stop() } }))
+}

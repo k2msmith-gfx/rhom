@@ -1,0 +1,57 @@
+// A grid of numbers that is read and written with square brackets, and a
+// Mandelbrot set small enough to print as text.
+//
+//     rhom examples/book/07-methods/grid.rhom
+
+struct Complex { re: float, im: float }
+
+fn +(a: Complex, b: Complex) -> Complex { Complex(a.re + b.re, a.im + b.im) }
+fn *(a: Complex, b: Complex) -> Complex {
+    Complex(a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re)
+}
+fn length(a: Complex) -> float { sqrt(a.re * a.re + a.im * a.im) }
+
+struct Grid { width: int, height: int, cells: [int] }
+
+fn grid(width: int, height: int) -> Grid {
+    Grid(width, height, [int](width * height, 0))
+}
+
+// `g[x, y]` calls the first of these, and `g[x, y] = v` the second.
+fn [](g: Grid, x: int, y: int) -> int { g.cells[y * g.width + x] }
+fn []=(g: Grid, x: int, y: int, v: int) { g.cells[y * g.width + x] = v }
+
+// A second case of `[]`: one index gives a whole row.
+fn [](g: Grid, y: int) -> [int] { g.cells[y * g.width..(y + 1) * g.width] }
+
+/// How many turns of z = z * z + c it takes z to leave the circle of
+/// radius 2, up to `limit`.
+fn escape(c, limit) {
+    var z = Complex(0, 0)
+    var n = 0
+    while n < limit && length(z) <= 2 {
+        z = z * z + c
+        n += 1
+    }
+    n
+}
+
+fn main() {
+    var counts = grid(64, 24)
+    for y in 0..counts.height {
+        for x in 0..counts.width {
+            let c = Complex(-2.2 + 3.2 * x / counts.width, -1.2 + 2.4 * y / counts.height)
+            counts[x, y] = escape(c, 30)
+        }
+    }
+
+    let shades = " .:-=+*#%@"
+    for y in 0..counts.height {
+        var line = ""
+        for n in counts[y] {
+            line ++= if n == 30 { " " } else { shades[n % 10] }
+        }
+        print(line)
+    }
+    print("the middle cell took {counts[32, 12]} turns")
+}

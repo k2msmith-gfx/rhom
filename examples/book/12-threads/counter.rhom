@@ -1,0 +1,58 @@
+// How much of the picture is in the set? Three ways to count from many
+// threads: wrong, right, and right without sharing anything.
+//
+//     rhom examples/book/12-threads/counter.rhom
+
+import fractal
+
+let W = 960
+let H = 640
+let LIMIT = 1000
+
+/// How many pixels of row `y` are in the set.
+fn inside_row(view: fractal.View, y: int) -> int {
+    let scale = view.width / W
+    let ci = view.im + (y + 0.5 - H / 2.0) * scale
+    var count = 0
+    for x in 0..W {
+        let cr = view.re + (x + 0.5 - W / 2.0) * scale
+        if fractal.escape(cr, ci, LIMIT) == LIMIT { count += 1 }
+    }
+    count
+}
+
+fn main() {
+    let view = fractal.View(-0.75, 0, 3.6)
+
+    // One thread, for the right answer.
+    var alone = 0
+    for y in 0..H { alone += inside_row(view, y) }
+    print("one thread:      {alone}")
+
+    // Wrong: every thread reads `shared`, adds, and writes it back, and
+    // two that do so at the same moment lose one of the two additions.
+    var shared = 0
+    parallel_for(0, H, fn(y) {
+        for x in 0..inside_row(view, y) { shared += 1 }
+    })
+    print("no lock:         {shared}")
+
+    // Right: only the thread that holds the mutex runs the function.
+    var locked = 0
+    let guard = mutex()
+    parallel_for(0, H, fn(y) {
+        let n = inside_row(view, y)
+        lock(guard, fn() { locked += n })
+    })
+    print("with a mutex:    {locked}")
+
+    // Right, and nothing is shared: each call gives its own answer, and
+    // one thread adds them up afterwards.
+    var rows = []
+    for y in 0..H { rows.push(y) }
+    let counts = pmap(rows, fn(y) { inside_row(view, y) })
+    let total = counts |> fold(0, fn(a, b) { a + b })
+    print("pmap, then fold: {total}")
+
+    print("{100.0 * total / (W * H):.1}% of the picture is in the set")
+}

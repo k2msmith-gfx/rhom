@@ -1,0 +1,55 @@
+// `timed!` runs a block, prints how long it took and gives its value.
+// The names its quote binds are its own: that is hygiene.
+//
+//     rhom examples/book/15-macros/timed.rhom
+
+macro timed(label, body) {
+    quote {
+        let start = clock()
+        let result = $body
+        print($label ++ ": " ++ str((clock() - start) * 1000, ".1") ++ " ms")
+        result
+    }
+}
+
+fn primes_below(n: int) -> int {
+    var count = 0
+    for i in 2..n {
+        var prime = true
+        var d = 2
+        while d * d <= i {
+            if i % d == 0 {
+                prime = false
+                break
+            }
+            d += 1
+        }
+        if prime { count += 1 }
+    }
+    count
+}
+
+// `it!` is not hygienic on purpose: `ident("it")` makes a name that the
+// caller's code sees.
+macro with_it(value, body) {
+    let it = ident("it")
+    quote {
+        let $it = $value
+        $body
+    }
+}
+
+fn main() {
+    // The caller has a `start` and a `result` of its own. The macro's
+    // `start` and `result` are other variables, so nothing collides.
+    let start = 2
+    let result = "mine"
+    let n = timed!("primes") { primes_below(start + 200000) }
+    print("{n} primes; start is still {start}, result is still {result}")
+
+    print(expand(quote { timed!("x") { f() } }))
+
+    with_it!(primes_below(100)) {
+        print("there are {it} primes below 100")
+    }
+}

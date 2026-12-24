@@ -1,0 +1,29 @@
+// Calling C's own library. Every program already has it open, so these
+// declarations need no `lib` line.
+//
+//     rhom examples/book/13-c/libc.rhom
+
+extern fn strlen(s: cstr) -> u64
+extern fn toupper(c: i32) -> i32
+extern fn abs(n: i32) -> i32
+extern fn sqrt(x: f64) -> f64
+extern fn getenv(name: cstr) -> cstr
+
+/// Text in capitals, one byte at a time through C's `toupper`.
+fn shout(text) {
+    var out = ""
+    for c in text { out = out ++ chr(toupper(ord(c))) }
+    out
+}
+
+fn main() {
+    print(strlen("hello"), abs(-7), sqrt(2.0))
+    print(shout("rhom calls c"))
+
+    // A C function is a function like any other.
+    print([-3, 4, -5] |> map(abs))
+    print(signature(abs))
+
+    // C's NULL comes back as none.
+    print(getenv("HOME") != none, getenv("NO_SUCH_VARIABLE"))
+}

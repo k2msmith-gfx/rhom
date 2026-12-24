@@ -1,0 +1,5 @@
+brush, 12, 3.50
+canvas, 4, 18.00
+easel, two, 45.00
+ink, 30
+paper, 200, 0.05

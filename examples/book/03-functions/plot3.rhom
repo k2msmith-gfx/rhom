@@ -1,0 +1,90 @@
+// Functions that take and give functions: a slope finder, a way to join
+// two functions end to end, and a pipeline that makes a table.
+//
+//     rhom plot3.rhom           writes plot3.png, and prints a table
+
+let paper = vec3(0.98, 0.97, 0.94)
+let grey  = vec3(0.75, 0.75, 0.75)
+let blue  = vec3(0.18, 0.44, 0.71)
+let red   = vec3(0.85, 0.35, 0.25)
+let green = vec3(0.23, 0.56, 0.36)
+
+fn fill(img, colour) {
+    for y in 0..img.height {
+        for x in 0..img.width {
+            img[x, y] = colour
+        }
+    }
+}
+
+fn column(img, px, a, b, colour) {
+    let top = max(min(a, b), 0)
+    let bottom = min(max(a, b), img.height - 1)
+    for py in top..=bottom {
+        img[px, py] = colour
+    }
+}
+
+fn plot(img, f, colour = blue, span = 8.0, high = 4.0) {
+    let row = fn(y) { int((0.5 - y / high) * img.height) }
+    var last = row(f(-span / 2))
+    for px in 0..img.width {
+        let x = (px / float(img.width) - 0.5) * span
+        let py = row(f(x))
+        if abs(py - last) < img.height {
+            column(img, px, last, py, colour)
+        }
+        last = py
+    }
+}
+
+fn axes(img) {
+    plot(img, fn(x) { 0.0 }, colour: grey)
+    for py in 0..img.height {
+        img[img.width / 2, py] = grey
+    }
+}
+
+/// The function whose value at x is the slope of f at x.
+fn slope(f) {
+    let h = 0.001
+    fn(x) { (f(x + h) - f(x - h)) / (2 * h) }
+}
+
+/// The function that does f, then g to what f gave.
+fn then(f, g) {
+    fn(x) { g(f(x)) }
+}
+
+/// A bump: 1 at 0, falling away on both sides.
+fn bump(x) {
+    exp(-x * x)
+}
+
+/// 1, 2, 6, 24, ...: a function that calls itself.
+fn factorial(n) {
+    if n <= 1 { 1 } else { n * factorial(n - 1) }
+}
+
+fn main() {
+    let img = image(480, 240)
+    fill(img, paper)
+    axes(img)
+    plot(img, bump)
+    plot(img, slope(bump), colour: red)
+    plot(img, slope(slope(bump)), colour: green)
+    img.save("plot3.png")
+
+    // sin, then square, then double: read left to right
+    let power = sin |> then(fn(y) { y * y }) |> then(fn(y) { 2 * y })
+    print("power(1) is {power(1.0):.4}")
+
+    let xs = [0.0, 0.5, 1.0, 1.5, 2.0]
+    let rows = xs
+        |> filter(fn(x) { x > 0 })
+        |> map(fn(x) { "{x:.1}  {bump(x):.4}  {slope(bump)(x):.4}" })
+    print("  x   bump    slope")
+    for row in rows { print(row) }
+
+    print([1, 2, 3, 4, 5] |> map(factorial))
+}

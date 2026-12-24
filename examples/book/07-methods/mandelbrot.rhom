@@ -1,0 +1,62 @@
+// The Mandelbrot set, drawn with complex numbers.
+//
+//     rhom examples/book/07-methods/mandelbrot.rhom
+//
+// It writes mandelbrot.png in the directory it is run from.
+
+struct Complex { re: float, im: float }
+
+fn +(a: Complex, b: Complex) -> Complex { Complex(a.re + b.re, a.im + b.im) }
+fn *(a: Complex, b: Complex) -> Complex {
+    Complex(a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re)
+}
+fn length(a: Complex) -> float { sqrt(a.re * a.re + a.im * a.im) }
+
+/// The part of the complex plane that a picture shows.
+struct View { centre: Complex, width: float }
+
+/// The complex number at the middle of pixel (x, y) of an image.
+fn point(v: View, img, x, y) {
+    let scale = v.width / img.width
+    Complex(v.centre.re + (x + 0.5 - img.width / 2.0) * scale,
+            v.centre.im + (y + 0.5 - img.height / 2.0) * scale)
+}
+
+/// How many turns of z = z * z + c it takes z to leave the circle of
+/// radius 2, up to `limit`.
+fn escape(c, limit) {
+    var z = Complex(0, 0)
+    var n = 0
+    while n < limit && length(z) <= 2 {
+        z = z * z + c
+        n += 1
+    }
+    n
+}
+
+/// A colour for t from 0 to 1: dark blue, through white, to orange.
+fn palette(t) {
+    let phase = vec3(0.0, 0.10, 0.20)
+    vec3(0.5, 0.5, 0.5) + vec3(0.5, 0.5, 0.5) * cos((phase + vec3(t, t, t) + vec3(0.5, 0.5, 0.5)) * TAU)
+}
+
+fn draw(img, view, limit) {
+    for y in 0..img.height {
+        for x in 0..img.width {
+            let n = escape(view.point(img, x, y), limit)
+            img[x, y] = if n == limit {
+                vec3(0, 0, 0)
+            } else {
+                palette(sqrt(float(n) / limit))
+            }
+        }
+    }
+}
+
+fn main() {
+    let img = image(480, 320)
+    let start = clock()
+    draw(img, View(Complex(-0.75, 0), 3.6), 100)
+    print("drawn in {clock() - start:.2} s")
+    img.save("mandelbrot.png")
+}

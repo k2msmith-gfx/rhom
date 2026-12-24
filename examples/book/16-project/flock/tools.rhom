@@ -1,0 +1,12 @@
+// tools: a macro for timing.
+
+/// Run the block and add the milliseconds it took to the variable `total`.
+/// The block's value is the value of the whole.
+pub macro measure(total, body) {
+    quote {
+        let start = clock()
+        let result = $body
+        $total = $total + (clock() - start) * 1000
+        result
+    }
+}

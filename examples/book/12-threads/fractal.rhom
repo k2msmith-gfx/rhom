@@ -1,0 +1,45 @@
+// The Mandelbrot set as chapter 8 left it, as a module for this
+// chapter's programs: `import fractal`.
+
+/// The part of the complex plane that a picture shows.
+pub struct View { re: float, im: float, width: float }
+
+/// Turns of z = z * z + c until z leaves the circle of radius 2, for
+/// c = cr + ci·i, up to `limit`.
+pub fn escape(cr: float, ci: float, limit: int) -> int {
+    var zr = 0.0
+    var zi = 0.0
+    var n = 0
+    while n < limit && zr * zr + zi * zi <= 4.0 {
+        let next = zr * zr - zi * zi + cr
+        zi = 2.0 * zr * zi + ci
+        zr = next
+        n += 1
+    }
+    n
+}
+
+pub fn palette(t: float) -> vec3 {
+    let phase = vec3(0.0, 0.10, 0.20)
+    vec3(0.5, 0.5, 0.5) + vec3(0.5, 0.5, 0.5) * cos((phase + vec3(t, t, t) + vec3(0.5, 0.5, 0.5)) * TAU)
+}
+
+/// The colour of every count from 0 to `limit`; the last is black.
+pub fn colours(limit: int) -> [vec3] {
+    var table = [vec3](limit + 1, vec3(0, 0, 0))
+    for n in 0..limit {
+        table[n] = palette(sqrt(float(n) / limit))
+    }
+    table
+}
+
+/// Draw row `y` of the picture. Chapter 8's `draw` was this in a loop.
+pub fn draw_row(img: image, view: View, table: [vec3], y: int) {
+    let limit = table.len - 1
+    let scale = view.width / img.width
+    let ci = view.im + (y + 0.5 - img.height / 2.0) * scale
+    for x in 0..img.width {
+        let cr = view.re + (x + 0.5 - img.width / 2.0) * scale
+        img[x, y] = table[escape(cr, ci, limit)]
+    }
+}

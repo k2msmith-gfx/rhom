@@ -1,0 +1,86 @@
+// The Buddhabrot: the paths that points take on their way out of the
+// Mandelbrot set, drawn as a cloud. Every core throws its own random
+// points, into a grid of its own.
+//
+//     rhom examples/book/12-threads/buddhabrot.rhom
+//
+// It writes buddhabrot.png in the directory it is run from.
+
+let W = 480
+let H = 480
+let LIMIT = 500
+
+/// Does c = cr + ci·i leave within LIMIT turns? Points that stay for ever
+/// draw nothing, and they are the dear ones, so the two big parts of the
+/// set are ruled out first with a little algebra.
+fn leaves(cr: float, ci: float) -> bool {
+    let q = (cr - 0.25) * (cr - 0.25) + ci * ci
+    if q * (q + cr - 0.25) < 0.25 * ci * ci { return false }
+    if (cr + 1.0) * (cr + 1.0) + ci * ci < 0.0625 { return false }
+    var zr = 0.0
+    var zi = 0.0
+    for n in 0..LIMIT {
+        let next = zr * zr - zi * zi + cr
+        zi = 2.0 * zr * zi + ci
+        zr = next
+        if zr * zr + zi * zi > 4.0 { return true }
+    }
+    false
+}
+
+/// Walk the path of c again and add 1 to the cell under each step. The
+/// picture is turned on its side, so re runs down it.
+fn trace(var grid: [int], cr: float, ci: float) {
+    var zr = 0.0
+    var zi = 0.0
+    for n in 0..LIMIT {
+        let next = zr * zr - zi * zi + cr
+        zi = 2.0 * zr * zi + ci
+        zr = next
+        if zr * zr + zi * zi > 4.0 { return }
+        let x = int((zi + 1.5) / 3.0 * W)
+        let y = int((zr + 2.1) / 3.0 * H)
+        if x >= 0 && x < W && y >= 0 && y < H {
+            grid[y * W + x] += 1
+        }
+    }
+}
+
+/// One worker: `samples` random points, counted into a grid that no other
+/// thread can see.
+fn cloud(samples: int) -> [int] {
+    var grid = [int](W * H, 0)
+    for s in 0..samples {
+        let cr = random(-2.1, 0.9)
+        let ci = random(-1.5, 1.5)
+        if leaves(cr, ci) { trace(grid, cr, ci) }
+    }
+    grid
+}
+
+fn main() {
+    let workers = 12
+    let each = 4000000
+    let start = clock()
+
+    var jobs = [int](workers, each)
+    let grids = pmap(jobs, cloud)
+
+    // One thread adds the grids together and finds the busiest cell.
+    var total = [int](W * H, 0)
+    var most = 0
+    for g in grids {
+        for i in 0..W * H { total[i] += g[i] }
+    }
+    for n in total { most = max(most, n) }
+
+    let img = image(W, H)
+    for y in 0..H {
+        for x in 0..W {
+            let t = min(1.8 * float(total[y * W + x]) / most, 1.0)
+            img[x, y] = vec3(t * t, t, sqrt(t))
+        }
+    }
+    print("{workers * each} points in {clock() - start:.2} s; the busiest cell was crossed {most} times")
+    img.save("buddhabrot.png")
+}

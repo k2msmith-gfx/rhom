@@ -1,0 +1,29 @@
+// What happens to an error on another thread, and random numbers on
+// several threads.
+//
+//     rhom examples/book/12-threads/errors.rhom
+
+fn risky(i) {
+    if i == 7 { error("row 7 cannot be drawn", "this is only an example") }
+    i * i
+}
+
+fn main() {
+    // The error waits in the thread until someone joins it.
+    let t = spawn(fn() { risky(7) })
+    let result = try join(t) catch e { "caught: {e.message}" }
+    print(result)
+
+    // `parallel_for` and `pmap` join their threads for you, so a `try`
+    // around the call catches an error from any of them.
+    let squares = try pmap([5, 6, 7, 8], risky) catch e { [] }
+    print(squares)
+    print(try pmap([1, 2, 3], risky) catch e { [] })
+
+    // Each thread has its own random numbers. `seed` starts them all
+    // again, so one thread gives the same numbers on every run.
+    seed(2026)
+    print(random(1, 6), random(1, 6), random(1, 6))
+    seed(2026)
+    print(random(1, 6), random(1, 6), random(1, 6))
+}

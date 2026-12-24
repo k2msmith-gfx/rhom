@@ -1,0 +1,19 @@
+// Appendix A: modules and macros. geometry.rhom is beside this file.
+//
+//     rhom examples/book/a-glance/modules.rhom
+
+import geometry
+import geometry as geo
+import geometry { Size, area, twice! }
+
+macro unless(condition, body) {
+    quote { if !$condition $body }
+}
+
+fn main() {
+    let s = Size(2, 3)
+    print(area(s), geo.area(s), geometry.unit, s.area())
+    print(twice!(4), geo.twice!(5))
+    unless!(s.w > 5) { print("narrow") }
+    print(expand(quote { twice!(a) }), source(quote { a + 1 }), kind(quote { f(x) }))
+}

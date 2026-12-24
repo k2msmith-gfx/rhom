@@ -1,0 +1,88 @@
+// Conway's Game of Life on a small board that wraps round at its edges.
+// It runs some generations and saves three of them as pictures:
+//
+//     rhom examples/book/11-live-image/life.rhom
+
+let width = 64
+let height = 48
+
+/// A board with about a third of its cells alive, the same on every run.
+fn soup() -> [bool] {
+    seed(7)
+    var cells = [bool](width * height, false)
+    for i in 0..cells.len {
+        cells[i] = random() < 0.35
+    }
+    cells
+}
+
+/// How many of the eight cells around (x, y) are alive. The board wraps:
+/// the cell left of column 0 is in the last column.
+fn neighbours(cells: [bool], x: int, y: int) -> int {
+    var n = 0
+    for dy in -1..=1 {
+        for dx in -1..=1 {
+            if dx == 0 && dy == 0 { continue }
+            let nx = (x + dx + width) % width
+            let ny = (y + dy + height) % height
+            if cells[ny * width + nx] { n += 1 }
+        }
+    }
+    n
+}
+
+/// The rule: is a cell alive next, given what it was and how many
+/// neighbours it has?
+fn alive(was: bool, n: int) -> bool {
+    n == 3 || (was && n == 2)
+}
+
+/// The next generation, as a new board.
+fn step(cells: [bool]) -> [bool] {
+    var next = [bool](width * height, false)
+    for y in 0..height {
+        for x in 0..width {
+            let i = y * width + x
+            next[i] = alive(cells[i], neighbours(cells, x, y))
+        }
+    }
+    next
+}
+
+fn count(cells: [bool]) -> int {
+    var n = 0
+    for c in cells {
+        if c { n += 1 }
+    }
+    n
+}
+
+/// The colour of a cell in the picture.
+fn colour(on: bool) -> vec3 {
+    if on { vec3(0.95, 0.75, 0.2) } else { vec3(0.08, 0.09, 0.12) }
+}
+
+/// A picture of the board, each cell `scale` pixels wide with a dark line
+/// between cells.
+fn picture(cells: [bool], scale: int) {
+    let img = image(width * scale, height * scale)
+    for y in 0..img.height {
+        for x in 0..img.width {
+            let on = cells[(y / scale) * width + x / scale]
+            let line = x % scale == 0 || y % scale == 0
+            img[x, y] = if line { vec3(0.04, 0.04, 0.06) } else { colour(on) }
+        }
+    }
+    img
+}
+
+fn main() {
+    var cells = soup()
+    for generation in 0..=120 {
+        if generation == 0 || generation == 20 || generation == 120 {
+            picture(cells, 6).save("life-{generation}.png")
+            print("generation {generation}: {count(cells)} alive")
+        }
+        cells = step(cells)
+    }
+}

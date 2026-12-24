@@ -1,0 +1,78 @@
+// Appendix A: vectors, images, random numbers, files, errors and threads.
+//
+//     rhom examples/book/a-glance/world.rhom
+
+fn ratio(a: float, b: float) -> float {
+    if b == 0 { error("the second number is 0", "give a number that is not 0") }
+    a / b
+}
+
+fn main() {
+    // Vectors and matrices
+    var v = vec3(1, 2, 3)
+    let c = vec4(0.2, 0.4, 0.6, 1.0)
+    print(v.x, v.xy, v.zyx, c.rgb, v[2], vec3(0.5), vec2(3, 4))
+    v.x = 9
+    print(v, v + vec3(1, 1, 1), v * 2, v * vec3(0, 1, 0), -v)
+    print(dot(v, v), cross(vec3(1, 0, 0), vec3(0, 1, 0)), length(vec2(3, 4)))
+    print(normalize(vec3(0, 3, 4)), mix(vec3(0, 0, 0), vec3(2, 4, 8), 0.5))
+    print(reflect(vec3(1, -1, 0), vec3(0, 1, 0)), clamp(vec3(-1, 0.5, 2), 0.0, 1.0))
+    let m = translate(vec3(1, 0, 0)) * scale(vec3(2, 2, 2))
+    print(m * vec4(1, 1, 1, 1), m[3, 0], inverse(m) * vec4(3, 2, 2, 1))
+    print(rotate(radians(90), vec3(0, 0, 1)) * vec4(1, 0, 0, 1))
+    print(transpose(mat2(1, 2, 3, 4)))
+
+    // Images
+    let img = image(64, 32)
+    for y in 0..img.height {
+        for x in 0..img.width {
+            img[x, y] = vec3(float(x) / img.width, float(y) / img.height, 0.5)
+        }
+    }
+    print(img.width, img.height, img[32, 16])
+    img.save("glance.png")
+
+    // Random numbers
+    seed(42)
+    print(random(1, 6), random(1, 6), random() < 1.0, random(0.0, 10.0) < 10.0)
+
+    // Files
+    write_file("glance.txt", "first\nsecond\n")
+    append_file("glance.txt", "third\n")
+    let text = read_file("glance.txt")
+    print(lines(text), text.len, args(), env("NO_SUCH_VARIABLE"))
+
+    // Time
+    let before = clock()
+    print(clock() - before < 1.0, ticks() > 0, time() > 1700000000)
+
+    // Errors
+    let r = try ratio(1, 0) catch e { print(e.message, "/", e.hint)
+        0.0 }
+    let n = try parse_int("12") + 1 catch { -1 }
+    print(r, n)
+    match try ratio(1, 0) {
+        Error(message) => print("failed: {message}")
+        value => print(value)
+    }
+    assert(n > 0, "n must be more than 0")
+
+    // Threads
+    let worker = spawn(fn() { 6 * 7 })
+    print(join(worker))
+    let ch = channel()
+    let sender = spawn(fn() {
+        for i in 0..3 { send(ch, i * i) }
+    })
+    print(recv(ch), recv(ch), recv(ch))
+    join(sender)
+    var squares = [int](8, 0)
+    parallel_for(0, 8, fn(i) { squares[i] = i * i })
+    print(squares, pmap([1, 2, 3], fn(x) { x * 10 }))
+    let guard = mutex()
+    var total = 0
+    parallel_for(0, 100, fn(i) {
+        lock(guard, fn() { total += i })
+    })
+    print(total)
+}

@@ -1,0 +1,80 @@
+// The stock, with errors of its own. A bad line now raises an error that
+// says which line and what to do about it; `load` catches each one, so one
+// bad line does not lose the rest. The file is named on the command line:
+//
+//     rhom examples/book/09-errors/inventory3.rhom examples/book/09-errors/stock.txt
+//
+// With no file, or one that is not there, it uses the stock written below.
+
+let built_in = """
+brush, 12, 3.50
+canvas, 4, 18.00
+paper, 200, 0.05
+"""
+
+struct Item { name: str, count: int, price: float }
+
+/// The item a line describes. A line that is not `name, count, price`
+/// is an error, with the line's number in the message.
+fn item(line: str, number: int) -> Item {
+    let parts = line.split(", ")
+    if parts.len != 3 {
+        error("line {number} has {parts.len} parts, not 3",
+              "write it as `name, count, price`")
+    }
+    let count = parse_int(parts[1])
+    if count == none {
+        error("line {number}: the count \"{parts[1]}\" is not a whole number",
+              "write the count in digits, as in `easel, 2, 45.00`")
+    }
+    let price = parse_float(parts[2])
+    if price == none {
+        error("line {number}: the price \"{parts[2]}\" is not a number")
+    }
+    assert(count >= 0, "line {number}: a count cannot be negative")
+    Item(parts[0], count, price)
+}
+
+/// Every item that can be read from the text, in a map by name. What
+/// cannot be read is pushed onto `problems`.
+fn load(text: str, var problems: [str]) {
+    var items: [str: Item] = [:]
+    var number = 0
+    for line in lines(text) {
+        number += 1
+        if line.trim() == "" { continue }
+        try {
+            let it = item(line, number)
+            items[it.name] = it
+        } catch e {
+            problems.push(e.message)
+        }
+    }
+    items
+}
+
+/// The text of the file, or the built-in stock if it cannot be read.
+fn stock_text(path) -> str {
+    if path == none { return built_in }
+    match try read_file(path) {
+        Error(message) => {
+            print("note: {message}; using the built-in stock")
+            built_in
+        }
+        text => text
+    }
+}
+
+fn main() {
+    let path = if args().len > 0 { args()[0] } else { none }
+    var problems: [str] = []
+    let items = load(stock_text(path), problems)
+
+    var sum = 0.0
+    for (name, it) in items {
+        printf("%-8s %4d at %6.2f\n", name, it.count, it.price)
+        sum += it.count * it.price
+    }
+    print("the stock is worth {sum:.2}")
+    for p in problems { print("problem: {p}") }
+}

@@ -1,0 +1,76 @@
+// A value that may be missing: `Node?` is a Node or none. A search tree
+// keeps numbers in order; here it is built, walked, and drawn.
+//
+//     rhom tree.rhom            writes tree.png
+
+import canvas { Canvas, Pen, canvas, disc, line, save }
+
+struct Node {
+    value: int
+    left: Node?
+    right: Node?
+}
+
+/// The tree n with v added. The tree given is not changed: the nodes on
+/// the way down to the new one are made again, and the rest are shared.
+fn insert(n: Node?, v: int) -> Node {
+    if n == none { return Node(v) }
+    if v < n.value {
+        Node(n.value, insert(n.left, v), n.right)
+    } else {
+        Node(n.value, n.left, insert(n.right, v))
+    }
+}
+
+/// The values of the tree, smallest first.
+fn in_order(n: Node?) -> [int] {
+    if n == none { return [int]() }
+    in_order(n.left) ++ [n.value] ++ in_order(n.right)
+}
+
+/// How many levels the tree has.
+fn depth(n: Node?) -> int {
+    if n == none { 0 } else { 1 + max(depth(n.left), depth(n.right)) }
+}
+
+/// Whether v is in the tree.
+fn has(n: Node?, v: int) -> bool {
+    if n == none { return false }
+    if v == n.value { return true }
+    if v < n.value { has(n.left, v) } else { has(n.right, v) }
+}
+
+/// Draw the tree with its root at `at`; `spread` is how far apart its two
+/// children are, and each level down halves it.
+fn draw(c: Canvas, n: Node?, at: vec2, spread: float) {
+    if n == none { return }
+    let pen = Pen(vec3(0.45, 0.47, 0.50), 0.012)
+    let below = at.y - 0.38
+    if n.left != none {
+        let child = vec2(at.x - spread, below)
+        c.line(at, child, pen)
+        c.draw(n.left, child, spread / 2)
+    }
+    if n.right != none {
+        let child = vec2(at.x + spread, below)
+        c.line(at, child, pen)
+        c.draw(n.right, child, spread / 2)
+    }
+    // the bigger the number, the warmer the colour
+    let colour = mix(vec3(0.18, 0.44, 0.71), vec3(0.85, 0.35, 0.25), n.value / 100.0)
+    c.disc(at, 0.075, colour)
+}
+
+fn main() {
+    seed(9)
+    var root: Node? = none
+    for i in 0..14 {
+        root = insert(root, random(1, 99))
+    }
+    print(in_order(root))
+    print("depth {depth(root)}; has 50: {has(root, 50)}")
+
+    let c = canvas(480, 240)
+    c.draw(root, vec2(0, 0.85), 0.95)
+    c.save("tree.png")
+}

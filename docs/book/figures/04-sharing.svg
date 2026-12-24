@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="220" viewBox="0 0 720 220" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#22272e">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#22272e"/>
+    </marker>
+  </defs>
+  <rect width="720" height="220" fill="#fbfaf7"/>
+
+  <text x="180" y="30" text-anchor="middle" font-weight="bold">var b = a</text>
+  <text x="180" y="50" text-anchor="middle" font-size="12" fill="#8a8f98">two names, one array</text>
+  <g font-family="Menlo, Consolas, monospace" font-size="13" text-anchor="middle">
+    <rect x="40" y="80" width="50" height="32" rx="6" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+    <text x="65" y="101">a</text>
+    <rect x="40" y="140" width="50" height="32" rx="6" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+    <text x="65" y="161">b</text>
+    <g fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5">
+      <rect x="170" y="108" width="40" height="34"/><rect x="210" y="108" width="40" height="34"/><rect x="250" y="108" width="40" height="34"/>
+    </g>
+    <rect x="290" y="108" width="40" height="34" fill="#fbe6d3" stroke="#d9772b" stroke-width="1.5"/>
+    <text x="190" y="130">99</text><text x="230" y="130">3</text><text x="270" y="130">8</text><text x="310" y="130" fill="#d9772b">0</text>
+  </g>
+  <line x1="90" y1="96" x2="166" y2="118" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="90" y1="156" x2="166" y2="132" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="250" y="166" text-anchor="middle" font-size="12" fill="#d9772b">b.push(0) shows through a</text>
+
+  <line x1="370" y1="20" x2="370" y2="200" stroke="#8a8f98" stroke-width="1" stroke-dasharray="4 4"/>
+
+  <text x="545" y="30" text-anchor="middle" font-weight="bold">var c = a.copy()</text>
+  <text x="545" y="50" text-anchor="middle" font-size="12" fill="#8a8f98">two arrays</text>
+  <g font-family="Menlo, Consolas, monospace" font-size="13" text-anchor="middle">
+    <rect x="400" y="76" width="50" height="32" rx="6" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+    <text x="425" y="97">a</text>
+    <rect x="400" y="140" width="50" height="32" rx="6" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+    <text x="425" y="161">c</text>
+    <g fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5">
+      <rect x="500" y="75" width="40" height="34"/><rect x="540" y="75" width="40" height="34"/><rect x="580" y="75" width="40" height="34"/><rect x="620" y="75" width="40" height="34"/>
+      <rect x="500" y="139" width="40" height="34"/><rect x="540" y="139" width="40" height="34"/><rect x="580" y="139" width="40" height="34"/><rect x="620" y="139" width="40" height="34"/>
+    </g>
+    <rect x="660" y="139" width="40" height="34" fill="#fbe6d3" stroke="#d9772b" stroke-width="1.5"/>
+    <text x="520" y="97">99</text><text x="560" y="97">3</text><text x="600" y="97">8</text><text x="640" y="97">0</text>
+    <text x="520" y="161">99</text><text x="560" y="161">3</text><text x="600" y="161">8</text><text x="640" y="161">0</text><text x="680" y="161" fill="#d9772b">-1</text>
+  </g>
+  <line x1="450" y1="92" x2="496" y2="92" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="450" y1="156" x2="496" y2="156" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="580" y="196" text-anchor="middle" font-size="12" fill="#d9772b">c.push(-1) leaves a alone</text>
+</svg>

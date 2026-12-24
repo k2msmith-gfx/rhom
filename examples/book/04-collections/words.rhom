@@ -1,0 +1,27 @@
+// Count the words of a rhyme: an array of words, and a map from each
+// word to how often it came.
+//
+//     rhom words.rhom
+
+let rhyme = """
+    the grand old duke of york
+    he had ten thousand men
+    he marched them up to the top of the hill
+    and he marched them down again
+    """
+
+fn main() {
+    var counts = [:]
+    for line in lines(rhyme) {
+        for word in line.trim().split(" ") {
+            if word != "" {
+                counts[word] = counts.get(word, 0) + 1
+            }
+        }
+    }
+
+    print("{counts.len} different words")
+    for (word, n) in counts {
+        if n > 1 { print("{word}: {n}") }
+    }
+}

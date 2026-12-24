@@ -1,0 +1,127 @@
+// boids: the flock itself. Nothing here draws; it is all vectors.
+//
+// A boid sees the others within a short distance and steers by three
+// rules: do not crowd them, head the way they head, and stay with them.
+
+pub struct Boid {
+    at: vec2
+    going: vec2         // its velocity: units a second
+}
+
+/// Things in the world that boids care about.
+pub enum Thing {
+    Food(at: vec2)
+    Hawk(at: vec2)
+}
+
+/// How strongly each rule pulls. `rules` is a `var`, so a running flock
+/// can be given new ones.
+pub struct Rules {
+    see: float = 0.28           // how far a boid looks
+    crowd: float = 0.07         // nearer than this is too near
+    apart: float = 9.0          // rule 1: keep apart
+    align: float = 1.8          // rule 2: head the same way
+    together: float = 1.2       // rule 3: stay together
+    hunger: float = 1.5         // towards food
+    fear: float = 6.0           // away from a hawk
+    speed: float = 0.55         // the fastest a boid flies
+}
+
+pub var rules = Rules()
+
+/// Half the width of the world; it is 2 high, like a canvas.
+var half_width = 2.0
+
+/// Tell the flock how wide its world is. Only this module may assign to
+/// its variables, so other modules ask it to.
+pub fn set_world(half: float) {
+    half_width = half
+}
+
+/// A flock of n boids, scattered, each flying its own way.
+pub fn scatter(n: int) -> [Boid] {
+    var flock: [Boid] = []
+    for i in 0..n {
+        let at = vec2(random(-half_width, half_width), random(-1.0, 1.0)) * 0.9
+        let way = random(0.0, TAU)
+        flock.push(Boid(at, vec2(cos(way), sin(way)) * rules.speed))
+    }
+    flock
+}
+
+/// The pull on boid i from the boids it can see.
+fn from_others(flock: [Boid], i: int, r: Rules) -> vec2 {
+    let me = flock[i]
+    var seen = 0
+    var middle = vec2(0, 0)
+    var heading = vec2(0, 0)
+    var away = vec2(0, 0)
+    for j in 0..flock.len {
+        if j == i { continue }
+        let to = flock[j].at - me.at
+        let d = length(to)
+        if d < r.see {
+            seen += 1
+            middle += flock[j].at
+            heading += flock[j].going
+            if d < r.crowd && d > 0 {
+                away -= to / d * (1 - d / r.crowd)
+            }
+        }
+    }
+    if seen == 0 { return vec2(0, 0) }
+    away * r.apart + (heading / seen - me.going) * r.align + (middle / seen - me.at) * r.together
+}
+
+/// The pull on a boid from one thing.
+fn from_thing(me: Boid, thing: Thing, r: Rules) -> vec2 {
+    match thing {
+        Food(at) => normalize(at - me.at) * r.hunger
+        Hawk(at) => {
+            let d = distance(at, me.at)
+            if d < 0.6 { normalize(me.at - at) * r.fear * (1 - d / 0.6) } else { vec2(0, 0) }
+        }
+    }
+}
+
+/// A push back inside for a boid that nears an edge of the world.
+fn from_edges(at: vec2) -> vec2 {
+    let room = vec2(half_width, 1.0) - vec2(0.15, 0.15)
+    let low = max(-room - at, vec2(0, 0))       // how far past the left or bottom
+    let high = max(at - room, vec2(0, 0))       // how far past the right or top
+    (low - high) * 30
+}
+
+/// The boid i, a moment `dt` later.
+fn moved(flock: [Boid], things: [Thing], i: int, r: Rules, dt: float) -> Boid {
+    let me = flock[i]
+    var pull = from_others(flock, i, r) + from_edges(me.at)
+    for thing in things {
+        pull += from_thing(me, thing, r)
+    }
+    var going = me.going + pull * dt
+    // never faster than `speed`, and never slower than half of it
+    let pace = clamp(length(going), r.speed * 0.5, r.speed)
+    going = normalize(going) * pace
+    Boid(me.at + going * dt, going)
+}
+
+/// The whole flock a moment later. Each boid is worked out from the flock
+/// as it was, so the cores can share the boids out between them.
+pub fn step(flock: [Boid], things: [Thing], dt: float) -> [Boid] {
+    let r = rules
+    var next = [Boid](flock.len, Boid(vec2(0, 0), vec2(0, 0)))
+    parallel_for(0, flock.len, fn(i) {
+        next[i] = moved(flock, things, i, r, dt)
+    })
+    next
+}
+
+/// How much the flock agrees on a heading: 0 is every which way, 1 is as one.
+pub fn order(flock: [Boid]) -> float {
+    var sum = vec2(0, 0)
+    for b in flock {
+        sum += normalize(b.going)
+    }
+    length(sum) / flock.len
+}

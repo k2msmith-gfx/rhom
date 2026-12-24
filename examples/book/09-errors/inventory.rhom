@@ -1,0 +1,33 @@
+// The stock of a small art shop, and what it is worth. This first version
+// trusts every line, and two of them are wrong: it fails on purpose.
+//
+//     rhom examples/book/09-errors/inventory.rhom
+
+let stock = """
+brush, 12, 3.50
+canvas, 4, 18.00
+easel, two, 45.00
+ink, 30
+paper, 200, 0.05
+"""
+
+/// What one line of stock is worth: its count times its price.
+fn value(line) {
+    let parts = line.split(", ")
+    let count = parse_int(parts[1])
+    let price = parse_float(parts[2])
+    count * price
+}
+
+fn total(text) {
+    var sum = 0.0
+    for line in lines(text) {
+        sum += value(line)
+    }
+    sum
+}
+
+fn main() {
+    let worth = total(stock)
+    print("the stock is worth {worth:.2}")
+}

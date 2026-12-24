@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="200" viewBox="0 0 720 200" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#22272e">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#22272e"/>
+    </marker>
+  </defs>
+  <rect width="720" height="200" fill="#fbfaf7"/>
+  <g font-family="Menlo, Consolas, monospace" font-size="12">
+    <rect x="14" y="50" width="130" height="96" rx="6" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+    <text x="24" y="74">"Four score</text>
+    <text x="24" y="92">and seven</text>
+    <text x="24" y="110">years ago,</text>
+    <text x="24" y="128">..."</text>
+
+    <rect x="196" y="50" width="130" height="96" rx="6" fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5"/>
+    <text x="206" y="74">["four",</text>
+    <text x="206" y="92"> "score",</text>
+    <text x="206" y="110"> "and",</text>
+    <text x="206" y="128"> ...]</text>
+
+    <rect x="378" y="50" width="130" height="96" rx="6" fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5"/>
+    <text x="388" y="74">["four": 1,</text>
+    <text x="388" y="92"> "that": 13,</text>
+    <text x="388" y="110"> "here": 8,</text>
+    <text x="388" y="128"> ...]</text>
+
+    <rect x="560" y="50" width="146" height="96" rx="6" fill="#dcefe3" stroke="#3a8f5c" stroke-width="1.5"/>
+    <text x="570" y="74">[("that", 13),</text>
+    <text x="570" y="92"> ("here", 8),</text>
+    <text x="570" y="110"> ("nation", 5),</text>
+    <text x="570" y="128"> ...]</text>
+  </g>
+  <g font-size="12" text-anchor="middle">
+    <text x="79" y="40">a str</text>
+    <text x="261" y="40">an array of strs</text>
+    <text x="443" y="40">a map, str to int</text>
+    <text x="633" y="40">an array of tuples</text>
+    <g font-family="Menlo, Consolas, monospace" fill="#d9772b" font-size="13">
+      <text x="170" y="90">words</text>
+      <text x="352" y="90">tally</text>
+      <text x="534" y="90">ranked</text>
+    </g>
+  </g>
+  <line x1="146" y1="100" x2="194" y2="100" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="328" y1="100" x2="376" y2="100" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="510" y1="100" x2="558" y2="100" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="360" y="180" text-anchor="middle" font-size="12" fill="#8a8f98">Each step is a small function that takes one shape of data and gives the next.</text>
+</svg>

@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="300" viewBox="0 0 720 300" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#22272e">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#22272e"/>
+    </marker>
+    <marker id="arrowb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#2f6fb5"/>
+    </marker>
+  </defs>
+  <rect width="720" height="300" fill="#fbfaf7"/>
+
+  <text x="110" y="34" text-anchor="middle" font-weight="bold">The call</text>
+  <rect x="20" y="118" width="180" height="44" rx="6" fill="#fbe6d3" stroke="#d9772b" stroke-width="1.5"/>
+  <text x="110" y="145" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="13">describe(7, 8)</text>
+  <text x="110" y="184" text-anchor="middle" fill="#8a8f98" font-size="12">two arguments:</text>
+  <text x="110" y="201" text-anchor="middle" fill="#8a8f98" font-size="12">an int and an int</text>
+
+  <text x="470" y="34" text-anchor="middle" font-weight="bold">The definitions of describe</text>
+
+  <g font-family="Menlo, Consolas, monospace" font-size="13">
+    <rect x="300" y="50" width="250" height="32" rx="6" fill="#ffffff" stroke="#8a8f98" stroke-width="1.5"/>
+    <text x="314" y="71" fill="#8a8f98">fn describe(x)</text>
+    <rect x="300" y="90" width="250" height="32" rx="6" fill="#ffffff" stroke="#8a8f98" stroke-width="1.5"/>
+    <text x="314" y="111" fill="#8a8f98">fn describe(x: int)</text>
+    <rect x="300" y="130" width="250" height="32" rx="6" fill="#ffffff" stroke="#8a8f98" stroke-width="1.5"/>
+    <text x="314" y="151" fill="#8a8f98">fn describe(x: float)</text>
+    <rect x="300" y="170" width="250" height="32" rx="6" fill="#ffffff" stroke="#8a8f98" stroke-width="1.5"/>
+    <text x="314" y="191" fill="#8a8f98">fn describe(x: str)</text>
+    <rect x="300" y="210" width="250" height="32" rx="6" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+    <text x="314" y="231">fn describe(x, y)</text>
+    <rect x="300" y="250" width="250" height="32" rx="6" fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5"/>
+    <text x="314" y="271">fn describe(x: int, y: int)</text>
+  </g>
+
+  <text x="566" y="131" font-size="12" fill="#8a8f98">one parameter:</text>
+  <text x="566" y="148" font-size="12" fill="#8a8f98">cannot take two values</text>
+  <path d="M558,52 q8,0 8,8 v52 q0,8 -8,8 M558,200 q8,0 8,-8 v-52 q0,-8 -8,-8" fill="none" stroke="#8a8f98" stroke-width="1.2"/>
+  <text x="566" y="231" font-size="12">fits: takes anything</text>
+  <text x="566" y="264" font-size="12" fill="#2f6fb5" font-weight="bold">fits, and says more:</text>
+  <text x="566" y="280" font-size="12" fill="#2f6fb5" font-weight="bold">this one runs</text>
+
+  <path d="M200,140 C250,140 250,266 296,266" fill="none" stroke="#2f6fb5" stroke-width="1.8" marker-end="url(#arrowb)"/>
+  <path d="M200,140 C245,140 255,226 296,226" fill="none" stroke="#22272e" stroke-width="1.2" stroke-dasharray="4 3" marker-end="url(#arrow)"/>
+</svg>

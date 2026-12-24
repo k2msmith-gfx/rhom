@@ -1,0 +1,64 @@
+// A drawing as data: an enum says what kinds of shape there are, and
+// `match` says what to do with each.
+//
+//     rhom shapes.rhom          writes shapes.png
+
+import canvas { Canvas, Pen, canvas, disc, line, outline, polygon, save }
+
+enum Shape {
+    Disc(centre: vec2, radius: float, colour: vec3)
+    Line(a: vec2, b: vec2, pen: Pen = Pen())
+    Polygon(centre: vec2, radius: float, sides: int, pen: Pen = Pen())
+    Group(parts: [Shape])
+}
+
+fn draw(c: Canvas, s: Shape) {
+    match s {
+        Disc(centre, radius, colour) => c.disc(centre, radius, colour)
+        Line(a, b, pen) => c.line(a, b, pen)
+        Polygon(centre, radius, sides, pen) => c.outline(polygon(centre, radius, sides), pen)
+        Group(parts) => {
+            for part in parts { c.draw(part) }
+        }
+    }
+}
+
+/// How many shapes there are in s, counting the ones inside groups.
+fn count(s: Shape) -> int {
+    match s {
+        Group(parts) => parts |> fold(0, fn(n, part) { n + count(part) })
+        _ => 1
+    }
+}
+
+let green = vec3(0.23, 0.56, 0.36)
+let brown = Pen(vec3(0.45, 0.30, 0.20), 0.04)
+
+/// A tree: a trunk and three rounds of leaves.
+fn tree(at: vec2) -> Shape {
+    let parts: [Shape] = [
+        Line(at, at + vec2(0, 0.35), brown),
+        Disc(at + vec2(-0.12, 0.42), 0.16, green),
+        Disc(at + vec2(0.12, 0.42), 0.16, green),
+        Disc(at + vec2(0, 0.58), 0.17, green * 1.2)]
+    Group(parts)
+}
+
+fn main() {
+    let sun = Disc(vec2(1.4, 0.6), 0.22, vec3(0.98, 0.78, 0.20))
+    let ground = Line(vec2(-2, -0.5), vec2(2, -0.5), Pen(green * 0.7, 0.03))
+    let scene: [Shape] = [
+        sun,
+        Polygon(vec2(1.4, 0.6), 0.32, 12, Pen(vec3(0.98, 0.78, 0.20))),
+        ground,
+        tree(vec2(-1.3, -0.5)),
+        tree(vec2(-0.5, -0.5)),
+        tree(vec2(0.4, -0.5))]
+    let picture = Group(scene)
+
+    let c = canvas(480, 240)
+    c.draw(picture)
+    c.save("shapes.png")
+    print("{count(picture)} shapes")
+    print(sun)
+}

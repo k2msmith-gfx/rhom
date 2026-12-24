@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="230" viewBox="0 0 720 230" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#22272e">
+  <rect width="720" height="230" fill="#fbfaf7"/>
+  <text x="360" y="28" text-anchor="middle" font-weight="bold">One row of pixels, with squares 40 wide</text>
+
+  <!-- squares -->
+  <rect x="60"  y="60" width="160" height="44" fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5"/>
+  <rect x="220" y="60" width="160" height="44" fill="#ffffff" stroke="#2f6fb5" stroke-width="1.5"/>
+  <rect x="380" y="60" width="160" height="44" fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5"/>
+  <rect x="540" y="60" width="120" height="44" fill="#ffffff" stroke="#2f6fb5" stroke-width="1.5" stroke-dasharray="5 4"/>
+
+  <!-- x axis labels -->
+  <g font-family="Menlo, Consolas, monospace" font-size="13" text-anchor="middle" fill="#8a8f98">
+    <text x="60"  y="52">x = 0</text>
+    <text x="220" y="52">40</text>
+    <text x="380" y="52">80</text>
+    <text x="540" y="52">120</text>
+  </g>
+
+  <!-- the pixel -->
+  <line x1="472" y1="60" x2="472" y2="104" stroke="#d9772b" stroke-width="3"/>
+  <text x="472" y="124" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="13" fill="#d9772b">x = 103</text>
+
+  <!-- x / size -->
+  <g font-family="Menlo, Consolas, monospace" font-size="13" text-anchor="middle">
+    <text x="140" y="87">0</text>
+    <text x="300" y="87">1</text>
+    <text x="420" y="87">2</text>
+    <text x="600" y="87">3</text>
+  </g>
+
+  <!-- x % size brace -->
+  <line x1="380" y1="140" x2="472" y2="140" stroke="#3a8f5c" stroke-width="1.5"/>
+  <line x1="380" y1="134" x2="380" y2="146" stroke="#3a8f5c" stroke-width="1.5"/>
+  <line x1="472" y1="134" x2="472" y2="146" stroke="#3a8f5c" stroke-width="1.5"/>
+
+  <text x="60" y="180"><tspan font-family="Menlo, Consolas, monospace" font-size="13" fill="#2f6fb5">x / size</tspan> is which square the pixel is in: 103 / 40 is 2, since an int divided by an int is an int.</text>
+  <text x="60" y="204"><tspan font-family="Menlo, Consolas, monospace" font-size="13" fill="#3a8f5c">x % size</tspan> is how far into that square it is: 103 % 40 is 23.</text>
+</svg>

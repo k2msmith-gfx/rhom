@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="300" viewBox="0 0 720 300" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#22272e">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#22272e"/>
+    </marker>
+  </defs>
+  <rect width="720" height="300" fill="#fbfaf7"/>
+
+  <text x="20" y="32" font-weight="bold">A typed caller: the types are known, so the call goes straight to C</text>
+  <rect x="20" y="48" width="250" height="60" rx="6" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+  <text x="34" y="72" font-family="Menlo, Consolas, monospace" font-size="13">fn root(x: float) -&gt; float {</text>
+  <text x="34" y="92" font-family="Menlo, Consolas, monospace" font-size="13" xml:space="preserve">    sqrt(x) }</text>
+  <line x1="270" y1="78" x2="528" y2="78" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="399" y="70" text-anchor="middle" font-size="12" fill="#8a8f98">x is already a C double, in a register</text>
+  <rect x="530" y="48" width="170" height="60" rx="6" fill="#dcefe3" stroke="#3a8f5c" stroke-width="1.5"/>
+  <text x="615" y="74" text-anchor="middle" font-weight="bold">C</text>
+  <text x="615" y="94" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="13">double sqrt(double)</text>
+
+  <line x1="20" y1="136" x2="700" y2="136" stroke="#8a8f98" stroke-width="1" stroke-dasharray="4 4"/>
+
+  <text x="20" y="166" font-weight="bold">An untyped caller: the value is checked and unwrapped first</text>
+  <rect x="20" y="182" width="170" height="60" rx="6" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+  <text x="34" y="206" font-family="Menlo, Consolas, monospace" font-size="13">fn root(x) {</text>
+  <text x="34" y="226" font-family="Menlo, Consolas, monospace" font-size="13" xml:space="preserve">    sqrt(x) }</text>
+  <line x1="190" y1="212" x2="248" y2="212" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <rect x="250" y="172" width="220" height="80" rx="6" fill="#fbe6d3" stroke="#d9772b" stroke-width="1.5"/>
+  <text x="360" y="196" text-anchor="middle" font-weight="bold">The generic entry</text>
+  <text x="360" y="216" text-anchor="middle" font-size="12">Is x a number? If not, an error</text>
+  <text x="360" y="234" text-anchor="middle" font-size="12">with a line and a hint. Unwrap it.</text>
+  <line x1="470" y1="212" x2="528" y2="212" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <rect x="530" y="182" width="170" height="60" rx="6" fill="#dcefe3" stroke="#3a8f5c" stroke-width="1.5"/>
+  <text x="615" y="208" text-anchor="middle" font-weight="bold">C</text>
+  <text x="615" y="228" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="13">double sqrt(double)</text>
+
+  <text x="360" y="282" text-anchor="middle" font-size="12" fill="#8a8f98">Either way C is never handed a value of the wrong type.</text>
+</svg>

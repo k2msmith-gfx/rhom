@@ -1,0 +1,38 @@
+// Squares and rings together. Each square of the board holds its own set
+// of rings, and every other square swaps two of the colours.
+//
+//     rhom weave.rhom           writes weave.png
+
+let size = 80           // the side of a square
+let width = 10.0        // how wide a ring is
+
+let navy  = vec3(0.15, 0.20, 0.30)
+let red   = vec3(0.85, 0.35, 0.25)
+let cream = vec3(0.90, 0.88, 0.80)
+
+fn main() {
+    let img = image(480, 240)
+    for y in 0..img.height {
+        for x in 0..img.width {
+            let odd = (x / size + y / size) % 2 == 1
+            // where the pixel is inside its own square, from the middle
+            let local = vec2(x % size, y % size) - vec2(size / 2, size / 2)
+            let band = int(length(local) / width)
+
+            var c = cream
+            if band % 2 == 0 {
+                c = if odd { red } else { navy }
+            }
+            if band > 3 {
+                c = if odd { navy } else { red }    // the corners
+            }
+            img[x, y] = c
+        }
+    }
+    // a frame, drawn with a loop that takes steps
+    for x in 0..img.width step 2 {
+        img[x, 0] = cream
+        img[x, img.height - 1] = cream
+    }
+    img.save("weave.png")
+}

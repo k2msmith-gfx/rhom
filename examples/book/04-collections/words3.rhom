@@ -1,0 +1,123 @@
+// The word count as a picture: a bar chart, with the words written in a
+// font that is a map from a letter to its dots.
+//
+//     rhom words3.rhom              writes words.png from speech.txt
+//     rhom words3.rhom FILE         from a file of yours
+
+let paper = vec3(0.98, 0.97, 0.94)
+let ink   = vec3(0.13, 0.15, 0.18)
+let blue  = vec3(0.18, 0.44, 0.71)
+
+// ---- counting, as in words2.rhom ----
+
+fn words(text) {
+    var clean = text.lower()
+    for mark in [",", ".", "--", "\n"] {
+        clean = clean.replace(mark, " ")
+    }
+    clean.split(" ") |> filter(fn(w) { w != "" })
+}
+
+fn tally(words) {
+    var counts: [str: int] = [:]
+    for w in words {
+        counts[w] = counts.get(w, 0) + 1
+    }
+    counts
+}
+
+fn ranked(counts) {
+    var pairs = []
+    for (word, n) in counts {
+        pairs.push((word, n))
+    }
+    sort(pairs, fn(a, b) { a.1 > b.1 })
+}
+
+// ---- drawing ----
+
+/// A letter is 3 dots wide and 5 high: five rows, top to bottom.
+let font = [
+    'a': ".#. #.# ### #.# #.#",  'b': "##. #.# ##. #.# ##.",
+    'c': ".## #.. #.. #.. .##",  'd': "##. #.# #.# #.# ##.",
+    'e': "### #.. ##. #.. ###",  'f': "### #.. ##. #.. #..",
+    'g': ".## #.. #.# #.# .##",  'h': "#.# #.# ### #.# #.#",
+    'i': "### .#. .#. .#. ###",  'j': "..# ..# ..# #.# .#.",
+    'k': "#.# #.# ##. #.# #.#",  'l': "#.. #.. #.. #.. ###",
+    'm': "#.# ### #.# #.# #.#",  'n': "### #.# #.# #.# #.#",
+    'o': ".#. #.# #.# #.# .#.",  'p': "##. #.# ##. #.. #..",
+    'q': ".#. #.# #.# .#. ..#",  'r': "##. #.# ##. #.# #.#",
+    's': ".## #.. .#. ..# ##.",  't': "### .#. .#. .#. .#.",
+    'u': "#.# #.# #.# #.# ###",  'v': "#.# #.# #.# #.# .#.",
+    'w': "#.# #.# #.# ### #.#",  'x': "#.# #.# .#. #.# #.#",
+    'y': "#.# #.# .#. .#. .#.",  'z': "### ..# .#. #.. ###",
+    '0': "### #.# #.# #.# ###",  '1': ".#. ##. .#. .#. ###",
+    '2': "##. ..# .#. #.. ###",  '3': "##. ..# .#. ..# ##.",
+    '4': "#.# #.# ### ..# ..#",  '5': "### #.. ##. ..# ##.",
+    '6': ".## #.. ### #.# ###",  '7': "### ..# .#. .#. .#.",
+    '8': "### #.# ### #.# ###",  '9': "### #.# ### ..# ##.",
+    '-': "... ... ### ... ..."]
+
+fn fill(img, colour) {
+    for y in 0..img.height {
+        for x in 0..img.width {
+            img[x, y] = colour
+        }
+    }
+}
+
+/// A filled rectangle, w by h, with its top left corner at (x, y).
+fn rect(img, x, y, w, h, colour) {
+    for py in y..y + h {
+        for px in x..x + w {
+            img[px, py] = colour
+        }
+    }
+}
+
+/// Write text with its top left corner at (x, y). Each dot of a letter is
+/// a square `dot` pixels wide. A character the font lacks leaves a space.
+fn write(img, text, x, y, colour = ink, dot = 2) {
+    var left = x
+    for c in text.lower() {
+        let shape = font[c]
+        if shape != none {
+            let rows = shape.split(" ")
+            for r in 0..5 {
+                for k in 0..3 {
+                    if rows[r][k] == '#' {
+                        rect(img, left + k * dot, y + r * dot, dot, dot, colour)
+                    }
+                }
+            }
+        }
+        left += 4 * dot
+    }
+}
+
+/// A bar for each (word, count) pair, the longest as wide as the room.
+fn chart(img, pairs) {
+    let most = pairs[0].1
+    let room = img.width - 150
+    var y = 16
+    for (word, n) in pairs {
+        write(img, word, 12, y + 3)
+        let w = room * n / most
+        rect(img, 100, y, w, 16, blue)
+        write(img, str(n), 100 + w + 6, y + 3)
+        y += 26
+    }
+}
+
+fn main() {
+    let file = if args().len > 0 { args()[0] } else { "speech.txt" }
+    let top = words(read_file(file))
+        |> filter(fn(w) { w.len > 3 })
+        |> tally
+        |> ranked
+
+    let img = image(480, 240)
+    fill(img, paper)
+    chart(img, top[..8])
+    img.save("words.png")
+}

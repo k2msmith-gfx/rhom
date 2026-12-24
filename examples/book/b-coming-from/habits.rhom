@@ -1,0 +1,94 @@
+// Appendix B: the Rhom way of saying what you say in another language.
+//
+//     rhom examples/book/b-coming-from/habits.rhom
+
+struct Point { x: float, y: float }
+
+struct Counter { count: int }
+
+// No classes: a "method" is a function whose first parameter is the struct.
+fn bumped(c: Counter) -> Counter { Counter(c.count + 1) }
+
+fn move_right(p: Point) -> Point {
+    var q = p
+    q.x += 1          // changes the copy
+    q
+}
+
+fn add_one(var xs: [int]) {
+    xs.push(1)        // changes the caller's array
+}
+
+fn lookup(table, key) {
+    let found = table[key]
+    if found == none { "no {key}" } else { "{key} is {found}" }
+}
+
+fn main() {
+    // Joining text: `++`, or put values in with braces.
+    let n = 3
+    print("n = " ++ str(n), "n = {n}", "pi is {PI:.3}")
+
+    // Division: two ints give an int.
+    print(7 / 2, 7.0 / 2, float(7) / 2, 7 % 2)
+
+    // let does not change; var does.
+    let limit = 10
+    var total = 0
+    total += limit
+    print(total)
+
+    // if is an expression: there is no `? :`.
+    let size = if total > 5 { "big" } else { "small" }
+    print(size)
+
+    // A struct is a value: assigning copies it.
+    var a = Point(1, 2)
+    var b = a
+    b.x = 99
+    print(a, b, move_right(a), a)
+
+    // An array or a map is a reference: assigning shares it.
+    var xs = [1, 2]
+    var ys = xs
+    ys.push(3)
+    add_one(xs)
+    print(xs, ys, xs.copy() == xs)
+
+    // none, not null. A map lookup gives none for a missing key.
+    let ages = ["ada": 36]
+    print(lookup(ages, "ada"), lookup(ages, "bob"), ages.get("bob", 0))
+
+    // && || ! for and, or, not.
+    print(total > 5 && !(n > 5) || false)
+
+    // No classes or methods, but the dot calls a function.
+    let c = Counter(0)
+    print(c.bumped().bumped().count)
+
+    // Loops over ranges and collections; no `for (;;)`.
+    for i in 0..3 { print(i) }
+    for x in xs { print(x) }
+    for (name, age) in ages { print(name, age) }
+
+    // Errors are caught with try, and overflow is an error.
+    let big = 9223372036854775807
+    let more = try big + 1 catch e { print(e.message)
+        0 }
+    print(more)
+
+    // A long expression: the operator ends the line, it does not start it.
+    let sum = 1 +
+        2 +
+        3
+    let diff = 10 -
+        4
+    print(sum, diff)
+
+    // == compares contents, also of arrays, strs and structs.
+    print([1, 2] == [1, 2], "ab" == "a" ++ "b", Point(1, 2) == Point(1, 2), 1 == 1.0)
+
+    // Lambdas and the functional three.
+    let squares = xs |> map(fn(x) { x * x }) |> filter(fn(x) { x > 1 })
+    print(squares, fold(squares, 0, fn(acc, x) { acc + x }))
+}

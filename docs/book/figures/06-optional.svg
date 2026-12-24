@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="230" viewBox="0 0 720 230" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#22272e">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#22272e"/>
+    </marker>
+  </defs>
+  <rect width="720" height="230" fill="#fbfaf7"/>
+  <text x="360" y="26" text-anchor="middle" font-weight="bold">insert(tree, 30): the path to the new node is made again, the rest is shared</text>
+
+  <g font-family="Menlo, Consolas, monospace" font-size="13" text-anchor="middle">
+    <!-- old tree -->
+    <text x="120" y="56" font-family="Helvetica, Arial, sans-serif" fill="#8a8f98" font-size="12">the old tree</text>
+    <circle cx="120" cy="86" r="20" fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5"/><text x="120" y="91">50</text>
+    <circle cx="60" cy="150" r="20" fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5"/><text x="60" y="155">20</text>
+    <circle cx="200" cy="150" r="20" fill="#dcefe3" stroke="#3a8f5c" stroke-width="1.5"/><text x="200" y="155">70</text>
+    <!-- new tree -->
+    <text x="470" y="56" font-family="Helvetica, Arial, sans-serif" fill="#8a8f98" font-size="12">the new tree</text>
+    <circle cx="470" cy="86" r="20" fill="#fbe6d3" stroke="#d9772b" stroke-width="1.5"/><text x="470" y="91">50</text>
+    <circle cx="410" cy="150" r="20" fill="#fbe6d3" stroke="#d9772b" stroke-width="1.5"/><text x="410" y="155">20</text>
+    <circle cx="470" cy="204" r="20" fill="#fbe6d3" stroke="#d9772b" stroke-width="1.5"/><text x="470" y="209">30</text>
+  </g>
+  <g stroke="#22272e" stroke-width="1.5">
+    <line x1="106" y1="100" x2="72" y2="134"/>
+    <line x1="136" y1="99" x2="186" y2="136"/>
+    <line x1="456" y1="100" x2="422" y2="134"/>
+    <line x1="423" y1="166" x2="456" y2="190"/>
+  </g>
+  <path d="M488,96 C420,128 300,128 222,144" fill="none" stroke="#3a8f5c" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+  <text x="340" y="118" text-anchor="middle" font-size="12" fill="#3a8f5c">shared</text>
+  <text x="545" y="146" font-size="12">left and right are</text>
+  <text x="545" y="163" font-size="12"><tspan font-family="Menlo, Consolas, monospace">Node?</tspan>: a Node, or none</text>
+  <text x="545" y="180" font-size="12">where the tree ends.</text>
+</svg>

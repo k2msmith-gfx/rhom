@@ -1,0 +1,29 @@
+// Tests for a few small functions, with the macros of tests.rhom.
+//
+//     cd examples/book/15-macros/testing && rhom shapes_test.rhom
+
+import tests { test!, expect! }
+
+fn area(w, h) { w * h }
+
+fn perimeter(w, h) { 2 * w + h }          // wrong on purpose
+
+fn initials(name: str) -> str {
+    split(name, " ") |> map(fn(word) { upper(word[0]) }) |> join("")
+}
+
+fn main() {
+    test!("area") {
+        expect!(area(3, 4) == 12)
+        expect!(area(0, 9) == 0)
+    }
+    test!("perimeter") {
+        expect!(perimeter(1, 1) == 4)
+        expect!(perimeter(3, 4) == 14)
+    }
+    test!("initials") {
+        expect!(initials("ada lovelace") == "AL")
+        expect!(initials("") == "")
+    }
+    tests.report()
+}

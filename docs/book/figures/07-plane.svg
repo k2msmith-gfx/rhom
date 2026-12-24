@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="310" viewBox="0 0 720 310" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#22272e">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#22272e"/>
+    </marker>
+    <marker id="arrowg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#8a8f98"/>
+    </marker>
+  </defs>
+  <rect width="720" height="310" fill="#fbfaf7"/>
+
+  <!-- the image -->
+  <text x="150" y="30" text-anchor="middle" font-weight="bold">The image: pixels</text>
+  <rect x="30" y="60" width="240" height="160" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+  <g stroke="#8a8f98" stroke-width="0.5">
+    <path d="M60,60v160 M90,60v160 M120,60v160 M150,60v160 M180,60v160 M210,60v160 M240,60v160"/>
+    <path d="M30,92h240 M30,124h240 M30,156h240 M30,188h240"/>
+  </g>
+  <rect x="210" y="92" width="30" height="32" fill="#fbe6d3" stroke="#d9772b" stroke-width="1.5"/>
+  <circle cx="225" cy="108" r="3" fill="#d9772b"/>
+  <text x="30" y="52" font-family="Menlo, Consolas, monospace" font-size="12">(0, 0)</text>
+  <text x="270" y="240" text-anchor="end" font-family="Menlo, Consolas, monospace" font-size="12">(479, 319)</text>
+  <line x1="30" y1="252" x2="110" y2="252" stroke="#8a8f98" stroke-width="1.2" marker-end="url(#arrowg)"/>
+  <text x="118" y="256" font-size="12" fill="#8a8f98">x grows to the right</text>
+  <line x1="16" y1="60" x2="16" y2="130" stroke="#8a8f98" stroke-width="1.2" marker-end="url(#arrowg)"/>
+  <text x="30" y="282" font-size="12" fill="#8a8f98">y grows downwards</text>
+  <text x="225" y="142" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="12" fill="#d9772b">(x, y)</text>
+
+  <!-- arrow -->
+  <path d="M240,100 C300,70 400,70 548,104" fill="none" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="348" y="62" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="12">view.point(img, x, y)</text>
+
+  <!-- the plane -->
+  <text x="550" y="30" text-anchor="middle" font-weight="bold">The complex plane: numbers</text>
+  <rect x="430" y="60" width="240" height="160" fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5"/>
+  <line x1="430" y1="140" x2="670" y2="140" stroke="#22272e" stroke-width="1"/>
+  <line x1="600" y1="60" x2="600" y2="220" stroke="#22272e" stroke-width="1"/>
+  <!-- rough set outline -->
+  <path d="M617,140 c0,-22 -18,-40 -40,-36 c-14,3 -22,14 -24,24 c-4,-8 -22,-10 -26,2 c-2,5 -2,15 0,20 c4,12 22,10 26,2 c2,10 10,21 24,24 c22,4 40,-14 40,-36 z" fill="#22272e"/>
+  <circle cx="552" cy="108" r="3" fill="#d9772b"/>
+  <text x="546" y="100" text-anchor="end" font-family="Menlo, Consolas, monospace" font-size="12" fill="#d9772b">c</text>
+  <circle cx="550" cy="140" r="3.5" fill="#fbfaf7" stroke="#22272e"/>
+  <text x="550" y="238" text-anchor="middle" font-size="12">centre is -0.75 + 0i</text>
+  <text x="676" y="144" font-size="12">re</text>
+  <text x="604" y="54" font-size="12">im</text>
+  <line x1="430" y1="262" x2="670" y2="262" stroke="#22272e" stroke-width="1.2" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <text x="550" y="282" text-anchor="middle" font-size="12">width is 3.6, so one pixel is 3.6 / 480 = 0.0075</text>
+  <text x="434" y="216" font-size="11" fill="#2f6fb5">-2.55</text>
+  <text x="666" y="216" text-anchor="end" font-size="11" fill="#2f6fb5">1.05</text>
+</svg>
