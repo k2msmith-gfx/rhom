@@ -172,6 +172,12 @@ fn main() {
         }
     }
 
+    // A prompt started in a package's directory works in that package.
+    if file.is_none() {
+        if let Err(d) = image.adopt_package(std::path::Path::new("."), false) {
+            eprintln!("{}", image.render(&d));
+        }
+    }
     let session = Session::new(image.clone(), &module);
     let served = addr.is_some() || swank_addr.is_some();
     let prompt = file.is_none() && code.is_none() && (!served || std::io::stdin().is_terminal());

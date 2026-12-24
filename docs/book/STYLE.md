@@ -19,8 +19,8 @@ Notes for whoever adds to or repairs a chapter.
   write those themselves. No ray-sphere intersection, no BVH.
 - Every listing is in a file under `examples/book` and has been run. Output
   shown in the text is pasted from a real run, never written from memory.
-  `docs/design.md` describes some things that are not built (`zip`,
-  `enumerate`, a range as a value): if it has not run, it is not in the book.
+  `docs/design.md` describes some things that are not built (a range as a
+  value, for one): if it has not run, it is not in the book.
 - Examples evolve: a chapter starts small and adds to the same program,
   as `plot.rhom`, `plot2.rhom`, ... or steps of one file. Later chapters
   pick up earlier programs by name.

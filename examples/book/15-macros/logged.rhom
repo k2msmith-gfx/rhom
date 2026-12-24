@@ -1,0 +1,39 @@
+// A macro on the line before a function is given the whole function.
+// `logged!` gives back the same function with a body that prints each
+// call and what it gave.
+
+/// The function f, saying what it is called with and what it gives.
+macro logged(f) {
+    let label = f.name
+    let args = f.params
+    with_body(f, quote {
+        print("-> " ++ $label, $...args)
+        let out = $(f.body)
+        print("<- " ++ $label, out)
+        out
+    })
+}
+
+/// What a macro sees of the function under it.
+macro seen(f) {
+    print("name  ", f.name)
+    print("params", map(f.params, source), f.types)
+    print("result", f.result)
+    print("body  ", source(f.body))
+    f
+}
+
+logged!
+/// The area of a w by h rectangle.
+fn area(w: float, h: float) -> float { w * h }
+
+logged!
+fn hypot(a: float, b: float) -> float { sqrt(area(a, a) + area(b, b)) }
+
+seen!
+fn double(n: int, times = 1) -> int { n * 2 * times }
+
+fn main() {
+    print(hypot(3.0, 4.0))
+    print(signature("area"), "--", doc("area"))
+}

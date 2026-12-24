@@ -1,0 +1,12 @@
+// Chapter 2: ints written in sixteens and in twos, and two functions for
+// the sign of a number and the part after its point.
+//
+//     rhom examples/book/02-values/hex.rhom
+
+fn main() {
+    print(0xff, 0x10, 0b1010, 0xff8800)
+    let orange = 0xff8800
+    print(orange >> 16, (orange >> 8) & 0xff, orange & 0xff)
+    print(sign(-4), sign(0), sign(2.5))
+    print(fract(2.75), fract(-0.25), 2.75 - fract(2.75))
+}

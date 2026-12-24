@@ -427,7 +427,14 @@ impl<'c, 'g> Codegen<'c, 'g> {
 
     /// `[a, b, c]`
     pub(super) fn array_literal(&mut self, items: &[Expr], want: Option<Ty>) -> R<TV<'c>> {
-        let values = self.exprs(items)?;
+        let mut values = self.exprs(items)?;
+        // Against a declared element type, each item is checked where it is written.
+        if let Some(elem) = want.filter(|e| *e != Ty::Any) {
+            let what = format!("an element of {}", array_of(elem).kind().a());
+            for (v, item) in values.iter_mut().zip(items) {
+                *v = TV { ty: elem, v: self.coerce(*v, elem, &what, item.pos)? };
+            }
+        }
         let types: Vec<Ty> = values.iter().map(|v| v.ty).collect();
         // Known when every item's type is: one type, or numbers, which are floats if any is.
         let elem = match (want, types.first()) {

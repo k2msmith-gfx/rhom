@@ -114,6 +114,8 @@ Typing is gradual: code with no annotations is fully dynamic, and annotations bu
 - **Annotations are checked, not trusted:** a typed parameter is verified when a dynamic caller enters the function. A wrong type is an error, never undefined behaviour.
 - **Unboxed inside:** once checked, typed values live in registers and on the stack with no tags and no allocation.
 - **Local inference:** `let n = normalize(v)` takes its type from the right-hand side, so annotations are mostly needed only on parameters and struct fields. A `var` with no annotation takes the type of its first value too, so `var i = 0` is an unboxed int; `var x: any = 0` may later hold a value of another type.
+- **Mistakes that are errors, not quiet values:** a top-level `let` with a type is checked when its file loads, used or not; an item of a typed array literal is checked where it is written; a map looked up with a key of another type than its keys is an error (a char in a `[str: int]`, with the hint `str(c)`), since such a key can never be found; a comparison or a sum alone on a line with lines after it is an error ("the result of this `==` is not used"). A name inside the `{...}` of a string counts as a mention of it, as any other use does.
+- **Int literals:** `0xff8800` and `0b1010` are ints written in sixteens and twos. `sign(x)` and `fract(x)` (`x - floor(x)`) work on ints, floats and vectors as `abs` and `floor` do.
 - **Numbers at a boundary:** an `int` given where a `float` is declared is converted, so `area(2)` works for `fn area(r: float)`. No other conversion is implicit.
 - **Errors before running:** where the types on both sides of an operator are known and no definition fits, as in `1 + "a"`, the form is rejected when it is compiled.
 - **Scalar types:** `i8` to `i64`, `u8` to `u64`, `f32`, `f64`, `bool`, plus `int` (i64) and `float` (f64) as the everyday names.
@@ -421,16 +423,38 @@ macro swap(a, b) {
 
 ### Macros on declarations
 
-Not built. A macro call written on the line before a `fn` or `struct` receives that declaration and returns what to define instead.
+A macro's name and `!` alone on the line before a `fn`, a `struct` or an `enum` is a call of the macro with that declaration as its one tree. What the macro gives back is compiled in the declaration's place.
 
 ```
+macro memo(f) {
+    let plain = ident(f.name ++ "_plain")
+    let args  = f.params
+    quote {
+        $(renamed(f, plain))                    // the function as written
+        let cache = [:]
+        $(with_body(f, quote {                  // its heading, a new body
+            let key = ($...args,)
+            if !has(cache, key) { cache[key] = $plain($...args) }
+            cache[key]
+        }))
+    }
+}
+
 memo!
 fn noise(x: int, y: int) -> float { ... }       // results cached in a map
 
-layout!
+shown!
 pub struct Vertex { pos: vec3, normal: vec3, uv: vec2 }
-// also defines Vertex.attributes for a GPU vertex buffer
+// also defines show(v: Vertex)
 ```
+
+- **Syntax:** the line is `name!` or `m.name!` with nothing after it; the parser takes it with the declaration that follows, so it reads as a `MacroCall` whose argument is the declaration. `pub` stays outside the call: the macro is given the bare declaration, and each definition it makes is public. `///` lines before or after the macro's line document the declaration. At the prompt a macro's line alone is unfinished input.
+- **Several lines:** of the macros before one declaration, the nearest works first. If it made several definitions, the next is given the one with the declaration's name, and the others stay beside it.
+- **The result:** one definition, or a block of them, each compiled as a top-level form of the file. The image keeps the form as written under the declaration's name, so redefining the macro, or a struct the function uses, compiles it again.
+- **Parts of a tree:** after a dot, a tree has `.kind`, `.name`, `.parts` and `.source`; a function's has `.params` (names, as trees), `.types` and `.result` (as strs, or none), `.body` and `.doc`; a struct's has `.fields`, `.types` and `.doc`. These are read like `s.len`, so they add no global names.
+- **Making a declaration:** `with_body(f, body)` is f with its heading as written and another body; `renamed(decl, name)` is the declaration under another name. In a quote, `fn $name(...)` names a function by a tree, `v.$field` a field, and `$T` where a type is written puts in a type: the tree of a name or of a struct, or a type's text such as one of `.types`.
+- **Hygiene across quotes:** every quote built while one macro call is expanded marks the names it binds with the same number, and a name one quote binds and another uses is the same name. So `cache` above is one variable, new for each use of `memo!`.
+- **Not built:** values on the macro's line (`memo!(100)`); the kinds of an enum as trees.
 
 Because a declaration macro receives a whole typed function as a tree, a library can translate a Rhom function into shader code. That is a use the design allows, not a planned feature.
 
@@ -534,7 +558,7 @@ main> ,quit
 - **Answers:** an `eval` answer carries the printed value, whatever the form printed (also when it failed), and on failure a message and backtrace. It says whether the host stopped the evaluation or the code failed.
 - **Printing:** a value is printed in a form that can be read back, pretty-printed to 80 columns. A definition prints its name; a `let` and a form whose value is `none` print nothing.
 - **Break REPL:** an error nothing will catch stops with the frames live. Input is evaluated in the selected frame, with its locals in scope. `,frames`, `,frame N`, `,locals`, `,return EXPR` and `,abort` are the commands; `,return` continues as if the failed expression had produced the value. An error handled by `try` never breaks. A client that installs no break handler gets the error reported and the stack unwound.
-- **Comma commands:** these belong to the terminal client, not the language: `,load FILE`, `,time EXPR`, `,expand FORM`, `,bt`, `,help`, `,quit`. `load`, `expand`, `in` and `reload` are ordinary forms, so every client has them.
+- **Comma commands:** these belong to the terminal client, not the language: `,load FILE`, `,time EXPR`, `,expand FORM`, `,bt`, `,help`, `,quit`. `,time` reports how long the code ran, and apart from that what compiling and printing the line took: compiling a line takes milliseconds whatever it calls, and counted in, it made a short run at the prompt look several times slower than the same call from `main`. The prompt started in a package's directory, or given one of its files with `,load`, reads the package file, so `import` finds the packages it needs. `load`, `expand`, `in` and `reload` are ordinary forms, so every client has them.
 - **Interrupt:** it is out of band. Ctrl-C at the prompt, or `interrupt` on a second connection, sets a flag that the evaluating thread tests at its next safe point. Where a break handler is installed (the terminal, an editor over Swank), the thread stops there, at the break prompt: not an error, so it can go on (`,continue`) or step. Without one the evaluation is given up, as before.
 - **Stepping:** a step stops at the next safe point, so its steps are a function entered and a loop's next turn: `,step` at the next one, `,next` at the next one in this function or a caller, so calls are stepped over, and `,out` at the next one in a caller. A thread steps by setting a bit of the safe-point flag, which other threads see and ignore. A safe point notes its position in the frame record only on its slow path, when the flag is set, so code that is not stopping pays nothing for it. Stepping statement by statement would need a test before each statement: not built.
 - **Swank:** `--swank ADDR` serves SLIME's protocol (src/swank.rs), for rayed. A request on thread t runs on a fresh thread; `:repl-thread` is the connection's worker, which evaluates with a break handler that serves the debugger from inside the stopped operation, a level deeper for an error at a break. `input()` asks the editor (`:read-from-minibuffer`). With no program, the main thread is lent to the sends, since on macOS a window opens only there: a send runs on it when it is free, and the next send waits for it up to two seconds, so sends keep their order; past that it is a program that keeps the thread, such as a window's loop, and later sends run beside it on the worker (thread 2 in the protocol is the main thread). A send from a file not loaded yet first sets it up as `rhom run` would: its package, and its folder as where modules are found. `(rhom:fast t)` switches the image to fast code, as `-O` compiles, and `(rhom:fast nil)` back: what is defined is compiled again the new way, sealed modules aside; a frame without locals tells the debugger why in their place. Cross-references (`swank:xref`) count only the names a function does not bind itself, so a parameter or local of the same name, or a struct's field, is not a use; a bare name is of the module it resolves to there.
@@ -695,11 +719,11 @@ The compiler is proposed in Rust on LLVM’s ORC JIT, built in stages that each 
    - A top-level `let` or `var` is read as an `any` even when it has a type annotation. Pass the scene to typed functions as a parameter.
    - The `f64` types (`vec3d`, `mat4d`) and the sized scalars (`f32`, `i32`, `u8`) are not built.
    - The transforms return a matrix and take no matrix: `translate(v)`, `rotate(angle, axis)`, `scale(k)`; combine them with `*`. Quaternions come from `quat(x, y, z, w)` and `axis_angle(axis, angle)`.
-   - Arrays: literals, `[T](n, value)`, indexing, `len`, `push`, `pop`, `insert`, `remove`, `clear`, `copy`, `reverse`, `map`, `filter`, `fold`, `++`, `for`, slices and `sort`. Not built: `zip`, `reserve`, `.ptr` and `.bytes`, and the rule that changing an array needs a `var` binding, which waits on the open decision about array mutability.
+   - Arrays: literals, `[T](n, value)`, indexing, `len`, `push`, `pop`, `insert`, `remove`, `clear`, `copy`, `reverse`, `map`, `filter`, `fold`, `sum`, `zip`, `enumerate`, `++`, `for`, slices and `sort`. `zip(a, b)` and `enumerate(a)` give arrays of pairs, for `for (i, x) in enumerate(a)`. Not built: `reserve`, `.ptr` and `.bytes`, and the rule that changing an array needs a `var` binding, which waits on the open decision about array mutability.
    - The element type of an array literal is that of its items (ints among floats are floats; other mixtures give `[any]`). Where the compiler does not know the types of the items, the array takes its type from their values when it is made.
    - A range exists only as what a `for` loop goes through. `for` goes through ranges, arrays and maps, not yet strings.
    - Maps are built as in Maps above, with these differences: keys and values are kept as tagged values whatever the map's type; `map`, `filter` and `fold` do not take a map; a struct is hashed by its fields, not by a `hash` of its own; and `m[k]` is an `any` in typed code, or a `Node?` where the values are `Node`s. Taking a key out moves the later ones down, so it costs time in proportion to the size of the map.
-   - `image` is in the prelude, not in a `std.image` module: `image(w, h)`, `img[x, y]` (a `vec4`; assigning a `vec3` sets alpha to 1), `.width`, `.height`, and `save(img, path)` for `.png` (not compressed) and `.ppm`. Reading an image file and `window` are not built.
+   - `image` is in the prelude, not in a `std.image` module: `image(w, h)`, `img[x, y]` (a `vec4`; assigning a `vec3` sets alpha to 1), `.width`, `.height`, and `save(img, path)` for `.png` (compressed) and `.ppm`. Reading an image file and `window` are not built.
    - `v[i] = x` on a vector needs the variable's type to be known, because an array is changed in place and a vector is a value. `v.x = x` works everywhere.
 5. **Garbage collector.** A precise collector with pinning, replacing the simple one used in stages 1 to 4. Then the thread library: spawn, channels, locks and the parallel pool.
    How stage 5 was built, and what it left for later:
@@ -740,7 +764,7 @@ The compiler is proposed in Rust on LLVM’s ORC JIT, built in stages that each 
    - Named arguments and defaults for functions are built. A call that names a value or leaves one out is completed when it runs, from the function's definition at that moment, so it costs a lookup that a call with every argument in place does not. A default written inside `fn(...)` without a name is an error.
    - A struct waits to be compiled like a constant or a C function, and a waiting declaration brings with it the ones it mentions. So the types of an `extern fn` are checked when it is first used; only that the C function exists is checked when the file loads.
    - Tested on macOS on ARM64 only.
-7. **Live-image depth.** Dependency tracking, struct migration, the resumable debugger and `seal` are built; a background optimisation tier was measured and decided against (Live image, item 7). Macros are built as in Macros, except declaration macros and `match` on trees.
+7. **Live-image depth.** Dependency tracking, struct migration, the resumable debugger and `seal` are built; a background optimisation tier was measured and decided against (Live image, item 7). Macros are built as in Macros, declaration macros included, except `match` on trees.
 8. **Bundles for students, Windows included.** Not started; to do when the language is ready to hand out. A student gets one download per system and needs no Nix, Rust or LLVM: `bin/rhom`, the C libraries beside it (SDL3, wgpu-native), and the bundled packages in `lib/rhom`.
    - For every system: `rhom` looks for C libraries in its own `lib` directory as well as in `RHOM_LIBRARY_PATH`, and a build step produces the bundle.
    - For Windows, a native `rhom.exe` and not WSL, since wgpu reaches DirectX 12 directly there:

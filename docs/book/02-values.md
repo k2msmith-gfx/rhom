@@ -31,6 +31,31 @@ true true
   `floor` and `ceil` give floats.
 - An int and a float compare as numbers: `1 == 1.0`.
 
+An int can also be written in sixteens, after `0x`, or in twos, after `0b`
+(`hex.rhom`). Colours are often given that way:
+
+```
+    print(0xff, 0x10, 0b1010, 0xff8800)
+    let orange = 0xff8800
+    print(orange >> 16, (orange >> 8) & 0xff, orange & 0xff)
+    print(sign(-4), sign(0), sign(2.5))
+    print(fract(2.75), fract(-0.25), 2.75 - fract(2.75))
+```
+
+```
+255 16 10 16746496
+255 136 0
+-1 0 1.0
+0.75 0.75 2.0
+```
+
+- `>>` moves the bits of an int to the right and `&` keeps the bits both
+  sides have, so the second line takes the red, green and blue out of one
+  number.
+- `sign(x)` is -1, 0 or 1, an int for an int and a float for a float.
+- `fract(x)` is what is left of x above the whole number below it, so
+  `fract(-0.25)` is 0.75, not -0.25. It is what makes a pattern repeat.
+
 > **Coming from Python:** there is no `//`. `/` on two ints already does
 > what `//` does there. When a picture comes out one flat colour, look
 > for an int division first.

@@ -132,7 +132,7 @@ fn mix(a, b, t)
 Between a and b: a when t is 0, b when t is 1.
 main> ,help
   ,load FILE   evaluate a file
-  ,time EXPR   evaluate, and print how long it took
+  ,time EXPR   evaluate, and print how long it ran
   ,doc NAME    how a function or struct is defined, and what its `///` lines say
   ,sig NAME    how a function or struct is defined
   ,apropos T   the names that contain T, each with its definition

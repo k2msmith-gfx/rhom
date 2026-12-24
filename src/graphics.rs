@@ -536,6 +536,65 @@ unsafe extern "C" fn builtin_reverse(_: *const Closure, _: u64, argv: *const Val
         .unwrap_or_else(|e| e)
 }
 
+/// `sum(a)`: the elements added up. Ints give an int, numbers a float,
+/// vectors a vector, and an empty array 0.
+unsafe extern "C" fn builtin_sum(_: *const Closure, _: u64, argv: *const Value) -> Value {
+    (|| {
+        let a = array_arg("sum", argv)?;
+        let values = a.values();
+        let mut total = match values.first() {
+            Some(first) => *first,
+            None => return Ok(if *a.elem == Ty::Float { Value::float(0.0) } else { Value::int(0) }),
+        };
+        for (i, v) in values.iter().enumerate() {
+            let next = match (total.tag, v.tag) {
+                _ if i == 0 => Some(total),
+                (INT, INT) => (total.bits as i64).checked_add(v.bits as i64).map(Value::int),
+                (INT | FLOAT, INT | FLOAT) => {
+                    let f = |x: Value| if x.tag == INT { x.bits as i64 as f64 } else { f64::from_bits(x.bits) };
+                    Some(Value::float(f(total) + f(*v)))
+                }
+                (x, y) if x == y && v.is_floats() => binary("+", total, *v),
+                _ => None,
+            };
+            if i == 0 && !matches!(v.tag, INT | FLOAT) && !v.is_floats() {
+                return Err(fail(format!("`sum` adds numbers or vectors, but element 0 is {}", Kind::of(*v).a()), 0, Some("to join strs use `join(array, \"\")`; for anything else write a loop")));
+            }
+            total = match next {
+                Some(t) => t,
+                None if total.tag == INT && v.tag == INT => return Err(fail("the sum is too large for an int".to_string(), 0, Some("an array of floats has no such limit: `map(a, float)`"))),
+                None => return Err(fail(format!("`sum` cannot add {} to {}, at element {i}", Kind::of(*v).a(), Kind::of(total).a()), 0, Some("every element must be a number, or every one a vector of the same size"))),
+            };
+        }
+        Ok(total)
+    })()
+    .unwrap_or_else(|e| e)
+}
+
+/// `zip(a, b)`: an array of pairs `(a[i], b[i])`, as long as the shorter.
+unsafe extern "C" fn builtin_zip(_: *const Closure, _: u64, argv: *const Value) -> Value {
+    (|| {
+        let a = array_arg("zip", argv)?.values();
+        let second = *argv.add(1);
+        if second.tag != ARRAY {
+            return Err(unusable("zip", "an array as its second argument", second));
+        }
+        let pairs: Vec<Value> = a.iter().zip(second.as_array().values()).map(|(x, y)| Value::tuple(vec![*x, y])).collect();
+        array_from(infer(&pairs), &pairs)
+    })()
+    .unwrap_or_else(|e| e)
+}
+
+/// `enumerate(a)`: an array of pairs `(i, a[i])`.
+unsafe extern "C" fn builtin_enumerate(_: *const Closure, _: u64, argv: *const Value) -> Value {
+    (|| {
+        let a = array_arg("enumerate", argv)?.values();
+        let pairs: Vec<Value> = a.iter().enumerate().map(|(i, x)| Value::tuple(vec![Value::int(i as i64), *x])).collect();
+        array_from(infer(&pairs), &pairs)
+    })()
+    .unwrap_or_else(|e| e)
+}
+
 /// `sort(a)` and `sort(a, before)`: a new array in order. Without a
 /// function, numbers go from small to large and strs as a dictionary has
 /// them; `before(x, y)` says whether x comes before y. Elements that are
@@ -776,6 +835,7 @@ pub fn field(v: Value, name: &str) -> Result<Option<Value>, (String, String)> {
         IMAGE if name == "width" => Ok(Some(Value::int(v.as_image().width as i64))),
         IMAGE if name == "height" => Ok(Some(Value::int(v.as_image().height as i64))),
         ARRAY | IMAGE => Err(no_member(Kind::of(v), name)),
+        SYNTAX => crate::syntax::member(v, name).map(Some),
         _ => Ok(None),
     }
 }
@@ -1366,57 +1426,14 @@ pub extern "C" fn rhom_pixel_set(img: u64, x: u64, y: u64, rgba: *const f32, at:
     }
 }
 
-fn crc32(bytes: &[u8]) -> u32 {
-    let mut crc = !0u32;
-    for b in bytes {
-        crc ^= *b as u32;
-        for _ in 0..8 {
-            crc = if crc & 1 != 0 { 0xEDB8_8320 ^ (crc >> 1) } else { crc >> 1 };
-        }
-    }
-    !crc
-}
-
-/// The image as a PNG file: 8 bits per channel, not compressed.
+/// The image as a PNG file: 8 bits per channel, compressed.
 fn png(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
-    fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
-        out.extend((data.len() as u32).to_be_bytes());
-        let start = out.len();
-        out.extend(kind);
-        out.extend(data);
-        let crc = crc32(&out[start..]);
-        out.extend(crc.to_be_bytes());
-    }
-    // Each row starts with a filter byte: 0, no filter.
-    let mut raw = Vec::with_capacity(rgb.len() + height as usize);
-    for row in rgb.chunks_exact(width as usize * 3) {
-        raw.push(0);
-        raw.extend(row);
-    }
-    // A zlib stream of stored blocks.
-    let mut z = vec![0x78, 0x01];
-    let mut blocks = raw.chunks(65535).peekable();
-    while let Some(block) = blocks.next() {
-        z.push(blocks.peek().is_none() as u8);
-        z.extend((block.len() as u16).to_le_bytes());
-        z.extend((!(block.len() as u16)).to_le_bytes());
-        z.extend(block);
-    }
-    let (mut a, mut b) = (1u32, 0u32);
-    for byte in &raw {
-        a = (a + *byte as u32) % 65521;
-        b = (b + a) % 65521;
-    }
-    z.extend((b << 16 | a).to_be_bytes());
-
-    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
-    let mut header = Vec::new();
-    header.extend(width.to_be_bytes());
-    header.extend(height.to_be_bytes());
-    header.extend([8, 2, 0, 0, 0]);
-    chunk(&mut out, b"IHDR", &header);
-    chunk(&mut out, b"IDAT", &z);
-    chunk(&mut out, b"IEND", &[]);
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    use image::ImageEncoder;
+    let mut out = Vec::new();
+    PngEncoder::new_with_quality(&mut out, CompressionType::Default, FilterType::Adaptive)
+        .write_image(rgb, width, height, image::ExtendedColorType::Rgb8)
+        .expect("writing a PNG into memory does not fail");
     out
 }
 
@@ -1496,6 +1513,9 @@ pub fn builtins() -> Vec<Entry> {
         ("slice", "fn slice(x, from, to)", "The elements of an array, or the text of a str, from `from` up to but not including `to`; `none` for either end means the start or the end. The same as `x[from..to]`.", 3, builtin_slice),
         ("len", "fn len(x)", "How many elements an array has, how many keys a map has, or how many bytes a str has: the same as `x.len`.", 1, builtin_len),
         ("reverse", "fn reverse(array)", "A new array with the elements in the opposite order.", 1, builtin_reverse),
+        ("sum", "fn sum(array)", "The elements added up: an int for ints, a float for numbers, a vector for vectors, and 0 for an empty array.", 1, builtin_sum),
+        ("zip", "fn zip(a, b)", "An array of the pairs `(a[i], b[i])`, as long as the shorter array. Use it as `for (x, y) in zip(xs, ys)`.", 2, builtin_zip),
+        ("enumerate", "fn enumerate(array)", "An array of the pairs `(i, array[i])`. Use it as `for (i, x) in enumerate(xs)`.", 1, builtin_enumerate),
         ("sort", "fn sort(array, before)", "A new array in order: numbers from small to large, strs as a dictionary has them. `before(x, y)`, if given, says whether x comes before y, as in `sort(people, fn(a, b) { a.age < b.age })`.", VARIADIC, builtin_sort),
         ("map", "fn map(array, f)", "A new array of f(x) for each element x.", 2, builtin_map),
         ("filter", "fn filter(array, f)", "A new array of the elements x for which f(x) is true.", 2, builtin_filter),
@@ -1529,8 +1549,10 @@ pub fn result_type(name: &str, args: &[Ty]) -> Option<Ty> {
         ("sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "exp" | "log" | "floor" | "ceil" | "round" | "radians" | "degrees" | "pow" | "atan2", _) => {
             shape.unwrap_or(Ty::Float)
         }
-        ("abs" | "min" | "max", _) if args.iter().all(|t| *t == Ty::Int) => Ty::Int,
-        ("abs" | "min" | "max", _) if args.iter().all(|t| number(t) || t.floats() > 0) => shape.unwrap_or(Ty::Float),
+        ("abs" | "min" | "max" | "sign", _) if args.iter().all(|t| *t == Ty::Int) => Ty::Int,
+        ("abs" | "min" | "max" | "sign", _) if args.iter().all(|t| number(t) || t.floats() > 0) => shape.unwrap_or(Ty::Float),
+        ("fract", [t]) if number(t) || t.floats() > 0 => shape.unwrap_or(Ty::Float),
+        ("sum", [Ty::Array(elem)]) if matches!(**elem, Ty::Int | Ty::Float) || elem.floats() > 0 => **elem,
         ("copy" | "reverse" | "filter" | "sort", [array @ Ty::Array(_), ..]) => *array,
         ("copy", [map @ Ty::Map(_)]) => *map,
         ("len", [Ty::Array(_) | Ty::Str | Ty::Map(_)]) => Ty::Int,

@@ -211,6 +211,18 @@ Rhom. `rhom packages` lists those: `gltf`, `gpu`, `math`, `sdl` and
 
 ![The package poster needs the package sketch; its two modules import sketch's three](figures/10-packages.svg)
 
+The prompt knows about packages too. Started in a package's directory, or
+given one of its files with `,load`, it reads `package.rhom` and can
+import what the package needs:
+
+```
+$ cd examples/book/10-modules/poster
+$ rhom
+main> import sketch.colour as colour
+main> colour.hue(0.25)
+vec3(0.585, 0.9, 0.27)
+```
+
 A program can import only the packages its file names. Ask for another
 and the error says which line to add:
 

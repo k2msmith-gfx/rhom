@@ -132,6 +132,8 @@ impl Globals {
                 ExprKind::Pub(inner) => inner,
                 _ => form,
             };
+            // A struct with a macro on the line before it is as likely to be defined.
+            let form = crate::syntax::declared(form).unwrap_or(form);
             let mut expect = |name: &str, make: fn(&str, &str) -> &'static StructDef| {
                 let key = (module.to_string(), name.to_string());
                 if self.get(module, name).and_then(|g| g.strukt).is_none() && !self.ahead.contains_key(&key) {
@@ -3223,7 +3225,21 @@ impl<'c, 'g> Codegen<'c, 'g> {
                 let before = self.frame().narrowed.len();
                 let mut last = self.none();
                 let mut done = Ok(());
-                for statement in body {
+                for (i, statement) in body.iter().enumerate() {
+                    // A comparison or a sum on a line of its own, with more
+                    // lines after it, is worked out and thrown away.
+                    if let (true, ExprKind::Binary { op, left, .. }) = (i + 1 < body.len(), &statement.kind) {
+                        let hint = match *op {
+                            "==" => Some(format!("`==` compares; to give `{0}` a new value write `{0} = ...`", crate::syntax::show(left))),
+                            "!=" | "<" | "<=" | ">" | ">=" => Some("put it after `if`, or keep it with `let`".to_string()),
+                            "+" | "-" | "*" | "/" | "%" | "++" => Some(format!("to change `{0}` write `{0} {op}= ...`, or keep the result with `let`", crate::syntax::show(left))),
+                            _ => None,
+                        };
+                        if let Some(hint) = hint {
+                            done = Err(Diagnostic::new(format!("the result of this `{op}` is not used"), statement.pos).hint(hint));
+                            break;
+                        }
+                    }
                     match self.expr(statement) {
                         Ok(v) => last = v,
                         Err(d) => {

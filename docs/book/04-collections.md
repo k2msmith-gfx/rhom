@@ -77,6 +77,47 @@ print(doubled, big, total)
 
 `for x in a` is always there when a loop reads better.
 
+### sum, enumerate and zip
+
+Three loops come up so often that they have names (`pairs.rhom`):
+
+```
+    let names = ["ash", "birch", "cedar"]
+    let heights = [18.5, 21.0, 30.5]
+
+    print(sum(heights), sum(heights) / heights.len, sum([1, 2, 3]))
+
+    for (i, name) in enumerate(names) {
+        print(i, name)
+    }
+
+    for (name, h) in zip(names, heights) {
+        print("{name} is {h:.1} m")
+    }
+
+    print(enumerate(names))
+    print(zip(names, [1, 2]))
+```
+
+```
+70.0 23.333333333333332 6
+0 ash
+1 birch
+2 cedar
+ash is 18.5 m
+birch is 21.0 m
+cedar is 30.5 m
+[(0, "ash"), (1, "birch"), (2, "cedar")]
+[("ash", 1), ("birch", 2)]
+```
+
+- `sum` adds the elements up: ints to an int, floats to a float, vectors
+  to a vector.
+- `enumerate` gives each element with its index, as a pair. The
+  `(i, name)` after `for` takes the pair apart.
+- `zip` pairs the elements of two arrays, and stops at the end of the
+  shorter one.
+
 ### An array is shared
 
 Passing an array to a function, or giving it a second name, does not copy
@@ -152,7 +193,9 @@ b 4 7 A abc true
 - `++` joins chars and strs into a str, and `str(c)` is the str of one
   char. The escapes are those of a str: `'\n'`, `'\t'`, `'\''`, `'\\'`.
 - A char is never a str. `'a' == "a"` is an error, not `false`, and its
-  hint shows the single quotes.
+  hint shows the single quotes. The same holds for the keys of a map:
+  looking a char up in a map whose keys are strs is an error that says to
+  write `str(c)`.
 
 `for` goes through a str a char at a time:
 
@@ -447,8 +490,8 @@ a few more, into a canvas.
 2. Count letters instead of words: which letter does the speech use most?
    `for ch in text` gives the chars; a map can have them as keys.
 3. Add `!` and `?` to the font, and a title to the chart.
-4. Make the bars alternate between two colours. (`for` cannot count for
-   you here; keep a `var`.)
+4. Make the bars alternate between two colours. (`enumerate` gives each
+   bar its number.)
 5. `words` leaves `battle-field` as one word. Make it two words without
    breaking the `--` case.
 

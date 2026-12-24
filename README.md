@@ -27,17 +27,20 @@ still callable from untyped code.
   `normalize`, `mix`, `reflect`, `inverse`, `look_at`, `perspective`, ...). In
   typed code they are SIMD values and the maths is inline.
 - Arrays: `[1.0, 2.0]`, `[vec3](n, value)`, `a[i]`, `a.len`, `push`, `pop`,
-  `map`, `filter`, `fold`, `++`; `for x in a` and `for i in 0..n step 2`.
+  `map`, `filter`, `fold`, `sum`, `zip`, `enumerate`, `++`; `for x in a`,
+  `for (i, x) in enumerate(a)` and `for i in 0..n step 2`.
   A slice is a new array: `a[1..3]` (the elements at 1 and 2), `a[1..=3]`,
   `a[2..]`, `a[..2]`.
 - Maps: `["red": 1, "blue": 2]`, `[str: int]()` or `[:]` for an empty one,
-  `m[key]` (`none` if the map has no such key), `m[key] = value`, `m.len`,
+  `m[key]` (`none` if the map has no such key, and an error for a key of
+  another type than the map's keys), `m[key] = value`, `m.len`,
   `m.has(k)`, `m.get(k, default)`, `m.keys`, `m.values`, `remove(m, k)`, and
   `for (key, value) in m`, in the order the keys went in.
 - `image(w, h)`, `img[x, y] = colour`, `img.save("out.png")`.
 - `random()` is a float from 0 up to 1, `random(1, 6)` a whole number from 1
   to 6, and `seed(42)` makes them come out the same on every run. Ints have
-  the bit operators `&`, `|`, `^`, `<<`, `>>` and `>>>`.
+  the bit operators `&`, `|`, `^`, `<<`, `>>` and `>>>`, and can be written
+  as `0xff8800` or `0b1010`. `sign(x)` and `fract(x)` join `abs` and `floor`.
 - `"frame {n}: {ms:.2} ms"` puts values into text. `split`, `join`, `trim`,
   `find`, `replace`, `contains`, `upper`, `lower`, `parse_int` and the like
   work on strs, and `s.len` is a str's length in bytes, `s.chars` in
@@ -123,7 +126,10 @@ still callable from untyped code.
   quote binds are its own, and `ident("it")` makes one the caller sees.
   `source`, `kind`, `name`, `parts`, `fail` and `expand` look inside trees.
   `pub macro` and `import m { twice! }` share one; defined again, what calls
-  it is compiled again.
+  it is compiled again. A macro's name alone on the line before a `fn`, a
+  `struct` or an `enum`, as `memo!`, is given that declaration and gives
+  back what to define instead: `f.params`, `f.body`, `s.fields` and the like
+  look inside it, and `with_body` and `renamed` make a new one from it.
 - The REPL protocol is served over TCP in scm's wire format.
 
 - Memory is garbage collected.

@@ -21,7 +21,7 @@ pub fn interrupt_on_ctrl_c() {
 }
 
 const HELP: &str = "  ,load FILE   evaluate a file
-  ,time EXPR   evaluate, and print how long it took
+  ,time EXPR   evaluate, and print how long it ran
   ,doc NAME    how a function or struct is defined, and what its `///` lines say
   ,sig NAME    how a function or struct is defined
   ,apropos T   the names that contain T, each with its definition
@@ -217,13 +217,26 @@ fn command(session: &Session, line: &str) -> bool {
         (",quit", _) => return false,
         (",help", _) => println!("{HELP}"),
         (",load", path) if !path.is_empty() => match std::fs::read_to_string(path) {
-            Ok(src) => show(session, &src, path),
+            Ok(src) => {
+                // A file of a package brings the packages it needs, as `rhom run` does.
+                let dir = std::path::Path::new(path).parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+                match session.image.adopt_package(dir, true) {
+                    Ok(Some(name)) => println!("in the package `{name}`"),
+                    Ok(None) => {}
+                    Err(d) => eprintln!("{}", session.image.render(&d)),
+                }
+                show(session, &src, path)
+            }
             Err(e) => eprintln!("error: {path}: {e}"),
         },
         (",time", code) if !code.is_empty() => {
-            let start = std::time::Instant::now();
+            // The time is the run's alone: compiling the line takes a few
+            // milliseconds whatever it calls, and would hide a short run.
+            let (start, ran) = (std::time::Instant::now(), crate::image::Image::run_seconds());
             show(session, code, "<repl>");
-            println!("{:.3} ms", start.elapsed().as_secs_f64() * 1000.0);
+            let run = (crate::image::Image::run_seconds() - ran) * 1000.0;
+            let rest = start.elapsed().as_secs_f64() * 1000.0 - run;
+            println!("{run:.3} ms (and {rest:.1} ms to compile and print)");
         }
         (",doc", word) if !word.is_empty() => match session.image.describe(&session.module(), word) {
             Some(d) => {

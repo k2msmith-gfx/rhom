@@ -1,0 +1,45 @@
+// `memo!` makes three definitions out of one: the function as written
+// under another name, a map of the results so far, and a function with
+// the first one's name that looks in the map before it works.
+
+/// Keep every result of f, so that a call with the same values is
+/// answered from the map.
+macro memo(f) {
+    let plain = ident(f.name ++ "_plain")
+    let args = f.params
+    quote {
+        $(renamed(f, plain))
+        let cache = [:]
+        $(with_body(f, quote {
+            let key = ($...args,)
+            if !has(cache, key) { cache[key] = $plain($...args) }
+            cache[key]
+        }))
+    }
+}
+
+var steps = 0
+
+/// How many ways lead across a w by h grid, going only right or down.
+fn slow_routes(w: int, h: int) -> int {
+    steps += 1
+    if w == 0 || h == 0 { 1 } else { slow_routes(w - 1, h) + slow_routes(w, h - 1) }
+}
+
+memo!
+/// The same count, each grid worked out once.
+fn routes(w: int, h: int) -> int {
+    steps += 1
+    if w == 0 || h == 0 { 1 } else { routes(w - 1, h) + routes(w, h - 1) }
+}
+
+fn main() {
+    let t0 = clock()
+    print(slow_routes(13, 13), "in {steps} steps, {(clock() - t0) * 1000.0:.1} ms")
+    steps = 0
+    let t1 = clock()
+    print(routes(13, 13), "in {steps} steps, {(clock() - t1) * 1000.0:.3} ms")
+    steps = 0
+    print(routes(30, 30), "in {steps} steps")
+    print(signature("routes"), "--", doc("routes"))
+}

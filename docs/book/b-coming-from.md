@@ -303,6 +303,8 @@ For the same reason a function needs no `return` on its last line.
 
 - A map lookup of a missing key gives `none`: check with `if found == none`,
   or use `m.get(key, default)`.
+- A key of the wrong type is an error, since it could never be found: a
+  char looked up in a map whose keys are strs, for one.
 - `parse_int("x")` gives `none`.
 - An array index out of range, or reading a field of `none`, is an error.
 
@@ -318,6 +320,20 @@ true true true true
 
 There is no `===` and no `is`: `==` never converts one type to another, apart
 from an int and a float.
+
+A `==` on a line of its own, where `=` was meant, is an error and not a
+comparison quietly thrown away:
+
+```
+error: the result of this `==` is not used
+  at h.rhom:3:7
+  3 |     x == 2
+    |       ^
+  hint: `==` compares; to give `x` a new value write `x = ...`
+```
+
+The same goes for a sum such as `x + 1` alone on a line. As the last line
+of a block it is the block's value, and no error.
 
 ### Sized numbers are for C
 

@@ -1965,6 +1965,20 @@ unsafe extern "C" fn builtin_abs(_: *const Closure, _: u64, argv: *const Value) 
     }
 }
 
+/// `sign(x)`: -1, 0 or 1, of the type of x.
+unsafe extern "C" fn builtin_sign(_: *const Closure, _: u64, argv: *const Value) -> Value {
+    let v = *argv;
+    match v.tag {
+        INT => Value::int((v.bits as i64).signum()),
+        _ => graphics::componentwise("sign", &[v], |x| if x[0] > 0.0 { 1.0 } else if x[0] < 0.0 { -1.0 } else { 0.0 }),
+    }
+}
+
+/// `fract(x)`: what is left of x above the whole number below it.
+unsafe extern "C" fn builtin_fract(_: *const Closure, _: u64, argv: *const Value) -> Value {
+    graphics::componentwise("fract", &[*argv], |x| x[0] - x[0].floor())
+}
+
 pub struct Builtin {
     pub name: &'static str,
     /// The heading, as `describe` and error notes show it.
@@ -2003,6 +2017,8 @@ pub fn builtins() -> Vec<Builtin> {
         ("time", "fn time()", "Seconds since the start of 1970 by the computer's clock, as a float.", 0, builtin_time),
         ("date", "fn date(t)", "The local date and time as text, as in \"2026-12-22 14:05:09\": now, or at `t`, seconds as `time()` gives them.", VARIADIC, builtin_date),
         ("abs", "fn abs(x)", "A number without its sign.", 1, builtin_abs),
+        ("sign", "fn sign(x)", "-1, 0 or 1 as x is below, at or above zero; each part of a vector.", 1, builtin_sign),
+        ("fract", "fn fract(x)", "The part of x after the point: `x - floor(x)`, so `fract(-0.25)` is 0.75.", 1, builtin_fract),
         ("min", "fn min(a, b)", "The smaller of two numbers.", 2, builtin_min),
         ("max", "fn max(a, b)", "The larger of two numbers.", 2, builtin_max),
         ("sqrt", "fn sqrt(x)", "The square root of a number.", 1, builtin_sqrt),

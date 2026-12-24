@@ -56,6 +56,7 @@ level of a file, a `var` keeps its value when the file is reloaded and a
 | `float(7) / 2`, `int(3.9)` | `3.5`, `3` |
 | `round(3.5)`, `floor(-3.5)`, `ceil(3.2)` | `4.0`, `-4.0`, `4.0`: floats |
 | `abs(-4)`, `min(3, 9)`, `max(3, 9)` | `4`, `3`, `9` |
+| `sign(-4)`, `sign(2.5)`, `fract(2.75)`, `fract(-0.25)` | `-1`, `1.0`, `0.75`, `0.75` |
 | `clamp(12, 0, 10)`, `pow(2, 10)`, `sqrt(16)` | `10.0`, `1024.0`, `4.0` |
 | `sin(PI / 2)`, `cos(0)`, `atan2(1, 1)` | `1.0`, `1.0`, `0.785...`; also `tan`, `asin`, `acos`, `atan` |
 | `radians(180)`, `degrees(PI)`, `TAU` | `3.14159...`, `180.0`, `6.28318...` |
@@ -68,7 +69,8 @@ level of a file, a `var` keeps its value when the file is reloaded and a
 
 - `int` is 64 bits, and `float` is 64 bits. Arithmetic on ints that does not
   fit is an error, not a wrapped number.
-- There is no `**`, no hexadecimal literal and no `_` inside a number.
+- `0xff8800` and `0b1010` are ints written in sixteens and in twos.
+- There is no `**` and no `_` inside a number.
 
 ![Operators from the one that binds first to the last](figures/a-precedence.svg)
 
@@ -164,6 +166,9 @@ With `var xs = [3, 1, 2]`:
 | `fold(xs, 0, fn(a, b) { a + b })` | `10` |
 | `sort(xs)`, `sort(xs, fn(a, b) { a > b })` | `[1, 2, 7]`, `[7, 2, 1]` |
 | `reverse(xs)`, `xs.copy()` | `[2, 1, 7]`, an array of its own |
+| `sum(xs)` | `10` |
+| `enumerate(xs)` | `[(0, 7), (1, 1), (2, 2)]`: use as `for (i, x) in enumerate(xs)` |
+| `zip(xs, ["a", "b"])` | `[(7, "a"), (1, "b")]`: as long as the shorter |
 | `[float](4, 0.0)` | four floats, packed: `[0.0, 0.0, 0.0, 0.0]` |
 | `var empty: [str] = []` | an empty array of strs |
 
@@ -335,6 +340,10 @@ and `rhom packages` lists those that come with Rhom: `gpu`, `math`, `gltf`,
 | `fail(tree, "message")` | an error at that tree's place in the caller's file |
 | `ident("it")` | a name the caller's code can see |
 | `expand(quote { twice!(a) })` | `quote { a + a }` |
+| `logged!` alone on the line before a `fn`, `struct` or `enum` | the macro is given the declaration, and what it gives back is compiled instead |
+| `f.params`, `f.types`, `f.result`, `f.body`, `s.fields`, `t.doc` | parts of a declaration's tree |
+| `with_body(f, quote { ... })`, `renamed(f, "other")` | the same function with another body, or another name |
+| `fn $name(...)`, `v.$field`, `x: $T` | holes for a function's name, a field and a type |
 
 ## At the prompt
 
@@ -344,7 +353,7 @@ these are the commands.
 | Type | For |
 | --- | --- |
 | `,load FILE` | evaluate a file |
-| `,time EXPR` | evaluate, and print how long it took |
+| `,time EXPR` | evaluate, and print how long it ran |
 | `,doc NAME`, `,sig NAME` | how a function or struct is defined, and its `///` lines |
 | `,apropos TEXT` | the names that contain TEXT |
 | `,help`, `,quit` | the list; leave (so does Ctrl-D) |

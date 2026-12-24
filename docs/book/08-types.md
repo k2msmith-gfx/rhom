@@ -299,7 +299,7 @@ fn main() {
 
 Two tools. In a program, `clock()` is the seconds since it started, so a
 time is one `clock()` taken from another. At the prompt, `,time` runs an
-expression and says how long it took:
+expression and says how long it ran:
 
 ```
 main> ,load examples/book/08-types/mandel4.rhom
@@ -311,17 +311,23 @@ draw
 main
 main> ,time escape(0.25 + 0.0000000001, 0.0, 100000000)
 314157
-9.397 ms
+1.443 ms (and 8.0 ms to compile and print)
 ```
+
+The first number is the run alone. The line you typed has to be compiled
+before it runs, which takes a few milliseconds whatever it calls, so that
+is kept apart: `escape` itself is the same machine code whether the prompt
+calls it or `main` does.
 
 Three habits make the numbers worth having:
 
 - **Run it more than once and take the shortest.** Other programs on the
   machine can only make a run slower, so the shortest is the nearest to
   the truth. Every time in this chapter is the shortest of seven.
-- **Compare like with like.** On this machine code called from the prompt
-  ran about three times slower than the same code called from `main`. Set
-  a prompt time beside a prompt time and a program's beside a program's.
+- **Time the work and nothing else.** Compiling, printing and writing a
+  file all take time that is not the loop's. `,time` leaves out the
+  compiling and printing of the line; in a program, put the two `clock()`
+  calls close around the work.
 - **Check the answer has not changed.** A fast program that draws the
   wrong picture is no use. Each step below writes a picture, and they are
   compared.

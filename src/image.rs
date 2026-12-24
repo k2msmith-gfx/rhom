@@ -124,6 +124,12 @@ pub struct Description {
 }
 
 thread_local! {
+    /// Whether an evaluated form is running on this thread, and the seconds
+    /// such forms have run in all.
+    static RUN_TIME: (std::cell::Cell<bool>, std::cell::Cell<f64>) = const { (std::cell::Cell::new(false), std::cell::Cell::new(0.0)) };
+}
+
+thread_local! {
     /// The image and module of the code this thread is running, innermost
     /// last, for `doc`, `signature` and `apropos`.
     static RUNNING_IN: std::cell::RefCell<Vec<(*const Image, String)>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -214,7 +220,13 @@ fn bare(form: &Expr) -> &Expr {
     }
 }
 
-/// The names a top-level form defines.
+/// The declaration a form makes, as written: without its `pub`, and for a
+/// macro's line before a declaration, the declaration under it.
+fn declaration(form: &Expr) -> &Expr {
+    let form = bare(form);
+    crate::syntax::declared(form).unwrap_or(form)
+}
+
 /// A declaration that needs nothing from the forms beside it in order to
 /// compile: an `extern fn`, or a constant whose value is written out.
 fn plain(form: &Expr) -> bool {
@@ -227,22 +239,43 @@ fn plain(form: &Expr) -> bool {
     }
     match &bare(form).kind {
         ExprKind::Extern(_) => true,
-        ExprKind::Let { mutable: false, pattern: Pattern::Bind(_), value, .. } => written(value),
+        // One with a type written is checked against it now, so that a
+        // wrong value is an error when the file loads, used or not.
+        ExprKind::Let { mutable: false, pattern: Pattern::Bind(_), ty: None, value } => written(value),
         _ => false,
     }
 }
 
+/// The names written in a text, each with the place of its token. A name
+/// inside the `{...}` of a string counts, at the place of the string.
+fn names_written(src: &str) -> Vec<(Pos, String)> {
+    let mut out = Vec::new();
+    for t in lex(src).map(|l| l.tokens).unwrap_or_default() {
+        match t.tok {
+            Tok::Ident(name) => out.push((t.pos, name)),
+            Tok::Template(pieces) => {
+                for piece in pieces {
+                    if let crate::lexer::Piece::Code { src, .. } = piece {
+                        out.extend(names_written(&src).into_iter().map(|(_, name)| (t.pos, name)));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// The names written in a text.
 fn words(src: &str) -> HashSet<String> {
-    let tokens = lex(src).map(|l| l.tokens).unwrap_or_default();
-    tokens.into_iter().filter_map(|t| match t.tok { Tok::Ident(name) => Some(name), _ => None }).collect()
+    names_written(src).into_iter().map(|(_, name)| name).collect()
 }
 
 /// The name that the last form of a text defines, as the prompt shows it
 /// once the definition has run: a function, a struct or an enum.
 pub fn defined_name(src: &str) -> Option<String> {
     let forms = parse(src).ok()?;
-    match &bare(forms.last()?).kind {
+    match &declaration(forms.last()?).kind {
         ExprKind::Fn(def) => def.name.clone(),
         ExprKind::Struct(decl) => Some(decl.name.clone()),
         ExprKind::Enum(decl) => Some(decl.name.clone()),
@@ -264,7 +297,7 @@ fn defined_names(form: &Expr) -> Vec<String> {
         }
     }
     let mut names = Vec::new();
-    match &bare(form).kind {
+    match &declaration(form).kind {
         ExprKind::Fn(def) => names.extend(def.name.clone()),
         ExprKind::Struct(decl) => names.push(decl.name.clone()),
         ExprKind::Enum(decl) => {
@@ -511,7 +544,7 @@ impl Image {
             .filter(|d| d.name == name && want_module.is_none_or(|m| d.key.0 == m || d.key.0.ends_with(&format!(".{m}"))))
             .filter_map(|d| {
                 let (file, _) = state.sources.get(d.source.checked_sub(1)? as usize)?;
-                let what = match &bare(&d.form).kind {
+                let what = match &declaration(&d.form).kind {
                     ExprKind::Fn(_) => "fn",
                     ExprKind::Struct(_) => "struct",
                     _ => "enum",
@@ -538,7 +571,7 @@ impl Image {
         let state = self.state();
         let mut out = Vec::new();
         for d in &state.definitions {
-            let ExprKind::Fn(def) = &bare(&d.form).kind else { continue };
+            let ExprKind::Fn(def) = &declaration(&d.form).kind else { continue };
             if kind == "calls-who" && (d.name != name || want_module.is_some_and(|m| d.key.0 != m && !d.key.0.ends_with(&format!(".{m}")))) {
                 continue;
             }
@@ -656,7 +689,7 @@ impl Image {
         let mut module = module.to_string();
         let mut last = Value::NONE;
         for (i, form) in forms.iter().enumerate() {
-            let definition = matches!(bare(form).kind, ExprKind::Fn(_) | ExprKind::Struct(_) | ExprKind::Enum(_) | ExprKind::Let { .. } | ExprKind::Reload(_) | ExprKind::Reset(_) | ExprKind::Import { .. } | ExprKind::Seal(_) | ExprKind::Lib { .. } | ExprKind::In(_));
+            let definition = matches!(declaration(form).kind, ExprKind::Fn(_) | ExprKind::Struct(_) | ExprKind::Enum(_) | ExprKind::Let { .. } | ExprKind::Reload(_) | ExprKind::Reset(_) | ExprKind::Import { .. } | ExprKind::Seal(_) | ExprKind::Lib { .. } | ExprKind::In(_));
             if i + 1 == forms.len() && !definition {
                 last = self.run(form, source, &module, Vec::new())?;
             } else {
@@ -758,6 +791,13 @@ impl Image {
     /// Compile several forms as one piece of code, then run them in order.
     /// The value is the last form's. Many small forms cost far less this
     /// way than one at a time; if one does not compile, none has run.
+    /// The seconds this thread has spent running the code of evaluated forms,
+    /// compiling them left out: what `,time` reports. Code that evaluates
+    /// more code is counted once.
+    pub fn run_seconds() -> f64 {
+        RUN_TIME.with(|t| t.1.get())
+    }
+
     fn run_together(&self, forms: &[&Expr], source: u32, module: &str, frame: Vec<LiveLocal>) -> Result<Value, Diagnostic> {
         // Macro calls and quotes first, which run code: the lock is not held for that.
         let mut macros: Vec<Vec<(&'static runtime::Global, u64)>> = Vec::new();
@@ -779,7 +819,32 @@ impl Image {
             macros.push(uses);
         }
         let originals = forms;
-        let forms: Vec<&Expr> = forms.iter().zip(&expanded).map(|(f, e)| e.as_ref().unwrap_or(f)).collect();
+        // What a macro made of a declaration may be several definitions: each
+        // is a form of its own, public if the declaration was. `pieces` has
+        // each form to compile with the form as written that it came from.
+        let mut pieces: Vec<(usize, std::borrow::Cow<Expr>)> = Vec::new();
+        for (k, (form, made)) in forms.iter().zip(expanded).enumerate() {
+            match made {
+                Some(made) if crate::syntax::declared(bare(form)).is_some() => {
+                    let (public, pos, inner) = match made.kind {
+                        ExprKind::Pub(inner) => (true, made.pos, *inner),
+                        kind => (false, made.pos, Expr { kind, pos: made.pos }),
+                    };
+                    let items = match inner.kind {
+                        ExprKind::Block(items) if !items.is_empty() => items,
+                        kind => vec![Expr { kind, pos: inner.pos }],
+                    };
+                    for item in items {
+                        let defines = matches!(&item.kind, ExprKind::Fn(def) if def.name.is_some()) || matches!(item.kind, ExprKind::Struct(_) | ExprKind::Enum(_) | ExprKind::Let { .. });
+                        let item = if public && defines { Expr { kind: ExprKind::Pub(Box::new(item)), pos } } else { item };
+                        pieces.push((k, std::borrow::Cow::Owned(item)));
+                    }
+                }
+                Some(made) => pieces.push((k, std::borrow::Cow::Owned(made))),
+                None => pieces.push((k, std::borrow::Cow::Borrowed(*form))),
+            }
+        }
+        let forms: Vec<&Expr> = pieces.iter().map(|(_, piece)| piece.as_ref()).collect();
         let forms = &forms[..];
         let mut used = Vec::new();
         let entries = unsafe {
@@ -803,7 +868,7 @@ impl Image {
                 let symbol = cg.another(form, id + k as u32);
                 // A function is compiled again when a macro it calls is defined again, as when one it has a copy of is.
                 let mut inlined = std::mem::take(&mut *cg.inlined.borrow_mut());
-                inlined.extend(macros[k].iter().copied());
+                inlined.extend(macros[pieces[k].0].iter().copied());
                 used.push((std::mem::take(&mut *cg.used.borrow_mut()), inlined));
                 symbol
             }).collect::<Result<Vec<String>, Diagnostic>>().and_then(|symbols| {
@@ -834,7 +899,15 @@ impl Image {
             let evaluation = runtime::enter_eval(self.operators);
             let jit = ffi::enter(&self.jit);
             RUNNING_IN.with(|r| r.borrow_mut().push((self as *const Image, module.to_string())));
+            let outermost = RUN_TIME.with(|t| !t.0.replace(true));
+            let started = std::time::Instant::now();
             v = unsafe { code(std::ptr::null(), 0, std::ptr::null()) };
+            if outermost {
+                RUN_TIME.with(|t| {
+                    t.0.set(false);
+                    t.1.set(t.1.get() + started.elapsed().as_secs_f64());
+                });
+            }
             RUNNING_IN.with(|r| r.borrow_mut().pop());
             ffi::enter(jit);
             runtime::leave_eval(evaluation);
@@ -843,7 +916,12 @@ impl Image {
             }
         }
         // What is kept is the form as written, so compiling it again expands its macros again.
-        self.remember(originals, used, source, module);
+        let mut kept: Vec<(Vec<&'static StructDef>, Vec<(&'static runtime::Global, u64)>)> = originals.iter().map(|_| (Vec::new(), Vec::new())).collect();
+        for ((k, _), (uses, inlines)) in pieces.iter().zip(used) {
+            kept[*k].0.extend(uses);
+            kept[*k].1.extend(inlines);
+        }
+        self.remember(originals, kept, source, module);
         if !self.recompiling.load(std::sync::atomic::Ordering::Acquire) {
             self.recompile();
         }
@@ -855,7 +933,7 @@ impl Image {
     fn remember(&self, forms: &[&Expr], used: Vec<(Vec<&'static StructDef>, Vec<(&'static runtime::Global, u64)>)>, source: u32, module: &str) {
         let mut state = self.state();
         for (form, (uses, inlines)) in forms.iter().zip(used) {
-            let (name, detail, declares_type) = match &bare(form).kind {
+            let (name, detail, declares_type) = match &declaration(form).kind {
                 ExprKind::Fn(def) if def.name.is_some() => (def.name.clone().unwrap(), format!("{:?}", def.params.iter().map(|p| &p.ty).collect::<Vec<_>>()), false),
                 ExprKind::Struct(decl) => (decl.name.clone(), String::new(), true),
                 ExprKind::Enum(decl) => (decl.name.clone(), String::new(), true),
@@ -952,6 +1030,29 @@ impl Image {
             ExprKind::MacroCall { callee, args } => {
                 let pos = e.pos;
                 let written = crate::parser::macro_name(callee);
+                // Of the macros on the lines before a declaration, the one nearest it works first.
+                let before_declaration = matches!(args.last(), Some(last) if matches!(&last.kind, ExprKind::Fn(def) if def.name.is_some()) || matches!(last.kind, ExprKind::Struct(_) | ExprKind::Enum(_)) || crate::syntax::declared(last).is_some());
+                let alone = args.len() == 1;
+                if let Some(last) = args.last_mut().filter(|last| crate::syntax::declared(last).is_some()) {
+                    let under = crate::syntax::declared(last).and_then(crate::syntax::name_of);
+                    self.expand_macros(last, module, uses, depth)?;
+                    // The nearer macro made several definitions: this one is given the
+                    // one with the declaration's name, and the others stay beside it.
+                    if let (ExprKind::Block(items), true) = (&mut last.kind, alone) {
+                        let named = |item: &Expr| matches!(item.kind, ExprKind::Fn(_) | ExprKind::Struct(_) | ExprKind::Enum(_)) && crate::syntax::name_of(item) == under;
+                        if let Some(at) = items.iter().position(named) {
+                            let mut items = std::mem::take(items);
+                            let mut call = Expr { kind: ExprKind::MacroCall { callee: callee.clone(), args: vec![items[at].clone()] }, pos };
+                            self.expand_macros(&mut call, module, uses, depth + 1)?;
+                            match call.kind {
+                                ExprKind::Block(made) => drop(items.splice(at..=at, made)),
+                                kind => items[at] = Expr { kind, pos: call.pos },
+                            }
+                            *e = Expr { kind: ExprKind::Block(items), pos };
+                            return Ok(());
+                        }
+                    }
+                }
                 if depth >= 100 {
                     return Err(Diagnostic::new(format!("the macro `{written}!` expands into a call of itself, over and over"), pos)
                         .hint("a macro's result may call macros, but must come to an end: check the code it gives back"));
@@ -961,13 +1062,21 @@ impl Image {
                 if arity != crate::value::VARIADIC && arity != args.len() as u64 {
                     let heading = self.describe(module, &format!("{written}!")).and_then(|d| d.signature).map(|s| s.replacen(&format!("fn {written}!"), &format!("macro {written}"), 1)).unwrap_or_default();
                     let trees = |n: u64| if n == 1 { "1 tree".to_string() } else { format!("{n} trees") };
+                    if before_declaration && args.len() == 1 {
+                        return Err(Diagnostic::new(format!("`{written}!` on the line before a declaration is given 1 tree, the declaration, but it takes {}", trees(arity)), pos)
+                            .hint(format!("it is defined as `{}`; a macro for declarations takes one: `macro {written}(decl) {{ ... }}`", heading.trim_end_matches(" {"))));
+                    }
                     return Err(Diagnostic::new(format!("`{written}!` takes {}, but this call gives it {}", trees(arity), trees(args.len() as u64)), pos)
                         .hint(format!("it is defined as `{}`; a block after the call is its last argument", heading.trim_end_matches(" {"))));
                 }
                 let trees: Vec<Value> = args.iter().map(|a| Value::syntax(a.clone())).collect();
                 trees.iter().for_each(|t| gc::pin(*t));
+                let marking = crate::syntax::expanding();
                 let result = self.call_in_image(f, &trees, module);
                 trees.iter().for_each(|t| gc::unpin(*t));
+                if result.tag == ERROR {
+                    crate::syntax::expanded(None, marking);
+                }
                 let failed_at = crate::syntax::take_failed_at();
                 if result.tag == ERROR {
                     let raised = take_error();
@@ -985,10 +1094,20 @@ impl Image {
                 gc::pin(result);
                 let tree = crate::syntax::tree_of(result);
                 gc::unpin(result);
-                let mut tree = tree.map_err(|_| {
+                let tree = tree.map_err(|_| {
                     let raised = take_error();
                     Diagnostic::new(format!("the macro `{written}!` gave back what is not code: {}", raised.msg), pos).hint("a macro gives back a tree, made with `quote { ... }`")
-                })?;
+                });
+                let mut tree = match tree {
+                    Ok(mut tree) => {
+                        crate::syntax::expanded(Some(&mut tree), marking);
+                        tree
+                    }
+                    Err(d) => {
+                        crate::syntax::expanded(None, marking);
+                        return Err(d);
+                    }
+                };
                 if home != module {
                     self.pin_names(&mut tree, &home, module);
                 }
@@ -1261,7 +1380,7 @@ impl Image {
             d
         };
         // A sealed module changes as a whole: a definition of it comes from its file.
-        if !loading && matches!(&bare(form).kind, ExprKind::Fn(def) if def.name.is_some()) {
+        if !loading && matches!(&declaration(form).kind, ExprKind::Fn(def) if def.name.is_some()) {
             let state = self.state();
             if let Some(m) = state.globals.modules.get(module.as_str()).filter(|m| m.sealed && !m.loading) {
                 let file = m.file.as_ref().map_or(String::new(), |f| format!(" in {}", f.display()));
@@ -1332,7 +1451,7 @@ impl Image {
         // The value must stay until it has been shown.
         let _evaluating = gc::active();
         let v = self.run(form, source, module, Vec::new())?;
-        Ok(match &bare(form).kind {
+        Ok(match &declaration(form).kind {
             ExprKind::Fn(def) if def.name.is_some() => def.name.clone(),
             ExprKind::Struct(decl) => Some(decl.name.clone()),
             ExprKind::Enum(decl) => Some(decl.name.clone()),
@@ -1435,6 +1554,26 @@ impl Image {
             return loaded;
         }
         self.prepare_program(path).map_or(loaded, |(module, _)| module)
+    }
+
+    /// For the prompt: if the image has no package yet and `dir`, or a
+    /// directory above it, has a package file, the image works in that
+    /// package, so that `import` finds the packages it needs. With `here`,
+    /// `dir` also becomes the place modules are looked for. Returns the
+    /// package's name if one was taken up now.
+    pub fn adopt_package(&self, dir: &Path, here: bool) -> Result<Option<String>, Diagnostic> {
+        if self.state().project.is_some() {
+            return Ok(None);
+        }
+        let start = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let Some(found) = start.ancestors().find(|d| d.join(package::FILE).is_file()).map(Path::to_path_buf) else { return Ok(None) };
+        let name = self.open_package(&found)?;
+        let mut state = self.state();
+        state.project = Some(name.clone());
+        if here {
+            state.root = dir.to_path_buf();
+        }
+        Ok(Some(name))
     }
 
     /// What `load_program` does before it loads: the package, the place
@@ -1616,7 +1755,7 @@ impl Image {
         // yet is compiled when code first mentions it. The rest runs now, a
         // row of plain declarations as one piece.
         self.state().waiting.values_mut().for_each(|w| w.retain(|w| w.module != module));
-        let mentioned: Vec<(Pos, String)> = lex(&text).map(|l| l.tokens.into_iter().filter_map(|t| match t.tok { Tok::Ident(name) => Some((t.pos, name)), _ => None }).collect()).unwrap_or_default();
+        let mentioned: Vec<(Pos, String)> = names_written(&text);
         let place = |i: usize| forms.get(i).map_or((u32::MAX, 0), |f: &Expr| (f.pos.line, f.pos.col));
         let between = |from: (u32, u32), to: (u32, u32)| mentioned.iter().filter(move |(pos, _)| (pos.line, pos.col) >= from && (pos.line, pos.col) < to).map(|(_, name)| name);
         // Where a form that is not a declaration begins is not recorded, so
@@ -2143,6 +2282,95 @@ let t = Node(1, Node(2, Node(3)), Node(4))
         // Defining a macro again compiles again what calls it.
         assert_eq!(ok("fn f() { twice!(21) }\nf()"), "42");
         assert_eq!(ok("macro twice(e) { quote { $e * 3 } }\nf()"), "63");
+    }
+
+    #[test]
+    fn macros_on_declarations() {
+        let (_turn, image) = image();
+        let ok = |src: &str| result(&image, src);
+        // A macro's line before a function is given the function; `with_body` keeps its heading.
+        assert_eq!(ok("macro plus(f) { with_body(f, quote { $(f.body) + 1 }) }\nmacro tens(f) { with_body(f, quote { $(f.body) * 10 }) }\nplus!\n/// Twice.\nfn two(x: int) -> int { x * 2 }\n(two(3), doc(\"two\"), signature(\"two\"))"), "(7, \"Twice.\", \"fn two(x: int) -> int\")");
+        // Of two lines, the one nearest the declaration works first.
+        assert_eq!(ok("plus!\ntens!\nfn a(x) { x }\ntens!\nplus!\nfn b(x) { x }\n(a(2), b(2))"), "(21, 30)");
+        // What it makes may be several definitions; its quotes share the names they bind.
+        assert_eq!(ok("var runs = 0\nmacro memo(f) {\n    let plain = ident(f.name ++ \"_plain\")\n    let args = f.params\n    quote {\n        $(renamed(f, plain))\n        let cache = [:]\n        $(with_body(f, quote {\n            let key = ($...args,)\n            if !has(cache, key) { cache[key] = $plain($...args) }\n            cache[key]\n        }))\n    }\n}\nmemo!\nfn fib(n: int) -> int {\n    runs += 1\n    if n < 2 { n } else { fib(n - 1) + fib(n - 2) }\n}\n(fib(50), runs)"), "(12586269025, 51)");
+        // A struct's tree has its fields and types; `$s` stands where a type is written, `v.$f` for a field.
+        assert_eq!(ok("macro summed(s) {\n    let terms = map(s.fields, fn(f) { quote { v.$f } })\n    let T = s.types[0]\n    quote {\n        $s\n        fn total(v: $s) -> $T { sum_of([$...terms]) }\n    }\n}\nfn sum_of(xs) {\n    var t = 0.0\n    for x in xs { t += x }\n    t\n}\nsummed!\nstruct V { x: float, y: float }\ntotal(V(1.5, 2.0))"), "3.5");
+        assert_eq!(ok("let t = quote { fn f(a: int, b) -> float { a } }\n(t.kind, t.name, t.types, t.result, source(t.params[1]), quote { struct P { x: int } }.fields.len)"), "(\"fn\", \"f\", [\"int\", none], \"float\", \"b\", 1)");
+        // Defining the macro again compiles what stands under it again.
+        assert_eq!(ok("macro plus(f) { with_body(f, quote { $(f.body) + 100 }) }\ntwo(3)"), "106");
+        // Mistakes are said in plain words.
+        assert_eq!(ok("macro pair(a, b) { a }\npair!\nfn c() { 1 }"), "error: `pair!` on the line before a declaration is given 1 tree, the declaration, but it takes 2 trees");
+        assert_eq!(ok("macro bad(d) { d.params }\nbad!\nstruct Q { x: int }"), "error: `.params` is for the tree of a function, but this tree is a struct");
+        assert_eq!(ok("macro bad(d) { d.size }\nbad!\nfn c() { 1 }"), "error: a tree has no `size`");
+        assert!(crate::parser::parse("plus!").unwrap_err().incomplete && crate::parser::parse("plus!\n").unwrap_err().incomplete);
+    }
+
+    #[test]
+    fn mistakes_that_were_silent_are_errors() {
+        let (_turn, image) = image();
+        let ok = |src: &str| result(&image, src);
+        // A constant with a type is checked when its file loads, used or not.
+        let files = Files::new("typed-constant", &[("app.rhom", "let good: int = 3\nlet wrong: bool = \"a\"\nfn main() { 1 }\n")]);
+        let d = image.load_program(&files.0.join("app.rhom")).unwrap_err();
+        assert_eq!((d.msg.as_str(), d.pos.line), ("`wrong` must be a bool, but this is a str", 2));
+        // A name inside the braces of a string is a mention of it.
+        let files = Files::new("named-in-text", &[("app.rhom", "let top = 3\nfn twice(x) { x * 2 }\nfn shown() { \"{top} {twice(top)}\" }\n")]);
+        image.load_program(&files.0.join("app.rhom")).unwrap();
+        assert_eq!(result_in(&image, "shown()", "app"), "\"3 6\"");
+        // An item of a typed array literal is checked where it is written.
+        let d = image.eval("fn f() {\n    let a: [int] = [1,\n        \"b\"]\n    a\n}", "test").unwrap_err();
+        assert_eq!((d.msg.as_str(), d.pos.line, d.pos.col), ("an element of an [int] array must be an int, but this is a str", 3, 9));
+        assert_eq!(ok("let fs: [float] = [1, 2.5]\nfs"), "[1.0, 2.5]");
+        // A key of another type than the map's keys can never be found.
+        assert_eq!(ok("let ages = [\"a\": 1]\nages['a']"), "error: a key of a [str: int] map must be a str, but this is a char");
+        assert_eq!(ok("has(['a': 1], \"a\")"), "error: a key of a [char: int] map must be a char, but this is a str");
+        assert_eq!(ok("get(ages, 3, 0)"), "error: a key of a [str: int] map must be a str, but this is an int");
+        assert_eq!(ok("(ages[str('a')], [1.5: 2, 2.0: 3][2], has([any: any](), 'a'))"), "(1, 3, false)");
+        let d = image.eval("ages['a']", "test").unwrap_err();
+        assert!(d.hint.as_deref().is_some_and(|h| h.contains("str(c)")), "{:?}", d.hint);
+        // A comparison or a sum on a line of its own, with lines after it.
+        let d = image.eval("fn g() {\n    var x = 1\n    x == 2\n    x\n}", "test").unwrap_err();
+        assert_eq!((d.msg.as_str(), d.hint.as_deref()), ("the result of this `==` is not used", Some("`==` compares; to give `x` a new value write `x = ...`")));
+        assert_eq!(ok("fn g() {\n    var x = 1\n    x + 1\n    x\n}"), "error: the result of this `+` is not used");
+        assert_eq!(ok("fn g(x) {\n    let y = x\n    y == 2\n}\ng(2)"), "true");
+    }
+
+    #[test]
+    fn sums_pairs_signs_and_hex() {
+        let (_turn, image) = image();
+        let ok = |src: &str| result(&image, src);
+        assert_eq!(ok("(sum([1, 2, 3]), sum([1, 2.5]), sum([vec2(1.0, 2.0), vec2(0.5, 0.5)]), sum([int]()), sum([float]()))"), "(6, 3.5, vec2(1.5, 2.5), 0, 0.0)");
+        assert_eq!(ok("let t: int = sum([1, 2])\nt"), "3");
+        assert_eq!(ok("sum([\"a\"])"), "error: `sum` adds numbers or vectors, but element 0 is a str");
+        assert_eq!(ok("sum([9223372036854775807, 1])"), "error: the sum is too large for an int");
+        assert_eq!(ok("(zip([1, 2, 3], [\"a\", \"b\"]), enumerate(['x', 'y']), zip([int](), [1]))"), "([(1, \"a\"), (2, \"b\")], [(0, 'x'), (1, 'y')], [])");
+        assert_eq!(ok("var out = 0\nfor (i, x) in enumerate([5, 6]) { out += i * x }\nfor (a, b) in zip([1, 2], [10, 20]) { out += a * b }\nout"), "56");
+        assert_eq!(ok("zip([1], 2)"), "error: `zip` needs an array as its second argument, but it was given an int");
+        assert_eq!(ok("(sign(-3), sign(0), sign(2.5), sign(vec2(-1.0, 4.0)), fract(2.75), fract(-0.25), fract(vec2(1.5, 2.25)))"), "(-1, 0, 1.0, vec2(-1.0, 1.0), 0.75, 0.75, vec2(0.5, 0.25))");
+        assert_eq!(ok("(0xff, 0xFF8800, 0b1010, 0x10 + 1)"), "(255, 16746496, 10, 17)");
+        assert_eq!(crate::parser::parse("0xfg").unwrap_err().msg, "`0xfg` is not a hex number");
+        assert_eq!(crate::parser::parse("0b12").unwrap_err().msg, "`0b12` is not a binary number");
+        // A saved PNG is compressed, and reads back as it was.
+        let dir = std::env::temp_dir().join(format!("rhom-png-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("flat.png");
+        assert_eq!(ok(&format!("let img = image(200, 100)\nfor y in 0..100 {{ for x in 0..200 {{ img[x, y] = vec3(0.25, 0.5, 1.0) }} }}\nsave(img, {0:?})\nlet back = load_image({0:?})\n(back.width, back.height, back[7, 9])", file.to_str().unwrap())), "(200, 100, vec4(0.2509804, 0.5019608, 1.0, 1.0))");
+        assert!(std::fs::metadata(&file).unwrap().len() < 2000);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_prompt_takes_up_the_package_of_its_directory() {
+        let (_turn, image) = image();
+        let lib = Files::new("needed-lib", &[("package.rhom", "package(name: \"lib\", version: \"0.1.0\", main: \"lib.rhom\", needs: [])\n"), ("lib.rhom", "pub fn nine() { 9 }\n")]);
+        let needs = format!("package(name: \"app\", version: \"0.1.0\", main: \"app.rhom\", needs: [{:?}])\n", lib.0.to_str().unwrap());
+        let app = Files::new("needing-app", &[("package.rhom", &needs), ("app.rhom", "import lib\nfn main() { lib.nine() }\n")]);
+        assert_eq!(result(&image, "import lib"), "error: there is no module `lib`");
+        assert_eq!(image.adopt_package(&app.0, true).unwrap(), Some("app".to_string()));
+        assert_eq!(result(&image, "import lib\nlib.nine()"), "9");
+        // Once it has a package it keeps it.
+        assert_eq!(image.adopt_package(&lib.0, true).unwrap(), None);
     }
 
     #[test]
@@ -3079,9 +3307,9 @@ let t = Node(1, Node(2, Node(3)), Node(4))
         // The signature, then the header: 4 by 2, 8 bits, RGB.
         assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
         assert_eq!(&bytes[12..29], b"IHDR\0\0\0\x04\0\0\0\x02\x08\x02\0\0\0");
-        // The first row of pixels follows the zlib and block headers and the row's filter byte: (0,0) is black.
-        assert_eq!(&bytes[41..49], &[0x78, 0x01, 1, 26, 0, 229, 255, 0]);
-        assert_eq!(&bytes[49..55], &[0, 0, 0, 64, 0, 0]);
+        // The pixels are compressed, so they are read back: (0,0) is black, (1,0) a quarter red.
+        let back = image::open(&png).unwrap().to_rgb8();
+        assert_eq!((back.get_pixel(0, 0).0, back.get_pixel(1, 0).0), ([0, 0, 0], [64, 0, 0]));
         let ppm = std::fs::read(dir.0.join("out.ppm")).unwrap();
         assert!(ppm.starts_with(b"P6\n4 2\n255\n") && ppm.len() == 11 + 24);
     }

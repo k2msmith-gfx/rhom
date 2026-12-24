@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-use crate::ast::{Expr, ExprKind, FnDef, Pattern};
+use crate::ast::{Expr, ExprKind, FnDef, Pattern, Type};
 use crate::diag::Pos;
 use crate::gc;
 use crate::graphics::array_from;
@@ -66,6 +66,8 @@ enum Hole {
     Splice,
     /// `$x` where a name is bound, in a pattern or a parameter: a name.
     Binder,
+    /// `$T` where a type is written: the tree of a name, or a type's text.
+    Type,
 }
 
 struct Template {
@@ -114,11 +116,61 @@ fn make_holes(e: &mut Expr, holes: &mut Vec<Hole>, code: &mut Vec<Expr>) {
         }
         ExprKind::Let { pattern, .. } | ExprKind::For { pattern, .. } => each_binder(pattern, &mut |name| binder(name, holes, code)),
         ExprKind::Match { arms, .. } => arms.iter_mut().for_each(|(p, _)| each_binder(p, &mut |name| binder(name, holes, code))),
-        ExprKind::Fn(def) => def.params.iter_mut().for_each(|p| binder(&mut p.name, holes, code)),
+        ExprKind::Fn(def) => {
+            if let Some(name) = &mut def.name {
+                binder(name, holes, code);
+            }
+            def.params.iter_mut().for_each(|p| binder(&mut p.name, holes, code));
+        }
+        ExprKind::Field { name, .. } => binder(name, holes, code),
         _ => {}
     }
+    each_type(e, &mut |ty| {
+        if let Type::Name(name, _) = ty {
+            if let Some(var) = name.strip_prefix('$') {
+                let at = Expr { kind: ExprKind::Name(var.to_string()), pos: Pos::default() };
+                *name = format!("${}", hole(Hole::Type, at, holes, code));
+            }
+        }
+    });
     for child in children_mut(e) {
         make_holes(child, holes, code);
+    }
+}
+
+/// Each type name written in `e` itself: in a function's parameters and
+/// result, a struct's fields, and a `let`.
+fn each_type(e: &mut Expr, f: &mut dyn FnMut(&mut Type)) {
+    fn inside(ty: &mut Type, f: &mut dyn FnMut(&mut Type)) {
+        match ty {
+            Type::Name(_, args) => {
+                args.iter_mut().for_each(|a| inside(a, f));
+                f(ty);
+            }
+            Type::Array(item) | Type::Optional(item) => inside(item, f),
+            Type::Map(k, v) => {
+                inside(k, f);
+                inside(v, f);
+            }
+            Type::Tuple(items) => items.iter_mut().for_each(|t| inside(t, f)),
+            Type::Fn(params, ret) => {
+                params.iter_mut().for_each(|t| inside(t, f));
+                if let Some(ret) = ret {
+                    inside(ret, f);
+                }
+            }
+        }
+    }
+    match &mut e.kind {
+        ExprKind::Fn(def) => {
+            def.params.iter_mut().filter_map(|p| p.ty.as_mut()).for_each(|t| inside(t, f));
+            if let Some(ret) = &mut def.ret {
+                inside(ret, f);
+            }
+        }
+        ExprKind::Struct(decl) => decl.fields.iter_mut().filter_map(|p| p.ty.as_mut()).for_each(|t| inside(t, f)),
+        ExprKind::Let { ty: Some(ty), .. } => inside(ty, f),
+        _ => {}
     }
 }
 
@@ -187,6 +239,70 @@ pub fn has_macros(e: &Expr) -> bool {
 
 static FRESH: AtomicU64 = AtomicU64::new(1);
 
+thread_local! {
+    /// While a macro is making the code for a call: the mark that every
+    /// quote it builds gives the names it binds, so that the quotes of one
+    /// call mean the same thing by the same name.
+    static EXPANDING: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Start making the code for a macro call. Gives what to hand to `expanded`.
+pub fn expanding() -> Option<u64> {
+    EXPANDING.with(|e| e.replace(Some(FRESH.fetch_add(1, Ordering::Relaxed))))
+}
+
+/// The macro has made its code: `tree`. A name that one of its quotes
+/// bound and another of its quotes uses is the same name, so the use is
+/// given the binder's mark. `before` is what `expanding` gave.
+pub fn expanded(tree: Option<&mut Expr>, before: Option<u64>) {
+    let Some(mark) = EXPANDING.with(|e| e.replace(before)) else { return };
+    let Some(tree) = tree else { return };
+    let suffix = format!("·{mark}");
+    let mut bound: HashMap<String, String> = HashMap::new();
+    fn binders(e: &Expr, suffix: &str, bound: &mut HashMap<String, String>) {
+        let mut add = |name: &str| {
+            if let Some(base) = name.strip_suffix(suffix) {
+                bound.insert(base.to_string(), name.to_string());
+            }
+        };
+        fn names(p: &Pattern, add: &mut dyn FnMut(&str)) {
+            match p {
+                Pattern::Bind(name) => add(name),
+                Pattern::Tuple(parts) | Pattern::Struct(_, parts) => parts.iter().for_each(|p| names(p, add)),
+                Pattern::Wildcard | Pattern::Literal(_) => {}
+            }
+        }
+        match &e.kind {
+            ExprKind::Let { pattern, .. } | ExprKind::For { pattern, .. } => names(pattern, &mut add),
+            ExprKind::Match { arms, .. } => arms.iter().for_each(|(p, _)| names(p, &mut add)),
+            ExprKind::Fn(def) => def.params.iter().for_each(|p| add(&p.name)),
+            ExprKind::Try { name: Some(name), .. } => add(name),
+            _ => {}
+        }
+        for child in crate::codegen::children(e) {
+            binders(child, suffix, bound);
+        }
+    }
+    binders(tree, &suffix, &mut bound);
+    if bound.is_empty() {
+        return;
+    }
+    fn uses(e: &mut Expr, bound: &HashMap<String, String>) {
+        if let ExprKind::Name(name) = &mut e.kind {
+            // A name a template wrote has no place in a file; the caller's has one.
+            if e.pos == Pos::default() {
+                if let Some(full) = bound.get(name.as_str()) {
+                    *name = full.clone();
+                }
+            }
+        }
+        for child in children_mut(e) {
+            uses(child, bound);
+        }
+    }
+    uses(tree, &bound);
+}
+
 /// The tree a quote makes: its template, with its own names made new and its holes filled.
 fn build(id: u32, values: &[Value]) -> Result<Expr, Value> {
     let (mut body, holes) = {
@@ -211,7 +327,8 @@ fn build(id: u32, values: &[Value]) -> Result<Expr, Value> {
 fn collect_binders(e: &Expr, own: &mut HashMap<String, String>) {
     let mut add = |name: &str| {
         if !name.starts_with('$') && name != "_" && !own.contains_key(name) {
-            own.insert(name.to_string(), format!("{name}·{}", FRESH.fetch_add(1, Ordering::Relaxed)));
+            let mark = EXPANDING.with(|e| e.get()).unwrap_or_else(|| FRESH.fetch_add(1, Ordering::Relaxed));
+            own.insert(name.to_string(), format!("{name}·{mark}"));
         }
     };
     fn names(p: &Pattern, add: &mut dyn FnMut(&str)) {
@@ -287,10 +404,44 @@ fn fill(e: &mut Expr, holes: &[Hole], values: &[Value]) -> Result<(), Value> {
             arms.iter_mut().for_each(|(p, _)| each_binder(p, &mut |name| r = r.and_then(|_| binder(name))));
             r?;
         }
-        ExprKind::Fn(def) => def.params.iter_mut().try_for_each(|p| binder(&mut p.name))?,
+        ExprKind::Fn(def) => {
+            if let Some(name) = &mut def.name {
+                binder(name)?;
+            }
+            def.params.iter_mut().try_for_each(|p| binder(&mut p.name))?;
+        }
+        ExprKind::Field { name, .. } => binder(name)?,
         ExprKind::Tuple(items) | ExprKind::Array(items) | ExprKind::Block(items) | ExprKind::Call { args: items, .. } | ExprKind::MacroCall { args: items, .. } => splice(items, holes, values)?,
         _ => {}
     }
+    let mut typed = Ok(());
+    each_type(e, &mut |ty| {
+        let Type::Name(name, _) = ty else { return };
+        let Some(n) = name.strip_prefix('$').and_then(|n| n.parse::<usize>().ok()) else { return };
+        let v = values[n];
+        let given = match v.tag {
+            SYNTAX => match &v.as_syntax().kind {
+                ExprKind::Name(given) => Some(Type::Name(given.clone(), Vec::new())),
+                ExprKind::Struct(decl) => Some(Type::Name(decl.name.clone(), Vec::new())),
+                ExprKind::Enum(decl) => Some(Type::Name(decl.name.clone(), Vec::new())),
+                _ => None,
+            },
+            STR => crate::parser::parse_type(v.as_str()),
+            _ => None,
+        };
+        match given {
+            Some(given) => *ty = given,
+            None if typed.is_ok() => {
+                typed = Err(fail(
+                    format!("a `$` where a type is written needs the tree of a name or a type's text, but it was given {}", if v.tag == STR { v.repr() } else { what(v) }),
+                    0,
+                    Some("give it a struct's tree, `ident(t.name)`, or one of a tree's `.types`, such as \"float\""),
+                ))
+            }
+            None => {}
+        }
+    });
+    typed?;
     for child in children_mut(e) {
         fill(child, holes, values)?;
     }
@@ -587,6 +738,140 @@ fn parts_of(e: &Expr) -> Vec<Expr> {
     }
 }
 
+// Declarations
+
+/// The declaration a macro's line stands before, if `e` is such a call:
+/// for `memo!` on the line before `fn f`, the `fn f`.
+pub fn declared(e: &Expr) -> Option<&Expr> {
+    let ExprKind::MacroCall { args, .. } = &e.kind else { return None };
+    let last = args.last()?;
+    match &last.kind {
+        ExprKind::Fn(def) if def.name.is_some() => Some(last),
+        ExprKind::Struct(_) | ExprKind::Enum(_) => Some(last),
+        ExprKind::MacroCall { .. } => declared(last),
+        _ => None,
+    }
+}
+
+/// `t.name`, `t.params` and the like: what is after the dot of a tree.
+pub fn member(v: Value, name: &str) -> Result<Value, (String, String)> {
+    let mut e = v.as_syntax();
+    if let ExprKind::Pub(inner) = &e.kind {
+        e = inner;
+    }
+    let names = |params: &[crate::ast::Param]| -> Value {
+        let trees: Vec<Value> = params.iter().map(|p| Value::syntax(Expr { kind: ExprKind::Name(p.name.clone()), pos: p.pos })).collect();
+        array_from(Ty::Any, &trees).unwrap_or(Value::NONE)
+    };
+    let types = |params: &[crate::ast::Param]| -> Value {
+        let texts: Vec<Value> = params.iter().map(|p| p.ty.as_ref().map_or(Value::NONE, |t| Value::str(t.to_string()))).collect();
+        array_from(Ty::Any, &texts).unwrap_or(Value::NONE)
+    };
+    let text = |s: &Option<String>| s.clone().map_or(Value::NONE, Value::str);
+    let wrong = |needs: &str| {
+        Err((
+            format!("`.{name}` is for the tree of {needs}, but this tree is {}", a_kind(e)),
+            "`.kind` says what a tree is; `fn` and `struct` trees are what a macro written on the line before a declaration is given".to_string(),
+        ))
+    };
+    Ok(match (name, &e.kind) {
+        ("kind", _) => Value::str(kind_of(e).to_string()),
+        ("name", _) => name_of(e).map_or(Value::NONE, Value::str),
+        ("source", _) => Value::str(show(e)),
+        ("parts", _) => {
+            let parts: Vec<Value> = parts_of(e).into_iter().map(Value::syntax).collect();
+            array_from(Ty::Any, &parts).unwrap_or(Value::NONE)
+        }
+        ("params", ExprKind::Fn(def)) => names(&def.params),
+        ("params", _) => return wrong("a function"),
+        ("fields", ExprKind::Struct(decl)) => names(&decl.fields),
+        ("fields", _) => return wrong("a struct"),
+        ("types", ExprKind::Fn(def)) => types(&def.params),
+        ("types", ExprKind::Struct(decl)) => types(&decl.fields),
+        ("types", _) => return wrong("a function or a struct"),
+        ("result", ExprKind::Fn(def)) => def.ret.as_ref().map_or(Value::NONE, |t| Value::str(t.to_string())),
+        ("result", _) => return wrong("a function"),
+        ("body", ExprKind::Fn(def)) => Value::syntax(def.body.clone()),
+        ("body", _) => return wrong("a function"),
+        ("doc", ExprKind::Fn(def)) => text(&def.doc),
+        ("doc", ExprKind::Struct(decl)) => text(&decl.doc),
+        ("doc", ExprKind::Enum(decl)) => text(&decl.doc),
+        ("doc", _) => Value::NONE,
+        _ => {
+            return Err((
+                format!("a tree has no `{name}`"),
+                "a tree has `.kind`, `.name`, `.parts` and `.source`; a function's has `.params`, `.types`, `.result`, `.body` and `.doc`, a struct's `.fields`, `.types` and `.doc`".to_string(),
+            ))
+        }
+    })
+}
+
+/// A tree's kind with its article: "a call", "an if".
+fn a_kind(e: &Expr) -> String {
+    let kind = kind_of(e);
+    format!("{} {kind}", if kind.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" })
+}
+
+/// The name a macro gives for a declaration: the tree of a name, or a str.
+fn new_name(function: &str, v: Value) -> Result<String, Value> {
+    match v.tag {
+        SYNTAX => match &v.as_syntax().kind {
+            ExprKind::Name(n) => return Ok(n.clone()),
+            _ => {}
+        },
+        STR if v.as_str().chars().next().is_some_and(|c| c.is_alphabetic() || c == '_') && v.as_str().chars().all(|c| c.is_alphanumeric() || c == '_') => return Ok(v.as_str().to_string()),
+        _ => {}
+    }
+    Err(fail(
+        format!("`{function}` needs the new name second, as a str or the tree of a name, but it was given {}", if v.tag == STR { v.repr() } else { what(v) }),
+        0,
+        Some("as in `renamed(f, f.name ++ \"_plain\")`"),
+    ))
+}
+
+/// `renamed(decl, name)`: the same function, struct or enum under another name.
+unsafe extern "C" fn builtin_renamed(_: *const Closure, _: u64, argv: *const Value) -> Value {
+    (|| {
+        let mut e = tree("renamed", 1, *argv)?.clone();
+        let name = new_name("renamed", *argv.add(1))?;
+        match &mut e.kind {
+            ExprKind::Fn(def) if def.name.is_some() => def.name = Some(name),
+            ExprKind::Struct(decl) => decl.name = name,
+            ExprKind::Enum(decl) => decl.name = name,
+            _ => {
+                return Err(fail(
+                    format!("`renamed` gives a declaration another name, but this tree is {}", a_kind(&e)),
+                    0,
+                    Some("give it the `fn`, `struct` or `enum` that a macro on the line before a declaration is given"),
+                ))
+            }
+        }
+        Ok(Value::syntax(e))
+    })()
+    .unwrap_or_else(|e| e)
+}
+
+/// `with_body(f, body)`: the function f with its heading as written and another body.
+unsafe extern "C" fn builtin_with_body(_: *const Closure, _: u64, argv: *const Value) -> Value {
+    (|| {
+        let mut e = tree("with_body", 1, *argv)?.clone();
+        let body = tree("with_body", 2, *argv.add(1))?.clone();
+        let ExprKind::Fn(def) = &mut e.kind else {
+            return Err(fail(
+                format!("`with_body` gives a function another body, but this tree is {}", a_kind(&e)),
+                0,
+                Some("give it the `fn` that a macro on the line before a function is given"),
+            ));
+        };
+        def.body = match body.kind {
+            ExprKind::Block(_) => body,
+            _ => Expr { pos: body.pos, kind: ExprKind::Block(vec![body]) },
+        };
+        Ok(Value::syntax(e))
+    })()
+    .unwrap_or_else(|e| e)
+}
+
 // Built-in functions
 
 thread_local! {
@@ -681,6 +966,8 @@ pub fn builtins() -> Vec<crate::graphics::Entry> {
         ("kind", "fn kind(tree)", "What kind of code a tree is, as a str: \"name\", \"int\", \"str\", \"call\", \"binary\", \"block\", \"if\", \"let\", \"fn\" and so on.", 1, builtin_kind),
         ("name", "fn name(tree)", "The name in a tree: of a name, a field, the function a call calls, an operator, a function or a `let`; none if it has none.", 1, builtin_name),
         ("parts", "fn parts(tree)", "The trees inside a tree, as an array: a call's arguments, a block's lines, an operator's two sides, and so on.", 1, builtin_parts),
+        ("renamed", "fn renamed(declaration, name)", "In a macro: the tree of the same `fn`, `struct` or `enum` under another name, given as a str or the tree of a name: `renamed(f, f.name ++ \"_plain\")`.", 2, builtin_renamed),
+        ("with_body", "fn with_body(function, body)", "In a macro: the tree of the same `fn`, its name, parameters and types as written, with another body: `with_body(f, quote { $(f.body) + 1 })`.", 2, builtin_with_body),
         ("expand", "fn expand(tree)", "The tree with its macro calls expanded, to see the code a macro makes: `expand(quote { twice!(x) })`.", 1, builtin_expand),
     ]
 }

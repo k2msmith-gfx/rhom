@@ -255,6 +255,22 @@ pub fn lex(src: &str) -> Result<Lexed, Diagnostic> {
             }
             i += len + 1;
             out.push(Token { tok: Tok::Char(ch), pos });
+        } else if c == '0' && matches!(b.get(i + 1), Some('x' | 'X' | 'b' | 'B')) {
+            // `0xff8800` and `0b1010`: an int written in sixteens or in twos.
+            let (radix, kind, digits) = if matches!(b[i + 1], 'x' | 'X') { (16, "hex", "0 to 9 and a to f") } else { (2, "binary", "0 and 1") };
+            let start = i + 2;
+            i = start;
+            while b.get(i).is_some_and(|d| d.is_alphanumeric() || *d == '_') {
+                i += 1;
+            }
+            let text: String = b[start..i].iter().collect();
+            let prefix: String = b[start - 2..start].iter().collect();
+            if text.is_empty() || !text.chars().all(|d| d.is_digit(radix)) {
+                return Err(fail(&format!("`{prefix}{}` is not a {kind} number", b[start..i].iter().collect::<String>()))
+                    .hint(format!("after `{prefix}` come the digits {digits}, as in `{}`", if radix == 16 { "0xff8800" } else { "0b1010" })));
+            }
+            let n = u64::from_str_radix(&text, radix).map_err(|_| fail(&format!("this {kind} number is too large for an int")).hint("an int has 64 bits"))?;
+            out.push(Token { tok: Tok::Int(n as i64), pos });
         } else if c.is_ascii_digit() {
             let start = i;
             let digit = |k: usize| b.get(k).is_some_and(|d| d.is_ascii_digit());

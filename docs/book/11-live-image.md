@@ -173,12 +173,11 @@ life2> ,apropos neigh
   neighbours  fn neighbours(cells: [bool], x: int, y: int) -> int
 life2> ,time count(step(cells))
 1111
-93.133 ms
+0.668 ms (and 50.6 ms to compile and print)
 ```
 
-(`,time` counts compiling the line you typed as well as running it, so it
-suits things that take a while. For fine timing, use `clock()` inside the
-program.)
+(The first number is how long the expression ran. Compiling the line you
+typed is counted apart, so a short run is not hidden by it.)
 
 The comma commands belong to the terminal. `in`, `reload`, `reset`, `import`
 and `seal` are forms of the language, so an editor can send them too.
@@ -192,7 +191,7 @@ and `seal` are forms of the language, so an editor can send them too.
 | `,load FILE` | evaluate a file's forms in the current module |
 | `,doc NAME`, `,sig NAME` | a definition, with or without its `///` lines |
 | `,apropos TEXT` | the names that contain TEXT |
-| `,time EXPR` | evaluate, and say how long it took |
+| `,time EXPR` | evaluate, and say how long it ran |
 
 ## Changing a function while it runs
 

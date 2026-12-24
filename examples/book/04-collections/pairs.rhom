@@ -1,0 +1,21 @@
+// Chapter 4: sum, enumerate and zip.
+//
+//     rhom examples/book/04-collections/pairs.rhom
+
+fn main() {
+    let names = ["ash", "birch", "cedar"]
+    let heights = [18.5, 21.0, 30.5]
+
+    print(sum(heights), sum(heights) / heights.len, sum([1, 2, 3]))
+
+    for (i, name) in enumerate(names) {
+        print(i, name)
+    }
+
+    for (name, h) in zip(names, heights) {
+        print("{name} is {h:.1} m")
+    }
+
+    print(enumerate(names))
+    print(zip(names, [1, 2]))
+}

@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 250" width="720" height="250" font-family="Helvetica, Arial, sans-serif" font-size="14">
+  <rect width="720" height="250" fill="#fbfaf7"/>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#22272e"/></marker>
+  </defs>
+
+  <text x="24" y="30" fill="#8a8f98">what you write</text>
+  <rect x="24" y="42" width="210" height="96" rx="6" fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5"/>
+  <g font-family="Menlo, Consolas, monospace" font-size="13" fill="#22272e">
+    <text x="38" y="66" fill="#d9772b" font-weight="bold">memo!</text>
+    <text x="38" y="88">fn routes(w, h) -&gt; int {</text>
+    <text x="38" y="108">    ...</text>
+    <text x="38" y="126">}</text>
+  </g>
+
+  <line x1="238" y1="90" x2="300" y2="90" stroke="#22272e" stroke-width="1.5" marker-end="url(#a)"/>
+  <text x="246" y="80" fill="#8a8f98" font-size="12">a tree</text>
+
+  <text x="306" y="30" fill="#8a8f98">runs while compiling</text>
+  <rect x="306" y="42" width="150" height="96" rx="6" fill="#fbe6d3" stroke="#d9772b" stroke-width="1.5"/>
+  <g font-family="Menlo, Consolas, monospace" font-size="13" fill="#22272e">
+    <text x="320" y="66">macro memo(f)</text>
+    <text x="320" y="90" fill="#8a8f98">f.name</text>
+    <text x="320" y="108" fill="#8a8f98">f.params</text>
+    <text x="320" y="126" fill="#8a8f98">f.body</text>
+  </g>
+
+  <line x1="460" y1="90" x2="512" y2="90" stroke="#22272e" stroke-width="1.5" marker-end="url(#a)"/>
+
+  <text x="518" y="30" fill="#8a8f98">what is compiled</text>
+  <g font-family="Menlo, Consolas, monospace" font-size="13" fill="#22272e">
+    <rect x="518" y="42" width="180" height="40" rx="6" fill="#dcefe3" stroke="#3a8f5c" stroke-width="1.5"/>
+    <text x="528" y="67" font-size="12">fn routes_plain(w, h)</text>
+    <rect x="518" y="92" width="180" height="40" rx="6" fill="#dcefe3" stroke="#3a8f5c" stroke-width="1.5"/>
+    <text x="530" y="117">let cache = [:]</text>
+    <rect x="518" y="142" width="180" height="40" rx="6" fill="#dcefe3" stroke="#3a8f5c" stroke-width="1.5"/>
+    <text x="530" y="167">fn routes(w, h)</text>
+  </g>
+  <text x="518" y="204" fill="#8a8f98" font-size="12">the cache is looked in first;</text>
+  <text x="518" y="220" fill="#8a8f98" font-size="12">routes_plain does the work</text>
+
+  <text x="24" y="170" fill="#22272e">The line with the <tspan fill="#d9772b" font-weight="bold">!</tspan> names a macro.</text>
+  <text x="24" y="190" fill="#22272e">The declaration under it is not compiled:</text>
+  <text x="24" y="210" fill="#22272e">it is handed to the macro, and what the</text>
+  <text x="24" y="230" fill="#22272e">macro gives back is compiled in its place.</text>
+</svg>

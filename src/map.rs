@@ -73,6 +73,12 @@ impl MapObj {
         Ok((fit_one(self, self.types.0, key, "a key")?, fit_one(self, self.types.1, v, "a value")?))
     }
 
+    /// A key to look up, as this map keeps its keys. One of another type
+    /// than the map's keys could never be found, so it is an error.
+    fn key(&self, key: Value) -> Result<Value, Value> {
+        fit_one(self, self.types.0, key, "a key")
+    }
+
     fn me(&self) -> Value {
         Value { tag: MAP, bits: self as *const MapObj as u64 }
     }
@@ -87,11 +93,15 @@ fn fit_one(map: &MapObj, ty: Ty, v: Value, what: &str) -> Result<Value, Value> {
         (ty, _) if ty.fit_value(v).is_some() => Ok(v),
         (ty, _) => {
             let (k, val) = *map.types;
-            let hint = format!(
-                "this map's keys are {}s and its values {}s; a map made with `[any: any]` holds keys and values of any type",
-                k.name(),
-                val.name()
-            );
+            let hint = match (ty, v.tag) {
+                (Ty::Str, CHAR) if what == "a key" => "a char is not a str: `'a'` and `\"a\"` are different keys. Turn the char into a str with `str(c)`".to_string(),
+                (Ty::Char, STR) if what == "a key" => "a str is not a char: `\"a\"` and `'a'` are different keys. A char is written with single quotes, and `s[0]` is the first char of a str".to_string(),
+                _ => format!(
+                    "this map's keys are {}s and its values {}s; a map made with `[any: any]` holds keys and values of any type",
+                    k.name(),
+                    val.name()
+                ),
+            };
             Err(fail(format!("{what} of {} must be {}, but this is {}", Kind::of(map.me()).a(), ty.kind().a(), Kind::of(v).a()), 0, Some(&hint)))
         }
     }
@@ -190,10 +200,11 @@ pub extern "C" fn rhom_is_map(v: Value, types: *const (Ty, Ty)) -> Value {
 
 /// `m[k]`: the value, or `none` if the map has no such key.
 pub fn get(m: Value, key: Value) -> Value {
-    if let Err(e) = key_ok(key) {
-        return e;
+    let m = m.as_map();
+    match m.key(key) {
+        Ok(key) => m.get(key).unwrap_or(Value::NONE),
+        Err(e) => e,
     }
-    m.as_map().get(key).unwrap_or(Value::NONE)
 }
 
 /// `m[k] = v`
@@ -287,7 +298,7 @@ unsafe extern "C" fn builtin_has(_: *const Closure, _: u64, argv: *const Value) 
     (|| {
         let m = map_arg("has", argv)?;
         let key = *argv.add(1);
-        key_ok(key)?;
+        let key = m.key(key)?;
         Ok(Value::bool(m.find(key).is_some()))
     })()
     .unwrap_or_else(|e| e)
@@ -297,7 +308,7 @@ unsafe extern "C" fn builtin_get(_: *const Closure, _: u64, argv: *const Value) 
     (|| {
         let m = map_arg("get", argv)?;
         let key = *argv.add(1);
-        key_ok(key)?;
+        let key = m.key(key)?;
         Ok(m.get(key).unwrap_or(*argv.add(2)))
     })()
     .unwrap_or_else(|e| e)
@@ -313,10 +324,11 @@ unsafe extern "C" fn builtin_values(_: *const Closure, _: u64, argv: *const Valu
 
 /// `remove(m, key)`: the value it had, or `none`.
 pub fn remove(m: Value, key: Value) -> Value {
-    if let Err(e) = key_ok(key) {
-        return e;
+    let m = m.as_map();
+    match m.key(key) {
+        Ok(key) => m.take(key).unwrap_or(Value::NONE),
+        Err(e) => e,
     }
-    m.as_map().take(key).unwrap_or(Value::NONE)
 }
 
 pub fn clear(m: Value) -> Value {

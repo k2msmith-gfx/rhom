@@ -1,0 +1,39 @@
+// A macro on the line before a struct is given the struct. `shown!` keeps
+// it and adds a function `show` for it, with a line for each field.
+
+/// The struct s, and a `show` that lists the fields of one.
+macro shown(s) {
+    let title = s.name
+    let lines = map(s.fields, fn(field) {
+        let label = field.name
+        quote { "  " ++ $label ++ " = " ++ str(v.$field) }
+    })
+    quote {
+        $s
+        fn show(v: $s) -> str { join([$title, $...lines], "\n") }
+    }
+}
+
+/// The struct s, and a `blend` of two of them: each field mixed by t.
+macro blended(s) {
+    let mixed = map(s.fields, fn(field) { quote { mix(a.$field, b.$field, t) } })
+    let name = ident(s.name)
+    quote {
+        $s
+        fn blend(a: $s, b: $s, t: float) -> $s { $name($...mixed) }
+    }
+}
+
+shown!
+struct Point { x: float, y: float }
+
+shown!
+blended!
+struct Lamp { at: vec3, colour: vec3, power: float }
+
+fn main() {
+    print(show(Point(1.0, 2.0)))
+    let dawn = Lamp(vec3(0.0, 1.0, 0.0), vec3(1.0, 0.6, 0.3), 40.0)
+    let noon = Lamp(vec3(0.0, 9.0, 0.0), vec3(1.0, 1.0, 0.9), 100.0)
+    print(show(blend(dawn, noon, 0.5)))
+}

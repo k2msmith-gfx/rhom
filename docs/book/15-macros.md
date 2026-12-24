@@ -8,7 +8,9 @@ block, an assert that prints the very code that failed.
 
 In this chapter you build a small set of macros, each on the one before:
 `twice!`, `unless!`, `timed!`, `swap!`, `check!`, and then a test framework,
-`test!` and `expect!`, in a module of its own. The programs are in
+`test!` and `expect!`, in a module of its own. Then come macros that stand
+on the line before a function or a struct and are given the whole of it:
+`logged!`, `memo!` and `shown!`. The programs are in
 `examples/book/15-macros`.
 
 A macro cannot add new syntax. What goes in a macro call is ordinary Rhom,
@@ -643,6 +645,244 @@ turn 2
 The `i` came from the caller, so it is the caller's name and the block can
 use it. Nothing was renamed, and nobody had to remember a magic `it`.
 
+## A macro on the line before a declaration
+
+Every macro so far was called inside a function. A macro can also stand
+alone on the line before a `fn`, a `struct` or an `enum`. It is then given
+that declaration as a tree, and what it gives back is compiled in the
+declaration's place.
+
+![memo! on the line before fn routes: the function goes to the macro as a tree, and three definitions come back](figures/15-declaration.svg)
+
+Start by looking at what such a macro is given (`logged.rhom`):
+
+```
+/// What a macro sees of the function under it.
+macro seen(f) {
+    print("name  ", f.name)
+    print("params", map(f.params, source), f.types)
+    print("result", f.result)
+    print("body  ", source(f.body))
+    f
+}
+
+seen!
+fn double(n: int, times = 1) -> int { n * 2 * times }
+```
+
+```
+name   double
+params ["n", "times"] ["int", none]
+result int
+body   { n * 2 * times }
+```
+
+Those lines are printed while the file is compiled, before `main` runs.
+`seen!` gives `f` back as it came, so `double` is defined as written.
+
+A tree has parts after a dot:
+
+| Of | Part | What it is |
+| --- | --- | --- |
+| any tree | `.kind`, `.name`, `.parts`, `.source` | as `kind`, `name`, `parts` and `source` give them |
+| a `fn` | `.params` | its parameters' names, an array of trees |
+| a `fn` | `.types`, `.result` | each parameter's type and the result's, as strs, or `none` |
+| a `fn` | `.body` | its body, a tree |
+| a `struct` | `.fields`, `.types` | its fields' names as trees, and their types as strs |
+| a `fn`, `struct`, `enum` | `.doc` | what its `///` lines say |
+
+### The same function, with more around it: `logged!`
+
+Two functions make a declaration from the one you were given, so that you
+need not write its heading again:
+
+- `with_body(f, body)` is f with its name, parameters, types and `///`
+  lines as written, and another body;
+- `renamed(f, name)` is f under another name, given as a str or the tree
+  of a name.
+
+```
+/// The function f, saying what it is called with and what it gives.
+macro logged(f) {
+    let label = f.name
+    let args = f.params
+    with_body(f, quote {
+        print("-> " ++ $label, $...args)
+        let out = $(f.body)
+        print("<- " ++ $label, out)
+        out
+    })
+}
+
+logged!
+/// The area of a w by h rectangle.
+fn area(w: float, h: float) -> float { w * h }
+
+logged!
+fn hypot(a: float, b: float) -> float { sqrt(area(a, a) + area(b, b)) }
+```
+
+```
+    print(hypot(3.0, 4.0))
+    print(signature("area"), "--", doc("area"))
+```
+
+```
+-> hypot 3.0 4.0
+-> area 3.0 3.0
+<- area 9.0
+-> area 4.0 4.0
+<- area 16.0
+<- hypot 5.0
+5.0
+fn area(w: float, h: float) -> float -- The area of a w by h rectangle.
+```
+
+`area` still has its types and its doc. To take the logging off, delete
+one line.
+
+### One declaration in, three out: `memo!`
+
+A function that works the same answer out again and again can keep its
+answers. `memo!` (`memo.rhom`) does that for any function, by giving back
+three definitions: the function as written under another name, a map, and
+a function with the first one's name that looks in the map first.
+
+```
+/// Keep every result of f, so that a call with the same values is
+/// answered from the map.
+macro memo(f) {
+    let plain = ident(f.name ++ "_plain")
+    let args = f.params
+    quote {
+        $(renamed(f, plain))
+        let cache = [:]
+        $(with_body(f, quote {
+            let key = ($...args,)
+            if !has(cache, key) { cache[key] = $plain($...args) }
+            cache[key]
+        }))
+    }
+}
+
+memo!
+/// The same count, each grid worked out once.
+fn routes(w: int, h: int) -> int {
+    steps += 1
+    if w == 0 || h == 0 { 1 } else { routes(w - 1, h) + routes(w, h - 1) }
+}
+```
+
+`routes` counts the ways across a grid going only right or down.
+`slow_routes` in the same file is the same function without the macro:
+
+```
+    print(slow_routes(13, 13), "in {steps} steps, {(clock() - t0) * 1000.0:.1} ms")
+    ...
+    print(routes(13, 13), "in {steps} steps, {(clock() - t1) * 1000.0:.3} ms")
+    ...
+    print(routes(30, 30), "in {steps} steps")
+```
+
+```
+10400600 in 20801199 steps, 334.6 ms
+10400600 in 195 steps, 0.109 ms
+118264581564861424 in 765 steps
+```
+
+Twenty million steps became 195. Three things in `memo!` are worth a
+second look:
+
+- **The calls inside `routes` are memoised too.** The body of
+  `routes_plain` still says `routes(w - 1, h)`, and `routes` is now the
+  function that looks in the map.
+- **`cache` is each function's own.** A name a quote binds is the macro's
+  own, as with `timed!`, so two functions under `memo!` get two maps and
+  neither collides with a `cache` of yours. The two quotes of one call do
+  share it: the inner quote's `cache` is the outer quote's.
+- **`($...args,)` is a tuple of the arguments**, the map's key. The comma
+  makes it a tuple even for one argument.
+
+### A struct in, a struct and a function out: `shown!`
+
+A macro before a `struct` can write the functions that follow from its
+fields (`shown.rhom`):
+
+```
+/// The struct s, and a `show` that lists the fields of one.
+macro shown(s) {
+    let title = s.name
+    let lines = map(s.fields, fn(field) {
+        let label = field.name
+        quote { "  " ++ $label ++ " = " ++ str(v.$field) }
+    })
+    quote {
+        $s
+        fn show(v: $s) -> str { join([$title, $...lines], "\n") }
+    }
+}
+
+/// The struct s, and a `blend` of two of them: each field mixed by t.
+macro blended(s) {
+    let mixed = map(s.fields, fn(field) { quote { mix(a.$field, b.$field, t) } })
+    let name = ident(s.name)
+    quote {
+        $s
+        fn blend(a: $s, b: $s, t: float) -> $s { $name($...mixed) }
+    }
+}
+
+shown!
+struct Point { x: float, y: float }
+
+shown!
+blended!
+struct Lamp { at: vec3, colour: vec3, power: float }
+```
+
+```
+    print(show(Point(1.0, 2.0)))
+    let dawn = Lamp(vec3(0.0, 1.0, 0.0), vec3(1.0, 0.6, 0.3), 40.0)
+    let noon = Lamp(vec3(0.0, 9.0, 0.0), vec3(1.0, 1.0, 0.9), 100.0)
+    print(show(blend(dawn, noon, 0.5)))
+```
+
+```
+Point
+  x = 1.0
+  y = 2.0
+Lamp
+  at = vec3(0.0, 5.0, 0.0)
+  colour = vec3(1.0, 0.8, 0.6)
+  power = 70.0
+```
+
+Three holes are new here:
+
+- `v.$field` is the field named by the tree `field` holds;
+- `v: $s`, where a type is written, is the struct's type. A name's tree
+  does there too, and so does a type's text, such as one of `s.types`;
+- `fn $name(...)`, not used above, names a function by a tree.
+
+Each struct gets a `show` of its own because the parameter has the
+struct's type: Rhom picks by the type of the value, as chapter 7 showed.
+Add a field to `Lamp`, and `show` and `blend` have it at the next run.
+
+Two lines stand before `Lamp`. The one nearest the declaration works
+first, so `blended!` is given the struct; `shown!` is then given the
+struct that came back, and `blend` stays beside what it makes.
+
+### The rules
+
+- The macro's line is its name and `!`, alone. It takes one tree, so it is
+  defined as `macro name(decl) { ... }`.
+- `pub` stays with the declaration, `memo!` then `pub fn ...`, and
+  everything the macro makes is public.
+- What comes back may be one definition or a block of them. Each is
+  defined at the top level of the file, as if written there.
+- At the prompt, type the macro's line and the prompt waits for the
+  declaration.
+
 ## Macros in the live image
 
 A function redefined at the prompt takes effect at the next call, as chapter
@@ -666,6 +906,10 @@ main> six()
 `six` was never typed again. This reaches callers in other modules too, the
 ones that imported the macro. In rayed, sending a changed `macro` with
 C-c C-c does the same to the running program.
+
+A function under a macro's line is compiled again in the same way: change
+`logged!` and every logged function has the new logging. To change such a
+function itself, send its macro line with it.
 
 One rule of order follows from how this works: a macro must be defined
 before the code that calls it is compiled. In a file, put it above its first
@@ -716,7 +960,9 @@ job, which is in three cases:
   something: `unless!`, `timed!`, `repeat!`;
 - you need the **code itself**, as text or as a tree: `check!`, `expect!`,
   `trace!`;
-- you need to **bind or assign names** for the caller: `swap!`, `with_it!`.
+- you need to **bind or assign names** for the caller: `swap!`, `with_it!`;
+- the code follows from a **declaration**, and would otherwise be written
+  by hand for each one: `memo!`, `shown!`.
 
 Even then, keep the quote small and let it call ordinary functions, as
 `expect!` calls `note` and `holds`. The functions can be changed and tested
@@ -724,8 +970,10 @@ at the prompt like any others.
 
 ## Not built yet
 
-- **Macros on declarations:** a macro written on the line before a `fn` or a
-  `struct`, which is given the whole definition.
+- **A macro's line with values of its own**, as `memo!(100)` before a
+  function: today the line is the name alone.
+- **A tree for each kind of an `enum`:** an enum's tree has its `.name` and
+  `.doc`, and no more.
 - **`match` on trees:** today you take a tree apart with `kind`, `name` and
   `parts`.
 - **A quote inside a quote:** the error says to build the inner tree first,
@@ -746,6 +994,11 @@ at the prompt like any others.
 5. `trace!` prints each line before it runs. Change it to print the line
    *after* it has run, with how long it took, by putting `timed!` to work
    inside the loop.
+6. Write `timed_fn!` for the line before a function: every call prints the
+   function's name and how long it took. Use `with_body`, and `timed!`
+   inside the quote.
+7. Give `shown!` the types: `x: float = 1.0`. The types are in `s.types`,
+   beside `s.fields`.
 
 You now have every part of the language. The last chapter puts them to work
 together: [16. A project](16-project.md).

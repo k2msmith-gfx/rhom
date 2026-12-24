@@ -46,6 +46,14 @@ pub fn parse(src: &str) -> R<Vec<Expr>> {
     Ok(forms)
 }
 
+/// A type from its text, as a tree's `.types` gives it: `float`, `[vec3]`.
+pub fn parse_type(src: &str) -> Option<Type> {
+    let lexed = lex(src).ok()?;
+    let mut p = Parser { toks: lexed.tokens, i: 0, unclosed: lexed.unclosed, docs: lexed.docs, quoting: false, condition: false };
+    let ty = p.ty().ok()?;
+    matches!(p.peek(), Tok::Eof).then_some(ty)
+}
+
 /// Whether `e` can name a macro before a `!`: `time`, or `geo.time`.
 fn is_macro_name(e: &Expr) -> bool {
     match &e.kind {
@@ -554,8 +562,84 @@ impl Parser {
         Ok(form)
     }
 
+    /// Whether a macro's line starts here, before a declaration: `memo!` or
+    /// `geo.memo!` alone on its line, then a `fn` with a name, a `struct`, an
+    /// `enum`, either with `pub`, or another such line. Gives how many
+    /// tokens the macro's name takes.
+    fn declaration_macro_ahead(&self) -> Option<usize> {
+        let tok = |k: usize| self.toks.get(k).map(|t| &t.tok);
+        let mut k = self.i;
+        let mut first = None;
+        loop {
+            let start = k;
+            if !matches!(tok(k), Some(Tok::Ident(_))) {
+                break;
+            }
+            k += 1;
+            if tok(k) == Some(&Tok::Sym(".")) && matches!(tok(k + 1), Some(Tok::Ident(_))) {
+                k += 2;
+            }
+            if tok(k) != Some(&Tok::Sym("!")) || tok(k + 1) != Some(&Tok::Newline) {
+                return None;
+            }
+            first.get_or_insert(k - start);
+            k += 2;
+        }
+        first?;
+        if tok(k) == Some(&Tok::Kw("pub")) {
+            k += 1;
+        }
+        match tok(k) {
+            Some(Tok::Kw("struct" | "enum")) => first,
+            // `fn` alone starts a function without a name, a value.
+            Some(Tok::Kw("fn")) if tok(k + 1) != Some(&Tok::Sym("(")) => first,
+            _ => None,
+        }
+    }
+
+    /// `memo!` on the line before a declaration: a call of the macro with
+    /// the declaration as its tree. A `pub` stays outside the call, so the
+    /// macro is given the declaration alone and what it makes is public.
+    fn declaration_macro(&mut self, name_tokens: usize) -> R<Expr> {
+        let pos = self.pos();
+        let doc = self.docs.get(&self.i).cloned();
+        let first = self.ident()?;
+        let mut callee = Expr { kind: ExprKind::Name(first), pos };
+        if name_tokens == 3 {
+            self.next();
+            callee = Expr { kind: ExprKind::Field { object: Box::new(callee), name: self.ident()? }, pos };
+        }
+        self.next(); // the `!`
+        self.skip_newlines();
+        let (public, mut declaration) = match self.statement()? {
+            Expr { kind: ExprKind::Pub(inner), .. } => (true, *inner),
+            other => (false, other),
+        };
+        if let Some(doc) = doc {
+            fn document(e: &mut Expr, doc: String) {
+                match &mut e.kind {
+                    ExprKind::MacroCall { args, .. } => {
+                        if let Some(last) = args.last_mut() {
+                            document(last, doc);
+                        }
+                    }
+                    ExprKind::Fn(def) if def.doc.is_none() => def.doc = Some(doc),
+                    ExprKind::Struct(decl) if decl.doc.is_none() => decl.doc = Some(doc),
+                    ExprKind::Enum(decl) if decl.doc.is_none() => decl.doc = Some(doc),
+                    _ => {}
+                }
+            }
+            document(&mut declaration, doc);
+        }
+        let call = Expr { kind: ExprKind::MacroCall { callee: Box::new(callee), args: vec![declaration] }, pos };
+        Ok(if public { Expr { kind: ExprKind::Pub(Box::new(call)), pos } } else { call })
+    }
+
     fn plain_statement(&mut self) -> R<Expr> {
         let pos = self.pos();
+        if let Some(name_tokens) = self.declaration_macro_ahead() {
+            return self.declaration_macro(name_tokens);
+        }
         if let Some(form) = self.top_level()? {
             return Ok(form);
         }
@@ -723,7 +807,12 @@ impl Parser {
                     args.push(self.block()?);
                 } else if !paren {
                     let name = macro_name(&e);
-                    return self.unexpected("`(` or `{`").map_err(|d| d.hint(format!("a macro call gives the macro its code in brackets or a block: `{name}!(x)`, or `{name}! {{ ... }}`")));
+                    // `memo!` and no more yet: its declaration is still to come.
+                    let waiting = *self.peek() == Tok::Newline && matches!(self.toks.get(self.i + 1).map(|t| &t.tok), Some(Tok::Eof) | None);
+                    return self.unexpected("`(` or `{`").map_err(|mut d| {
+                        d.incomplete = d.incomplete || waiting;
+                        d
+                    }).map_err(|d| d.hint(format!("a macro call gives the macro its code in brackets or a block: `{name}!(x)`, or `{name}! {{ ... }}`; `{name}!` alone goes on the line before a `fn`, a `struct` or an `enum`, which it is then given")));
                 }
                 ExprKind::MacroCall { callee: Box::new(e), args }
             } else if self.eat("(") {
@@ -740,7 +829,8 @@ impl Parser {
                         self.next();
                         n.to_string()
                     }
-                    _ => self.ident()?,
+                    // In a quote, `v.$f` is the field named by the tree f holds.
+                    _ => self.binding()?,
                 };
                 e = Expr { kind: ExprKind::Field { object: Box::new(e), name }, pos };
                 continue;
@@ -992,6 +1082,11 @@ impl Parser {
 
     /// After `fn`: an optional name (which may be an operator), parameters, body.
     fn function(&mut self, pos: Pos) -> R<Expr> {
+        // In a quote, `fn $name(...)` is named by the tree that name holds.
+        if self.quoting && self.at("$") {
+            let name = self.binding()?;
+            return self.function_rest(pos, Some(name));
+        }
         let name = match self.peek().clone() {
             Tok::Ident(s) => {
                 self.next();
@@ -1058,6 +1153,9 @@ impl Parser {
             })?;
             let ret = if self.eat("->") { Some(Box::new(self.ty()?)) } else { None };
             Type::Fn(params, ret)
+        } else if self.quoting && self.eat("$") {
+            // In a quote, `$T` is the type that T holds: the tree of a name, or a type's text.
+            Type::Name(format!("${}", self.ident().map_err(|d| d.hint("where a type is written, `$T` puts in the type a name holds; work the type out first, as in `let T = d.types[0]`"))?), Vec::new())
         } else {
             // A type of another module is written with the module's name: `geo.Ray`.
             let name = self.module_path()?;
