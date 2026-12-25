@@ -85,6 +85,13 @@ pub struct Value {
     pub bits: u64,
 }
 
+/// Compiled code reads a heap object by offset, taking each field to be 8
+/// bytes (`Codegen::word`). Where pointers are 4 bytes, as in wasm, a `Pad`
+/// after a pointer keeps the fields that follow it where the code expects
+/// them. It is empty where pointers are 8 bytes.
+pub type Pad = [u32; (8 - std::mem::size_of::<usize>()) / 4];
+pub const PAD: Pad = [0; (8 - std::mem::size_of::<usize>()) / 4];
+
 /// The generic entry point of every function, compiled or built in.
 pub type Code = unsafe extern "C" fn(*const Closure, u64, *const Value) -> Value;
 
@@ -92,18 +99,39 @@ pub type Code = unsafe extern "C" fn(*const Closure, u64, *const Value) -> Value
 #[repr(C)]
 pub struct Closure {
     pub code: Code,
+    pub pad0: Pad,
     pub arity: u64,
     pub captures: *const Value,
+    pub pad2: Pad,
     /// Null for an anonymous function.
     pub name: *const String,
+    pub pad3: Pad,
     /// The typed entry: takes and returns unboxed values. Null for a built-in.
     pub typed: *const (),
+    pub pad4: Pad,
     /// Identifies the typed entry's machine type (`runtime::signature_id`), or
     /// 0 if no parameter or result is typed. A typed caller checks this before
     /// using `typed`, so it stays correct when the function is redefined.
     pub signature: u64,
     /// How many values `captures` points to.
     pub ncaptures: u64,
+}
+
+const _: () = assert!(std::mem::offset_of!(Closure, captures) == 16 && std::mem::offset_of!(Closure, typed) == 32 && std::mem::offset_of!(Closure, signature) == 40);
+
+impl Closure {
+    /// A function value's record, before its captures are given (`Value::closure`).
+    pub fn new(code: Code, arity: u64, name: *const String, typed: *const (), signature: u64) -> Closure {
+        Closure { code, pad0: PAD, arity, captures: std::ptr::null(), pad2: PAD, name, pad3: PAD, typed, pad4: PAD, signature, ncaptures: 0 }
+    }
+}
+
+/// The code at an address that a value or a closure holds as a word.
+///
+/// # Safety
+/// The address must be that of a function's generic entry.
+pub unsafe fn code_at(addr: u64) -> Code {
+    std::mem::transmute::<usize, Code>(addr as usize)
 }
 
 /// `Closure::arity` of a built-in that takes any number of arguments.
@@ -154,7 +182,7 @@ impl Value {
 
     pub fn function(code: Code, arity: u64, name: Option<&str>, captures: Vec<Value>) -> Value {
         let name = name.map_or(std::ptr::null(), |n| leak(n.to_string()));
-        Value::closure(Closure { code, arity, captures: std::ptr::null(), name, typed: std::ptr::null(), signature: 0, ncaptures: 0 }, captures)
+        Value::closure(Closure::new(code, arity, name, std::ptr::null(), 0), captures)
     }
 
     /// A function value with these captures. The name is not freed with it.
@@ -180,7 +208,7 @@ impl Value {
     /// A struct of fields as it keeps them, from `slot`.
     pub fn from_slots(def: &'static StructDef, slots: Vec<Value>) -> Value {
         let bytes = 16 + slots.len() * 16;
-        gc::register(Value { tag: STRUCT, bits: leak(StructObj { def, fields: leak_slice(slots) }) as u64 }, bytes)
+        gc::register(Value { tag: STRUCT, bits: leak(StructObj { def, pad: PAD, fields: leak_slice(slots) }) as u64 }, bytes)
     }
 
     /// A field's value as its struct keeps it: a vec2, vec3, vec4, quat or

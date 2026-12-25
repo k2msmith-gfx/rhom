@@ -1,0 +1,63 @@
+// One Julia set, for the seed given on the command line.
+//
+//     rhom examples/book/17-wasm/julia.rhom -0.8 0.156
+//
+// It writes julia.png in the directory it is run from. The chapter builds
+// it into julia.wasm and runs that in a web page.
+
+/// Turns of z = z * z + c until z is further than 8 from 0, as a float
+/// (chapter 7); `limit` if it stays.
+fn escape(zr: float, zi: float, cr: float, ci: float, limit: int) -> float {
+    var x = zr
+    var y = zi
+    var n = 0
+    while n < limit && x * x + y * y <= 64.0 {
+        let t = x * x - y * y + cr
+        y = 2.0 * x * y + ci
+        x = t
+        n += 1
+    }
+    if n == limit { return float(limit) }
+    n + 1 - log(log(sqrt(x * x + y * y))) / log(2.0)
+}
+
+fn palette(t: float) -> vec3 {
+    let phase = vec3(0.0, 0.10, 0.20)
+    vec3(0.5, 0.5, 0.5) + vec3(0.5, 0.5, 0.5) * cos((phase + vec3(t, t, t) + vec3(0.5, 0.5, 0.5)) * TAU)
+}
+
+fn draw(img: image, cr: float, ci: float, limit: int) -> int {
+    let scale = 3.2 / img.width
+    var inside = 0
+    for y in 0..img.height {
+        for x in 0..img.width {
+            let count = escape((x + 0.5 - img.width / 2.0) * scale, (y + 0.5 - img.height / 2.0) * scale, cr, ci, limit)
+            if count >= limit {
+                inside += 1
+                img[x, y] = vec3(0, 0, 0)
+            } else {
+                img[x, y] = palette(sqrt(count / limit))
+            }
+        }
+    }
+    inside
+}
+
+/// The seed from the command line: two numbers, or the first set of chapter 7.
+fn seed(words) {
+    if len(words) == 0 { return (-0.8, 0.156) }
+    if len(words) != 2 {
+        error("julia needs two numbers, the two parts of the seed, but it was given {len(words)}")
+    }
+    (float(words[0]), float(words[1]))
+}
+
+fn main() {
+    let (cr, ci) = seed(args())
+    let img = image(480, 320)
+    let start = clock()
+    let inside = draw(img, cr, ci, 300)
+    print("the Julia set of {cr} + {ci}i in {(clock() - start) * 1000:.0} ms")
+    print("{inside} of {img.width * img.height} pixels never leave")
+    img.save("julia.png")
+}

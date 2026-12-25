@@ -1,0 +1,33 @@
+// A hundred sorts by C's qsort, each with a function made on the spot.
+//
+//     rhom examples/book/18-native/sorts.rhom
+//
+// Under `rhom` it runs to its end. Built with `rhom build --native`, the
+// program stops at the 65th sort: sorts2.rhom is the cure.
+
+extern fn qsort(base: ptr<void>, count: u64, size: u64,
+                compare: fn(ptr<i32>, ptr<i32>) -> i32)
+
+/// The ints of an array, sorted by C, smallest first or largest first.
+fn c_sort(values, rising) {
+    let n = values.len
+    let p = alloc(n * 4)
+    for i in 0..n { write_i32(p, i, values[i]) }
+    // A new function each time: it holds `rising`.
+    qsort(p, n, 4, fn(a, b) {
+        let d = read_i32(a, 0) - read_i32(b, 0)
+        if rising { d } else { -d }
+    })
+    var out = []
+    for i in 0..n { out.push(read_i32(p, i)) }
+    free(p)
+    out
+}
+
+fn main() {
+    var last = []
+    for round in 0..100 {
+        last = c_sort([5, -3, 9, round, 2, -8], round % 2 == 0)
+    }
+    print("100 sorts; the last gave {last}")
+}

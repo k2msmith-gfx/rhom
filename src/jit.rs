@@ -9,7 +9,11 @@ use llvm_sys::orc2::lljit::{
     LLVMOrcCreateLLJIT, LLVMOrcCreateLLJITBuilder, LLVMOrcLLJITAddLLVMIRModule, LLVMOrcLLJITGetMainJITDylib,
     LLVMOrcLLJITLookup, LLVMOrcLLJITRef,
 };
-use llvm_sys::orc2::{LLVMOrcCreateNewThreadSafeModule, LLVMOrcDisposeThreadSafeContext, LLVMOrcThreadSafeContextRef};
+use llvm_sys::orc2::lljit::LLVMOrcLLJITMangleAndIntern;
+use llvm_sys::orc2::{
+    LLVMJITEvaluatedSymbol, LLVMJITSymbolFlags, LLVMJITSymbolGenericFlags, LLVMOrcAbsoluteSymbols, LLVMOrcCSymbolMapPair, LLVMOrcCreateNewThreadSafeModule, LLVMOrcDisposeThreadSafeContext,
+    LLVMOrcJITDylibDefine, LLVMOrcThreadSafeContextRef,
+};
 use std::ffi::{CStr, CString};
 
 /// Lives as long as the image: compiled code is never unloaded yet.
@@ -78,6 +82,25 @@ impl Jit {
             return Err(format!("adding a module to the JIT: {}", message(err)));
         }
         self.lookup(symbol)
+    }
+
+    /// Give names to addresses of this process, for code that refers to them
+    /// by name: the code of an image that builds a program ahead of time.
+    pub fn define(&self, symbols: &[(&str, usize)]) -> Result<(), String> {
+        let mut pairs: Vec<LLVMOrcCSymbolMapPair> = symbols
+            .iter()
+            .map(|(name, address)| {
+                let name = CString::new(*name).unwrap();
+                // The name as the object format writes it: with a `_` before it on macOS.
+                let name = unsafe { LLVMOrcLLJITMangleAndIntern(self.jit, name.as_ptr()) };
+                LLVMOrcCSymbolMapPair { Name: name, Sym: LLVMJITEvaluatedSymbol { Address: *address as u64, Flags: LLVMJITSymbolFlags { GenericFlags: LLVMJITSymbolGenericFlags::LLVMJITSymbolGenericFlagsExported as u8, TargetFlags: 0 } } }
+            })
+            .collect();
+        let err = unsafe { LLVMOrcJITDylibDefine(LLVMOrcLLJITGetMainJITDylib(self.jit), LLVMOrcAbsoluteSymbols(pairs.as_mut_ptr(), pairs.len())) };
+        if !err.is_null() {
+            return Err(format!("naming the runtime for the JIT: {}", message(err)));
+        }
+        Ok(())
     }
 
     /// The address of a symbol in a module that was added.

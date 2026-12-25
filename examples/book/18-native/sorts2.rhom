@@ -1,0 +1,30 @@
+// sorts.rhom with two functions that have names, in place of a hundred
+// that have none: C is given the same two every time.
+//
+//     rhom examples/book/18-native/sorts2.rhom
+
+extern fn qsort(base: ptr<void>, count: u64, size: u64,
+                compare: fn(ptr<i32>, ptr<i32>) -> i32)
+
+fn up(a, b) { read_i32(a, 0) - read_i32(b, 0) }
+fn down(a, b) { read_i32(b, 0) - read_i32(a, 0) }
+
+/// The ints of an array, sorted by C, smallest first or largest first.
+fn c_sort(values, rising) {
+    let n = values.len
+    let p = alloc(n * 4)
+    for i in 0..n { write_i32(p, i, values[i]) }
+    qsort(p, n, 4, if rising { up } else { down })
+    var out = []
+    for i in 0..n { out.push(read_i32(p, i)) }
+    free(p)
+    out
+}
+
+fn main() {
+    var last = []
+    for round in 0..100 {
+        last = c_sort([5, -3, 9, round, 2, -8], round % 2 == 0)
+    }
+    print("100 sorts; the last gave {last}")
+}

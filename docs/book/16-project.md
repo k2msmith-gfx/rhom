@@ -1,6 +1,6 @@
 # 16. A project: a flock
 
-This last chapter builds one program from nothing, and uses most of the
+This chapter builds one program from nothing, and uses most of the
 book to do it: structs and vectors, an enum, typed arrays, modules and a
 package, threads, the graphics card, a macro, and the live image. The
 program is a flock of birds.
@@ -512,12 +512,9 @@ The exercises are bigger this time. Each is a small project.
 6. **Three dimensions.** Make `at` and `going` `vec3`. Surprisingly little
    of `boids.rhom` changes; `window.rhom` needs a camera from chapter 14.
 
-## The end of the book
+## Next
 
-You have seen all of Rhom that there is today. The appendices are for
-looking things up: [Rhom at a glance](a-glance.md) has the whole language
-on a few pages, and [Coming from another language](b-coming-from.md) has
-the habits that bite.
-
-The best next step is a program of your own. Start it small, keep it
-running, and change it while it runs.
+The flock lives in an image on your machine. The last two chapters
+build programs into files that run without `rhom`: first for a web page,
+in [A program for the browser](17-wasm.md), and then for your own
+machine, flock and all.

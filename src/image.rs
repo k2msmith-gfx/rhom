@@ -4,9 +4,10 @@
 //! lock; running it does not, so a form can be compiled and a function
 //! redefined while another thread is inside a long-running call.
 
+use crate::aot::Capture;
 use crate::ast::{CCall, Expr, ExprKind, FnDef, Param, Pattern, Type};
 use crate::ffi::{self, CType};
-use crate::codegen::{is_operator, Codegen, Globals, PRELUDE};
+use crate::codegen::{is_operator, Codegen, GlobalInfo, Globals, PRELUDE};
 use crate::gc;
 use crate::types::StructDef;
 use crate::diag::{from_another_language, nearest, Diagnostic, Pos};
@@ -15,8 +16,8 @@ use crate::lexer::{lex, Tok};
 use crate::package::{self, Package};
 use crate::parser::parse;
 use crate::runtime::{self, take_error, LiveFrame, LiveLocal, Operators, Raised};
-use crate::types::{Case, Generic, GenericState, Ty};
-use crate::value::{Code, Value, ERROR, NONE, VARIADIC};
+use crate::types::Ty;
+use crate::value::{Code, Value, ERROR, NONE};
 use inkwell::context::{Context, ContextRef};
 use llvm_sys::orc2::{LLVMOrcCreateNewThreadSafeContextFromLLVMContext, LLVMOrcDisposeThreadSafeContext};
 use std::collections::{HashMap, HashSet};
@@ -36,6 +37,12 @@ pub struct Image {
     locals: std::sync::atomic::AtomicBool,
     /// Set while definitions are compiled again for structs that changed.
     recompiling: std::sync::atomic::AtomicBool,
+    /// Set in an image that builds a program ahead of time: what its code
+    /// refers to, the code itself, and the order it ran in.
+    capture: Option<&'static Capture>,
+    /// The names of the prelude as they were made, in order: a built program
+    /// makes the same ones, and finds each by its place.
+    prelude: Vec<crate::prelude::Made>,
 }
 
 /// A definition of a function, struct or enum, kept so that it can be
@@ -346,70 +353,47 @@ impl Image {
 
     /// `locals` false gives faster code whose locals the break prompt cannot show.
     pub fn with(locals: bool) -> Result<Image, String> {
+        Image::make(locals, None)
+    }
+
+    /// An image whose code can be built into a program that runs without
+    /// it (`build`). It compiles and runs forms as any image does.
+    pub fn capturing(target: crate::aot::For) -> Result<Image, String> {
+        Image::make(false, Some(target))
+    }
+
+    fn make(locals: bool, capturing: Option<crate::aot::For>) -> Result<Image, String> {
         let mut globals = Globals::default();
-        let function = |name: &str, global, operator| leak(Generic { name: name.to_string(), global, operator, state: Mutex::new(GenericState { cases: Vec::new(), stamp: 0 }) });
-        for b in runtime::builtins() {
-            let info = globals.info(PRELUDE, b.name);
-            (info.declared, info.public) = (true, true);
-            info.global.set(b.value);
-            let generic = function(b.name, info.global, false);
-            let variadic = b.arity == VARIADIC;
-            let cell = runtime::Global::new(b.name);
-            cell.set(b.value);
-            // A built-in's parameters are named in its heading: `fn image(width, height)`.
-            let inside = b.heading.split_once('(').and_then(|(_, rest)| rest.rsplit_once(')')).map_or("", |(inside, _)| inside);
-            let names: Vec<String> = inside.split(',').map(|p| p.split(':').next().unwrap_or("").trim().to_string()).filter(|p| !p.is_empty()).collect();
-            let names = if !variadic && names.len() == b.arity as usize { names } else { Vec::new() };
-            let named = !names.is_empty();
-            let case = leak(Case {
-                owner: generic,
-                params: vec![Ty::Any; if variadic { 0 } else { b.arity as usize }],
-                variadic,
-                ret: Ty::Any,
-                heading: b.heading.to_string(),
-                doc: Some(b.doc.to_string()),
-                cell,
-                signature: 0,
-                predicted: (1, 0),
-                source: 0,
-                replaces: false,
-                defaults: vec![None; names.len()],
-                names,
-                thunks: Default::default(),
-                written: None,
-            });
-            if named {
-                runtime::named(b.value, case);
-            }
-            generic.state().cases.push(case);
-            info.generic = Some(generic);
+        let prelude = crate::prelude::build();
+        let made = prelude.made();
+        for entry in prelude.entries {
+            let info = GlobalInfo { global: entry.global, mutable: false, ty: None, declared: true, public: true, generic: entry.generic, strukt: entry.strukt };
+            globals.module(PRELUDE).names.insert(entry.name, info);
         }
-        // An operator has no cases until a program defines one for a struct.
-        let mut operators = Operators::new();
-        for op in runtime::BINARY_OPS.iter().chain(&["!", "[]", "[]="]) {
-            let info = globals.info(PRELUDE, op);
-            (info.declared, info.public) = (true, true);
-            let generic = function(op, info.global, true);
-            let stamp = runtime::fresh_stamp();
-            generic.state().stamp = stamp;
-            info.global.set(runtime::dispatcher(generic, Vec::new(), stamp));
-            info.generic = Some(generic);
-            operators.insert(op.to_string(), generic);
-        }
-        // `Error`, which `try` gives, is a struct of the prelude.
-        let error = runtime::error_def();
-        let info = globals.info(PRELUDE, "Error");
-        (info.declared, info.public, info.strukt) = (true, true, Some(error));
-        let thunks = error.thunks.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        runtime::rhom_define_struct(error, info.global, thunks.as_ptr());
-        for (name, value, _) in runtime::CONSTANTS {
-            let info = globals.info(PRELUDE, name);
-            (info.declared, info.public) = (true, true);
-            info.global.set(Value::float(*value));
-        }
+        let operators = prelude.operators;
         let root = std::env::current_dir().unwrap_or_default();
         let state = State { globals, next_form: 0, sources: Vec::new(), root, libs: HashMap::new(), packages: HashMap::new(), project: None, owners: HashMap::new(), waiting: HashMap::new(), mentioned: HashSet::new(), definitions: Vec::new() };
-        Ok(Image { jit: Jit::new()?, settling: Mutex::new(()), state: Mutex::new(state), operators: leak(operators), locals: std::sync::atomic::AtomicBool::new(locals), recompiling: std::sync::atomic::AtomicBool::new(false) })
+        let jit = Jit::new()?;
+        let capture = capturing.map(Capture::new);
+        if let Some(capture) = capture {
+            // The code names the runtime's functions, its flag and the table of objects.
+            let mut names = crate::rtabi::table();
+            names.push((crate::rtabi::SAFEPOINT_FLAG, &runtime::SAFEPOINT as *const _ as usize));
+            names.push((crate::rtabi::OBJECTS, capture.table_address()));
+            // A trampoline that the build writes calls this one by name.
+            names.push(("rhom_callback_run", ffi::rhom_callback_run as *const () as usize));
+            jit.define(&names)?;
+        }
+        Ok(Image {
+            jit,
+            settling: Mutex::new(()),
+            state: Mutex::new(state),
+            operators: leak(operators),
+            locals: std::sync::atomic::AtomicBool::new(locals),
+            recompiling: std::sync::atomic::AtomicBool::new(false),
+            capture,
+            prelude: made,
+        })
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -425,6 +409,22 @@ impl Image {
         let state = self.state();
         let home = state.globals.home_of(module, name);
         state.globals.get(&home, name)?.global.get()
+    }
+
+    /// What this image has kept of the program it loaded, for `link::build`.
+    /// `module` is the program's own: its `main` is what the built program calls.
+    pub fn built(&self, module: &str) -> Result<crate::link::Built, String> {
+        let capture = self.capture.ok_or("this image does not keep its code, so it cannot build a program")?;
+        // A `main` that nothing has mentioned yet may still be waiting to be compiled.
+        let _ = self.global(module, "main");
+        let state = self.state();
+        let home = state.globals.home_of(module, "main");
+        let main = state.globals.get(&home, "main").filter(|g| g.declared && g.generic.is_some()).map(|g| g.global);
+        let (objects, modules, runs, libs) = capture.take();
+        let entries = runs.iter().map(|r| r.symbol.clone()).collect();
+        let holds = runs.into_iter().map(|r| r.holds).collect();
+        let (snapshot, callbacks) = crate::frozen::freeze(&objects, &self.prelude, holds, state.sources.clone(), main, libs);
+        Ok(crate::link::Built { snapshot, modules, entries, callbacks, target: capture.target })
     }
 
     /// The names of the declarations that are still waiting, sorted.
@@ -887,7 +887,10 @@ impl Image {
             let tsctx = LLVMOrcCreateNewThreadSafeContextFromLLVMContext(raw);
             // A sealed module keeps only the name and place of each frame, not its locals.
             let locals = self.locals.load(std::sync::atomic::Ordering::Acquire) && !state.globals.modules.get(module).is_some_and(|m| m.sealed);
-            let mut cg = Codegen::new(ContextRef::new(raw), &mut state.globals, id, source, module, locals, frame);
+            if let Some(capture) = self.capture {
+                capture.begin();
+            }
+            let mut cg = Codegen::new(ContextRef::new(raw), &mut state.globals, id, source, module, locals, frame, self.capture);
 
             let compiled = forms.iter().enumerate().map(|(k, form)| {
                 cg.used.borrow_mut().clear();
@@ -900,15 +903,19 @@ impl Image {
                 symbol
             }).collect::<Result<Vec<String>, Diagnostic>>().and_then(|symbols| {
                 cg.module.verify().map_err(|e| internal(format!("the generated code is invalid: {}", e.to_string())))?;
+                // Kept as it is before the optimiser makes it code for this machine.
+                if let Some(capture) = self.capture {
+                    capture.compiled(cg.module.write_bitcode_to_memory().as_slice().to_vec());
+                }
                 self.jit.optimise(&cg.module).map_err(internal)?;
                 Ok(symbols)
             });
             match compiled {
                 Ok(symbols) => {
                     let first = self.jit.add(cg.into_module(), tsctx, &symbols[0]).map_err(internal)?;
-                    let mut entries = vec![first];
+                    let mut entries = vec![(first, symbols[0].clone())];
                     for symbol in &symbols[1..] {
-                        entries.push(self.jit.lookup(symbol).map_err(internal)?);
+                        entries.push((self.jit.lookup(symbol).map_err(internal)?, symbol.clone()));
                     }
                     entries
                 }
@@ -921,7 +928,10 @@ impl Image {
         };
 
         let mut v = Value::NONE;
-        for entry in entries {
+        for (k, (entry, symbol)) in entries.into_iter().enumerate() {
+            if let Some(capture) = self.capture {
+                capture.running(&symbol, k == 0);
+            }
             let code: Code = unsafe { std::mem::transmute(entry) };
             let evaluation = runtime::enter_eval(self.operators);
             let jit = ffi::enter(&self.jit);
@@ -1350,6 +1360,9 @@ impl Image {
             };
             return Err(Diagnostic::new(format!("there is no C function `{}` in {place}", decl.name), pos).hint(hint));
         };
+        if let Some(capture) = self.capture {
+            capture.declared(address, &decl.name, library);
+        }
         Ok(address)
     }
 
@@ -1433,10 +1446,13 @@ impl Image {
                 return Ok(None);
             }
             ExprKind::Lib { name, path } => {
-                let handle = ffi::open(path).map_err(|tried| {
+                let (handle, found) = ffi::open_found(path).map_err(|tried| {
                     at(Diagnostic::new(format!("the library \"{path}\" was not found"), form.pos)
                         .hint(format!("{tried}; give a full path, or add the library's directory to RHOM_LIBRARY_PATH")))
                 })?;
+                if let Some(capture) = self.capture {
+                    capture.opened(handle, path, &found);
+                }
                 self.state().libs.insert((module.clone(), name.clone()), handle);
                 return Ok(None);
             }
@@ -1997,6 +2013,20 @@ pub(crate) mod tests {
         let (_turn, image) = image();
         let d = image.eval(src, "test.rhom").expect_err("the source should fail");
         image.render(&d)
+    }
+
+    #[test]
+    fn an_image_that_builds_runs_its_code() {
+        let (_turn, _) = image();
+        let image = Image::capturing(crate::aot::For::Wasm).unwrap();
+        let src = "struct P { x: float, y: float }\nfn sq(x: float) -> float { x * x }\nfn norm(p: P) -> float { sqrt(sq(p.x) + sq(p.y)) }\nfn loose(a, b) { a + b }\nlet names = [\"a\", \"b\"]\nvar total = 0\nfor i in 0..1000 { total = total + i }";
+        assert_eq!(result(&image, src), "");
+        assert_eq!(result(&image, "norm(P(3.0, 4.0))"), "5.0");
+        assert_eq!(result(&image, "loose(1, 2.5)"), "3.5");
+        assert_eq!(result(&image, "names[0] ++ \"c\" ++ str(total) ++ str(loose(1, 2))"), "\"ac4995003\"");
+        assert_eq!(result(&image, "try { names[5] } catch e { e.message }").contains("5"), true);
+        let (objects, modules, runs, _) = image.capture.unwrap().take();
+        assert!(objects.len() > 10 && modules.len() >= 5 && runs.len() >= 11, "{} {} {}", objects.len(), modules.len(), runs.len());
     }
 
     #[test]

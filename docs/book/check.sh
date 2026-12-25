@@ -49,5 +49,34 @@ done
 run "$work/book/10-modules" 10-modules/poster pass "$rhom" run poster
 run "$work/book/16-project" "16-project/flock -- picture" pass "$rhom" run flock -- picture
 
+# built for WebAssembly, where the linker is installed
+if command -v wasm-ld >/dev/null 2>&1; then
+    for program in julia loading threads; do
+        run "$work/book/17-wasm" "17-wasm/$program -- build" pass "$rhom" build "$program.rhom"
+    done
+    if command -v wasmtime >/dev/null 2>&1; then
+        run "$work/book/17-wasm" "17-wasm/julia.wasm" pass wasmtime --dir=. julia.wasm 0.285 0.01
+        run "$work/book/17-wasm" "17-wasm/threads.wasm" fail wasmtime threads.wasm
+    fi
+fi
+# built for this machine, where there is a C compiler to link
+if command -v cc >/dev/null 2>&1; then
+    run "$work/book/17-wasm" "17-wasm/julia -- build --native" pass "$rhom" build --native julia.rhom
+    run "$work/book/17-wasm" "17-wasm/julia" pass ./julia 0.285 0.01
+    run "$work/book/17-wasm" "17-wasm/threads -- build --native" pass "$rhom" build --native threads.rhom
+    run "$work/book/17-wasm" "17-wasm/threads" pass ./threads
+    run "$work/book/12-threads" "12-threads/rows -- build --native" pass "$rhom" build --native rows.rhom
+    run "$work/book/12-threads" "12-threads/rows" pass ./rows
+    run "$work/book/13-c" "13-c/sort -- build --native" pass "$rhom" build --native sort.rhom
+    run "$work/book/13-c" "13-c/sort" pass ./sort
+    for program in sorts sorts2; do
+        run "$work/book/18-native" "18-native/$program -- build --native" pass "$rhom" build --native "$program.rhom"
+    done
+    run "$work/book/18-native" "18-native/sorts" fail ./sorts
+    run "$work/book/18-native" "18-native/sorts2" pass ./sorts2
+    run "$work/book/16-project/flock" "16-project/flock -- build --native" pass "$rhom" build --native
+    run "$work/book/16-project/flock" "16-project/flock -- built, picture" pass ./flock picture
+fi
+
 echo "$ran programs run, $failed failed, $skipped left out (they open a window or never end)"
 [ "$failed" = 0 ]

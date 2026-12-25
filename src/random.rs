@@ -84,11 +84,15 @@ fn between(low: i64, high: i64) -> i64 {
 }
 
 /// `random()` in typed code.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_random() -> Value {
     Value::float(unit())
 }
 
 /// `random(a, b)` of two ints in typed code; an error if `a > b`.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_random_int(low: u64, high: u64) -> Value {
     let (low, high) = (low as i64, high as i64);
     if low > high {

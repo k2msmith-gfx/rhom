@@ -1000,5 +1000,5 @@ at the prompt like any others.
 7. Give `shown!` the types: `x: float = 1.0`. The types are in `s.types`,
    beside `s.fields`.
 
-You now have every part of the language. The last chapter puts them to work
+You now have every part of the language. The next chapter puts them to work
 together: [16. A project](16-project.md).

@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="290" viewBox="0 0 720 290" font-family="Helvetica, Arial, sans-serif" font-size="14" fill="#22272e">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#22272e"/>
+    </marker>
+  </defs>
+  <rect width="720" height="290" fill="#fbfaf7"/>
+
+  <rect x="20" y="105" width="130" height="60" rx="6" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+  <text x="85" y="132" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="13">julia.rhom</text>
+  <text x="85" y="151" text-anchor="middle" fill="#8a8f98" font-size="12">what you wrote</text>
+
+  <line x1="150" y1="135" x2="228" y2="135" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="189" y="126" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="12">rhom build</text>
+
+  <rect x="230" y="75" width="170" height="120" rx="6" fill="#dbe8f6" stroke="#2f6fb5" stroke-width="1.5"/>
+  <text x="315" y="100" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="13" font-weight="bold">julia.wasm</text>
+  <rect x="246" y="112" width="138" height="28" rx="6" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+  <text x="315" y="131" text-anchor="middle" font-size="12">your functions</text>
+  <rect x="246" y="150" width="138" height="28" rx="6" fill="#ffffff" stroke="#22272e" stroke-width="1.5"/>
+  <text x="315" y="169" text-anchor="middle" font-size="12">Rhom's runtime</text>
+
+  <text x="455" y="100" text-anchor="middle" font-weight="bold">asks for</text>
+  <text x="455" y="124" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="12">fd_write</text>
+  <text x="455" y="142" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="12">path_open</text>
+  <text x="455" y="160" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="12">clock_time_get</text>
+  <text x="455" y="178" text-anchor="middle" fill="#8a8f98" font-size="12">... 20 in all</text>
+
+  <line x1="522" y1="112" x2="548" y2="80" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="522" y1="166" x2="548" y2="200" stroke="#22272e" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <rect x="550" y="25" width="150" height="100" rx="6" fill="#dcefe3" stroke="#3a8f5c" stroke-width="1.5"/>
+  <text x="625" y="50" text-anchor="middle" font-weight="bold">wasmtime</text>
+  <text x="625" y="74" text-anchor="middle" font-size="12">prints to the terminal</text>
+  <text x="625" y="92" text-anchor="middle" font-size="12">files of the directory</text>
+  <text x="625" y="110" text-anchor="middle" font-size="12">you give it</text>
+
+  <rect x="550" y="155" width="150" height="110" rx="6" fill="#fbe6d3" stroke="#d9772b" stroke-width="1.5"/>
+  <text x="625" y="180" text-anchor="middle" font-weight="bold">a web page</text>
+  <text x="625" y="204" text-anchor="middle" font-family="Menlo, Consolas, monospace" font-size="12">wasi.js</text>
+  <text x="625" y="224" text-anchor="middle" font-size="12">prints into the page</text>
+  <text x="625" y="242" text-anchor="middle" font-size="12">files kept in memory</text>
+
+  <text x="315" y="225" text-anchor="middle" fill="#8a8f98" font-size="12">one file, the same on every machine</text>
+</svg>

@@ -38,6 +38,7 @@
 //!   collected except at a safe point, so a value needs no slot before the
 //!   next call.
 
+use crate::aot::{Capture, Kept};
 use crate::ast::*;
 use crate::diag::{nearest, Diagnostic, Pos};
 use crate::ffi::CType;
@@ -107,8 +108,7 @@ pub struct ModuleInfo {
     pub vars: Vec<(Expr, u32)>,
 }
 
-/// The module of the built-in names, which every module sees.
-pub const PRELUDE: &str = "";
+pub use crate::ast::{children, PRELUDE};
 
 /// Every module's names. An entry is created on first mention, so code may
 /// refer to a function that is defined later.
@@ -375,6 +375,9 @@ pub struct Codegen<'c, 'g> {
     copying: Vec<usize>,
     /// The struct whose fields are being read, so that a field can be of its own type, as in `left: Node?`.
     defining: Option<&'static StructDef>,
+    /// Set in an image that builds a program ahead of time: the code then
+    /// names what it refers to, where otherwise it holds addresses (see `aot`).
+    capture: Option<&'static Capture>,
 }
 
 type Any<'c> = StructValue<'c>;
@@ -393,7 +396,8 @@ fn any<'c>(v: Any<'c>) -> TV<'c> {
 const RETURNED: &str = "the value given to `,return`";
 
 impl<'c, 'g> Codegen<'c, 'g> {
-    pub fn new(ctx: ContextRef<'c>, globals: &'g mut Globals, form_id: u32, source: u32, home: &str, locals: bool, frame_locals: Vec<LiveLocal>) -> Self {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(ctx: ContextRef<'c>, globals: &'g mut Globals, form_id: u32, source: u32, home: &str, locals: bool, frame_locals: Vec<LiveLocal>, capture: Option<&'static Capture>) -> Self {
         let i64t = ctx.i64_type();
         let ptr_t = ctx.ptr_type(AddressSpace::default());
         let value_ty = ctx.struct_type(&[i64t.into(), i64t.into()], false);
@@ -424,6 +428,7 @@ impl<'c, 'g> Codegen<'c, 'g> {
             copies: HashMap::new(),
             copying: Vec::new(),
             defining: None,
+            capture,
         }
     }
 
@@ -634,13 +639,33 @@ impl<'c, 'g> Codegen<'c, 'g> {
         self.i64t.const_int(n, false)
     }
 
-    /// The address of something the image keeps for good, as a constant.
-    fn addr<T>(&self, x: &'static T) -> IntValue<'c> {
-        self.int(x as *const T as u64)
+    /// The address of something the image keeps for good: a constant, or
+    /// for a program built ahead of time, the object's entry in the table.
+    fn addr<T: Kept>(&self, x: &'static T) -> IntValue<'c> {
+        match self.capture {
+            Some(capture) => self.entry(capture.number(x.object())),
+            None => self.int(x as *const T as u64),
+        }
     }
 
     fn text(&self, s: &str) -> IntValue<'c> {
-        self.int(leak(s.to_string()) as u64)
+        match self.capture {
+            Some(capture) => self.entry(capture.text(s)),
+            None => self.int(leak(s.to_string()) as u64),
+        }
+    }
+
+    /// Read an entry of the table of objects. An entry is written before any
+    /// code that reads it runs, and not again, so the optimiser may take the
+    /// read out of a loop.
+    fn entry(&self, number: u32) -> IntValue<'c> {
+        let table = self.module.get_global(crate::rtabi::OBJECTS).unwrap_or_else(|| self.module.add_global(self.i64t.array_type(0), None, crate::rtabi::OBJECTS));
+        let at = unsafe { self.b.build_in_bounds_gep(self.i64t, table.as_pointer_value(), &[self.int(number as u64)], "entry") }.expect("a builder that is placed");
+        let read = self.b.build_load(self.i64t, at, "object").expect("a builder that is placed");
+        if let Some(load) = read.as_instruction_value() {
+            let _ = load.set_metadata(self.ctx.metadata_node(&[]), self.ctx.get_kind_id("invariant.load"));
+        }
+        read.into_int_value()
     }
 
     /// A position, as the word that runtime helpers take.
@@ -784,8 +809,15 @@ impl<'c, 'g> Codegen<'c, 'g> {
     fn rt(&self, addr: usize, args: &[IntValue<'c>]) -> R<Any<'c>> {
         let params: Vec<BasicMetadataTypeEnum> = args.iter().map(|_| self.i64t.into()).collect();
         let args: Vec<BasicMetadataValueEnum> = args.iter().map(|a| (*a).into()).collect();
-        let f = self.to_ptr(self.int(addr as u64))?;
-        let call = self.b.build_indirect_call(self.value_ty.fn_type(&params, false), f, &args, "rt")?;
+        let ty = self.value_ty.fn_type(&params, false);
+        let call = match self.capture {
+            Some(_) => {
+                let name = crate::rtabi::name_of(addr).expect("a runtime function that `rtabi` lists");
+                let f = self.module.get_function(name).unwrap_or_else(|| self.module.add_function(name, ty, None));
+                self.b.build_call(f, &args, "rt")?
+            }
+            None => self.b.build_indirect_call(ty, self.to_ptr(self.int(addr as u64))?, &args, "rt")?,
+        };
         let result = call.try_as_basic_value().unwrap_basic().into_struct_value();
         // It may be a new heap object.
         if addr != rt::rhom_safepoint as *const () as usize && addr != rt::rhom_frames as *const () as usize {
@@ -1059,8 +1091,11 @@ impl<'c, 'g> Codegen<'c, 'g> {
     /// A safe point: test the flag, and call the runtime if it is set. The
     /// record notes `pos` only then, for a break or a step that stops here.
     fn safepoint(&self, pos: Pos) -> R<()> {
-        let flag = self.to_ptr(self.int(&rt::SAFEPOINT as *const _ as u64))?;
         let i32t = self.ctx.i32_type();
+        let flag = match self.capture {
+            Some(_) => self.module.get_global(crate::rtabi::SAFEPOINT_FLAG).unwrap_or_else(|| self.module.add_global(i32t, None, crate::rtabi::SAFEPOINT_FLAG)).as_pointer_value(),
+            None => self.to_ptr(self.int(&rt::SAFEPOINT as *const _ as u64))?,
+        };
         let set = self.b.build_load(i32t, flag, "safepoint")?;
         // Another thread sets the flag, so the load must not be moved out of a loop.
         if let Some(load) = set.as_instruction_value() {
@@ -1500,11 +1535,11 @@ impl<'c, 'g> Codegen<'c, 'g> {
             };
             self.b.build_store(self.item(array, i)?, v)?;
         }
-        let name = def.name.as_ref().map_or(0, |n| leak(n.clone()) as u64);
+        let name = def.name.as_ref().map_or(self.int(0), |n| self.text(n));
         let args = [
             self.to_int(generic.as_global_value().as_pointer_value())?,
             self.int(def.params.len() as u64),
-            self.int(name),
+            name,
             self.int(captures.len() as u64),
             self.to_int(array)?,
             self.to_int(typed.as_global_value().as_pointer_value())?,
@@ -2002,7 +2037,12 @@ impl<'c, 'g> Codegen<'c, 'g> {
                     if sealed {
                         cg.b.build_unconditional_branch(inline)?;
                     } else {
-                        let same_fn = cg.b.build_int_compare(IntPredicate::EQ, bits, cg.int(expected), "same_fn")?;
+                        // A built program reads the function its own name holds from the table.
+                        let expected = match cg.capture {
+                            Some(capture) => cg.entry(capture.held(case.owner.global, expected)),
+                            None => cg.int(expected),
+                        };
+                        let same_fn = cg.b.build_int_compare(IntPredicate::EQ, bits, expected, "same_fn")?;
                         let check = cg.block("check_stamp");
                         cg.b.build_conditional_branch(same_fn, inline, check)?;
                         cg.at(check);
@@ -3467,55 +3507,6 @@ fn size(e: &Expr, limit: usize) -> usize {
         n += size(child, limit - n);
     }
     n
-}
-
-/// The expressions directly inside `e`.
-pub(crate) fn children(e: &Expr) -> Vec<&Expr> {
-    fn opt(e: &Option<Box<Expr>>) -> Option<&Expr> {
-        e.as_deref()
-    }
-    match &e.kind {
-        ExprKind::Named { value, .. } => vec![value],
-        ExprKind::MacroCall { callee, args } => std::iter::once(&**callee).chain(args).collect(),
-        ExprKind::Quote(inner) | ExprKind::Unquote(inner) | ExprKind::Splice(inner) => vec![inner],
-        ExprKind::Hole(_) => vec![],
-        ExprKind::Int(_)
-        | ExprKind::Float(_)
-        | ExprKind::Str(_)
-        | ExprKind::Char(_)
-        | ExprKind::Bool(_)
-        | ExprKind::None
-        | ExprKind::Name(_)
-        | ExprKind::Continue
-        | ExprKind::Struct(_)
-        | ExprKind::Enum(_)
-        | ExprKind::Import { .. }
-        | ExprKind::In(_)
-        | ExprKind::Reload(_)
-        | ExprKind::Lib { .. }
-        | ExprKind::Extern(_)
-        | ExprKind::CCall(_)
-        | ExprKind::Reset(_)
-        | ExprKind::Seal(_) => vec![],
-        ExprKind::Pub(inner) => vec![inner],
-        ExprKind::Tuple(items) | ExprKind::Array(items) | ExprKind::Block(items) => items.iter().collect(),
-        ExprKind::Map(pairs) => pairs.iter().flat_map(|(k, v)| [k, v]).collect(),
-        ExprKind::Unary { expr, .. } => vec![expr],
-        ExprKind::Binary { left, right, .. } => vec![left, right],
-        ExprKind::Call { callee, args } => std::iter::once(&**callee).chain(args).collect(),
-        ExprKind::Field { object, .. } => vec![object],
-        ExprKind::Index { object, args } => std::iter::once(&**object).chain(args).collect(),
-        ExprKind::If { cond, then, els } => [Some(&**cond), Some(&**then), opt(els)].into_iter().flatten().collect(),
-        ExprKind::Match { subject, arms } => std::iter::once(&**subject).chain(arms.iter().map(|(_, body)| body)).collect(),
-        ExprKind::Fn(def) => vec![&def.body],
-        ExprKind::Let { value, .. } => vec![value],
-        ExprKind::Assign { target, value } => vec![target, value],
-        ExprKind::While { cond, body } => vec![cond, body],
-        ExprKind::Loop(body) => vec![body],
-        ExprKind::For { iter, step, body, .. } => [Some(&**iter), opt(step), Some(&**body)].into_iter().flatten().collect(),
-        ExprKind::Break(v) | ExprKind::Return(v) => opt(v).into_iter().collect(),
-        ExprKind::Try { body, handler, .. } => [Some(&**body), opt(handler)].into_iter().flatten().collect(),
-    }
 }
 
 /// Names a function uses but does not bind, in order of first use. Some are

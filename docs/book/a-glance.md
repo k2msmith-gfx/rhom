@@ -382,6 +382,8 @@ An error stops at the break prompt, inside the function that failed:
 | `rhom FILE [ARGS...]` | load a file and call `main()`; `args()` gives ARGS |
 | `rhom run [DIR] [-- ARGS...]` | run the package in a directory |
 | `rhom new NAME` | make a directory NAME with a package in it |
+| `rhom build [FILE] [-o OUT]` | compile a file, or the package here, to a WebAssembly program; run it with `wasmtime --dir=. OUT` |
+| `rhom build --native [FILE] [-o OUT]` | compile it to a program for this machine, with threads and C; run it as `./OUT` |
 | `rhom packages` | list the packages that come with Rhom |
 | `rhom -e CODE` | evaluate and print |
 | `rhom [run FILE] --serve ADDR` | also serve the REPL protocol, e.g. on `127.0.0.1:4005` |

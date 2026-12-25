@@ -390,6 +390,8 @@ fn packed(p: Packer) -> Value {
 
 /// An argument that C takes as a struct or as a pointer: a struct, or an
 /// array of structs, becomes packed bytes; anything else is passed on.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_pack(tag: u64, bits: u64, place: *const Place, at: u64) -> Value {
     let v = Value { tag, bits };
     let place = unsafe { &*place };
@@ -415,6 +417,8 @@ pub extern "C" fn rhom_pack(tag: u64, bits: u64, place: *const Place, at: u64) -
 }
 
 /// The struct that C returned or passed, read from where compiled code stored it.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_unpack(addr: u64, def: *const StructDef) -> Value {
     unsafe { unpack(addr as usize, &*def) }
 }

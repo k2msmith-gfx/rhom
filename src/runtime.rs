@@ -258,16 +258,21 @@ pub struct FrameInfo {
 #[repr(C)]
 pub struct FrameRecord {
     prev: *mut FrameRecord,
+    pad0: crate::value::Pad,
     info: *const FrameInfo,
+    pad1: crate::value::Pad,
     /// Where the function is: stored before each call it makes.
     at: u64,
     /// The address of each local's stack slot, or null before the local is declared.
     slots: *const *mut u8,
+    pad3: crate::value::Pad,
     /// The values the function may still need, for the collector. A slot that
     /// has not been written yet holds whatever was on the stack.
     nroots: u64,
     roots: *const Value,
 }
+
+const _: () = assert!(std::mem::offset_of!(FrameRecord, at) == 16 && std::mem::offset_of!(FrameRecord, nroots) == 32 && std::mem::offset_of!(FrameRecord, roots) == 40);
 
 /// The address of this thread's list head, for the collector.
 pub fn frames_head() -> *const Cell<*mut FrameRecord> {
@@ -286,6 +291,8 @@ pub fn frame_roots(mut record: *mut FrameRecord, mut f: impl FnMut(Value)) {
 }
 
 /// The address of this thread's list head, for a function to link its record.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_frames() -> Value {
     Value { tag: NONE, bits: FRAMES.with(|f| f.as_ptr()) as u64 }
 }
@@ -314,16 +321,21 @@ impl LiveFrame {
 
 /// Whether the error being unwound is to call the function of `record` again;
 /// if it is, the error is forgotten.
-pub extern "C" fn rhom_restart_wanted(record: u64) -> u64 {
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
+pub extern "C" fn rhom_restart_wanted(record: u64) -> Value {
     let wanted = RESTART.with(|r| r.get()) as u64 == record && record != 0;
     if wanted {
         RESTART.with(|r| r.set(std::ptr::null_mut()));
         LAST_ERROR.with(|e| e.borrow_mut().take());
     }
-    wanted as u64
+    // Compiled code takes every result as a value, and reads this one's bits.
+    Value { tag: NONE, bits: wanted as u64 }
 }
 
 /// Call the function a name holds now, for `,restart`.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_again(global: u64, argc: u64, argv: *const Value) -> Value {
     let global = unsafe { &*(global as *const Global) };
     match global.get() {
@@ -394,6 +406,7 @@ pub fn take_error() -> Raised {
 /// Non-zero asks every thread to call `rhom_safepoint` at its next safe
 /// point: a function entry or a loop back-edge. Bit 0 is an interrupt and
 /// bit 1 (`gc::COLLECT`) a collection.
+#[export_name = "rhom_safepoint_flag"]
 pub static SAFEPOINT: AtomicU32 = AtomicU32::new(0);
 const INTERRUPT: u32 = 1;
 /// Some thread is stepping: see `step`. Bit 1 is `gc::COLLECT`.
@@ -554,6 +567,8 @@ pub fn stop_requested() -> Option<Value> {
         .then(|| raise(Raised { msg: "interrupted".into(), interrupted: true, fatal: true, ..Raised::default() }))
 }
 
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_safepoint() -> Value {
     gc::safepoint();
     let flags = SAFEPOINT.load(Ordering::Acquire);
@@ -729,6 +744,8 @@ pub fn no_unary(op: &str, kind: Kind) -> (String, Option<String>) {
 }
 
 /// `op_at` is the operator's index in `BINARY_OPS` in the top 8 bits, over the packed position.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_binary(op_at: u64, a: Value, b: Value) -> Value {
     let op = BINARY_OPS[(op_at >> 56) as usize];
     let undefined = || {
@@ -853,6 +870,8 @@ fn char_binary(op: &str, a: Value, b: Value, op_at: u64) -> Option<Value> {
 /// The operators on the bits of ints.
 pub const BITWISE: [&str; 6] = ["&", "|", "^", "<<", ">>", ">>>"];
 
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_bad_shift(by: u64, at: u64) -> Value {
     fail(
         format!("an int has 64 bits, so it can be shifted by 0 to 63 places, but this is {}", by as i64),
@@ -863,6 +882,8 @@ pub extern "C" fn rhom_bad_shift(by: u64, at: u64) -> Value {
 
 /// An int's arithmetic gave a number too big for 64 bits. The top byte of
 /// `op_at` says which: 0 for `+`, 1 for `-`, 2 for `*`, 3 for negating y.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_int_overflow(x: u64, y: u64, op_at: u64) -> Value {
     let (x, y) = (x as i64, y as i64);
     let sum = match op_at >> 56 {
@@ -878,10 +899,14 @@ pub extern "C" fn rhom_int_overflow(x: u64, y: u64, op_at: u64) -> Value {
     )
 }
 
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_division_by_zero(at: u64) -> Value {
     fail("an int cannot be divided by zero".into(), at, Some("check that the number on the right is not 0 before dividing"))
 }
 
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_unary(op_at: u64, v: Value) -> Value {
     let op = UNARY_OPS[(op_at >> 56) as usize];
     if v.tag == STRUCT {
@@ -903,6 +928,8 @@ pub extern "C" fn rhom_unary(op_at: u64, v: Value) -> Value {
 
 // Other helpers for compiled code
 
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_global_set(global: *const Global, v: Value) -> Value {
     unsafe { &*global }.set(v);
     Value::NONE
@@ -910,6 +937,8 @@ pub extern "C" fn rhom_global_set(global: *const Global, v: Value) -> Value {
 
 /// `x = v` for a global: v must fit the type that `var x: T` declares now.
 /// An int given to a float is converted.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_global_assign(global: *const Global, v: Value, at: u64) -> Value {
     let global = unsafe { &*global };
     let v = match global.declared() {
@@ -922,6 +951,8 @@ pub extern "C" fn rhom_global_assign(global: *const Global, v: Value, at: u64) -
     Value::NONE
 }
 
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_unbound(global: *const Global, at: u64) -> Value {
     let name = unsafe { &*global }.name.clone();
     raise(Raised { msg: format!("`{name}` is not defined"), at, unbound: Some(name), ..Raised::default() })
@@ -929,6 +960,8 @@ pub extern "C" fn rhom_unbound(global: *const Global, at: u64) -> Value {
 
 /// `x.f(y)` where no function `f` was known when the code was compiled:
 /// `f(x, y)` if there is one now, or else the function in x's field `f`.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub unsafe extern "C" fn rhom_method(global: *const Global, argc: u64, argv: *const Value, at: u64) -> Value {
     let global = &*global;
     let args = std::slice::from_raw_parts(argv, argc as usize);
@@ -950,6 +983,8 @@ pub unsafe extern "C" fn rhom_method(global: *const Global, argc: u64, argv: *co
     rhom_unbound(global, at)
 }
 
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_not_callable(v: Value, at: u64) -> Value {
     let hint = match v.tag {
         NONE => "the name holds `none`; check where it was given its value",
@@ -971,11 +1006,15 @@ pub fn not_bool(kind: Kind) -> (String, &'static str) {
     (format!("a condition must be true or false, but this is {}", kind.a()), hint)
 }
 
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_not_bool(v: Value, at: u64) -> Value {
     let (msg, hint) = not_bool(Kind::of(v));
     fail(msg, at, Some(hint))
 }
 
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_arity(closure: *const Closure, argc: u64, argv: *const Value) -> Value {
     let c = unsafe { &*closure };
     // Fewer values than parameters: the rest may have defaults.
@@ -997,16 +1036,22 @@ pub extern "C" fn rhom_arity(closure: *const Closure, argc: u64, argv: *const Va
 /// A value of the wrong type where a type was declared. `what` names the
 /// place, as in "parameter `r` of `area`"; `want_at` is the wanted type's tag
 /// in the top 8 bits, over the packed position.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_expected(v: Value, what: *const String, want_at: u64) -> Value {
     wrong_type(v, unsafe { &*what }, Kind { tag: want_at >> 56, def: None, elem: None, maybe: false }, want_at & POSITION)
 }
 
 /// The same, where an array type was declared.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_expected_array(v: Value, what: *const String, ty: *const Ty, at: u64) -> Value {
     wrong_type(v, unsafe { &*what }, unsafe { *ty }.kind(), at)
 }
 
 /// The same, where a struct was declared.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_expected_struct(v: Value, what: *const String, def: *const StructDef, at: u64) -> Value {
     if let Some(done) = bring_over(v, unsafe { &*def }, unsafe { &*what }, at) {
         return done;
@@ -1040,6 +1085,8 @@ fn wrong_type(v: Value, what: &str, want: Kind, at: u64) -> Value {
 }
 
 /// The same, where `Node?` was declared: a Node or none.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_expected_maybe(v: Value, what: *const String, def: *const StructDef, at: u64) -> Value {
     if let Some(done) = bring_over(v, unsafe { &*def }, unsafe { &*what }, at) {
         return done;
@@ -1048,6 +1095,8 @@ pub extern "C" fn rhom_expected_maybe(v: Value, what: *const String, def: *const
 }
 
 /// A `Node?` that is none, where a `Node` is wanted: `what` names the place.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_was_none(what: *const String, def: *const StructDef, at: u64) -> Value {
     let what = unsafe { &*what };
     let def = unsafe { &*def };
@@ -1059,6 +1108,8 @@ pub extern "C" fn rhom_was_none(what: *const String, def: *const StructDef, at: 
 }
 
 /// Reading a field of a `Node?` that is none.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_none_field(name: *const String, def: *const StructDef, at: u64) -> Value {
     let (name, def) = unsafe { (&*name, &*def) };
     let msg = format!("this is none, not {}, so it has no field `{name}`", Kind { tag: STRUCT, def: Some(def), elem: None, maybe: false }.a());
@@ -1067,12 +1118,16 @@ pub extern "C" fn rhom_none_field(name: *const String, def: *const StructDef, at
 }
 
 /// Whether a value is an instance of a struct, in `bits`.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_instance(v: Value, def: *const StructDef) -> Value {
     Value { tag: NONE, bits: (v.tag == STRUCT && unsafe { &*def }.admits(v.as_struct().def)) as u64 }
 }
 
 /// A value of the wrong type came back where compiled code relies on the
 /// type: from `,return` at the break prompt, or from a user-defined operator.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_bad_substitute(v: Value, what: *const String, want: *const String) -> Value {
     let (what, want) = unsafe { (&*what, &*want) };
     raise(Raised { msg: format!("{what} must be {want}, but it is {}", Kind::of(v).a()), fatal: true, ..Raised::default() })
@@ -1129,16 +1184,22 @@ pub fn expected(what: &str, want: Kind, found: Kind) -> (String, Option<String>)
     (format!("{what} must be {}, but this is {}", want.a(), found.a()), hint)
 }
 
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_tuple(n: u64, items: *const Value) -> Value {
     Value::tuple(unsafe { std::slice::from_raw_parts(items, n as usize) }.to_vec())
 }
 
 /// For patterns: `bits` is a pointer to the items if `v` is a tuple of `n`, or 0.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_tuple_items(v: Value, n: u64) -> Value {
     let items = if v.tag == TUPLE && v.as_tuple().len() as u64 == n { v.as_tuple().as_ptr() as u64 } else { 0 };
     Value { tag: NONE, bits: items }
 }
 
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_no_match(v: Value, at: u64) -> Value {
     raise(Raised {
         msg: format!("none of the patterns of this `match` fits the value {}", v.repr()),
@@ -1149,6 +1210,8 @@ pub extern "C" fn rhom_no_match(v: Value, at: u64) -> Value {
     })
 }
 
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_no_fit(v: Value, at: u64) -> Value {
     let hint = match v.tag {
         TUPLE => "the pattern and the tuple must have the same number of parts, and any literal in the pattern must be equal",
@@ -1163,21 +1226,17 @@ pub extern "C" fn rhom_no_fit(v: Value, at: u64) -> Value {
     })
 }
 
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_closure(code: u64, arity: u64, name: *const String, ncaptures: u64, captures: *const Value, typed: u64, signature: u64) -> Value {
     let captures = unsafe { std::slice::from_raw_parts(captures, ncaptures as usize) }.to_vec();
-    let closure = Closure {
-        code: unsafe { std::mem::transmute::<u64, Code>(code) },
-        arity,
-        captures: std::ptr::null(),
-        name,
-        typed: typed as *const (),
-        signature,
-        ncaptures: 0,
-    };
+    let closure = Closure::new(unsafe { crate::value::code_at(code) }, arity, name, typed as usize as *const (), signature);
     Value::closure(closure, captures)
 }
 
 /// Move a captured `var` to the heap; `bits` is the pointer.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_box(v: Value) -> Value {
     Value::boxed(v)
 }
@@ -1266,26 +1325,27 @@ unsafe extern "C" fn dispatch(c: *const Closure, argc: u64, argv: *const Value) 
 
 pub fn dispatcher(generic: &'static Generic, cases: Vec<&'static Case>, stamp: u64) -> Value {
     let captures = vec![Value { tag: NONE, bits: leak(cases) as u64 }, Value { tag: NONE, bits: generic as *const Generic as u64 }];
-    let closure = Closure {
-        code: dispatch,
-        arity: VARIADIC,
-        captures: std::ptr::null(),
-        name: leak(generic.name.clone()),
-        typed: std::ptr::null(),
-        signature: stamp,
-        ncaptures: 0,
-    };
+    let closure = Closure::new(dispatch, VARIADIC, leak(generic.name.clone()), std::ptr::null(), stamp);
     Value::closure(closure, captures)
 }
 
 /// A stamp for a new set of definitions. These never collide with a `signature_id`.
 pub fn fresh_stamp() -> u64 {
-    static NEXT: AtomicU64 = AtomicU64::new(1 << 40);
-    NEXT.fetch_add(1, Ordering::AcqRel)
+    STAMP.fetch_add(1, Ordering::AcqRel)
+}
+
+static STAMP: AtomicU64 = AtomicU64::new(1 << 40);
+
+/// Make every stamp from now on at least `floor`: a built program's own
+/// stamps must not be ones its code was compiled with.
+pub fn stamps_from(floor: u64) {
+    STAMP.fetch_max(floor, Ordering::AcqRel);
 }
 
 /// A `fn` definition has run: add its case to the function, or replace the
 /// case with the same parameter types, and update the name's cell.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_define(case: *const Case, f: Value, defaults: *const Value) -> Value {
     let case: &'static Case = unsafe { &*case };
     let thunks = unsafe { std::slice::from_raw_parts(defaults, case.params.len()) }.to_vec();
@@ -1537,6 +1597,8 @@ pub fn needs_values(def: &StructDef, missing: &[usize]) -> (String, String) {
 }
 
 /// `Rect(1, w: 3)` where what `Rect` is will only be known when the code runs.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_make_named(f: Value, names: *const Vec<Option<String>>, argv: *const Value, at: u64) -> Value {
     let names = unsafe { &*names };
     let args = unsafe { std::slice::from_raw_parts(argv, names.len()) };
@@ -1558,6 +1620,8 @@ pub extern "C" fn rhom_make_named(f: Value, names: *const Vec<Option<String>>, a
 }
 
 /// The value of the default of a field, for the compiler's own construction of a struct.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_default(def: *const StructDef, index: u64) -> Value {
     let def: &'static StructDef = unsafe { &*def };
     match def.default_value(index as usize) {
@@ -1575,6 +1639,8 @@ pub fn struct_def(v: Value) -> Option<&'static StructDef> {
 }
 
 /// A `struct` definition has run: its name now holds the function that makes one.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_define_struct(def: *const StructDef, global: *const Global, defaults: *const Value) -> Value {
     let def: &'static StructDef = unsafe { &*def };
     let thunks = unsafe { std::slice::from_raw_parts(defaults, def.fields.len()) }.to_vec();
@@ -1599,7 +1665,7 @@ pub extern "C" fn rhom_define_struct(def: *const StructDef, global: *const Globa
 pub fn error_def() -> &'static StructDef {
     static DEF: std::sync::OnceLock<&'static StructDef> = std::sync::OnceLock::new();
     DEF.get_or_init(|| {
-        let def = StructDef::new("Error", crate::codegen::PRELUDE);
+        let def = StructDef::new("Error", crate::ast::PRELUDE);
         def.fields.set(vec![("message".into(), Ty::Str), ("hint".into(), Ty::Str), ("line".into(), Ty::Int)]);
         def.c.set(vec![None, None, None]);
         *def.defaults.lock().unwrap_or_else(|e| e.into_inner()) = vec![None, Some("\"\"".into()), Some("0".into())];
@@ -1613,6 +1679,8 @@ pub fn error_def() -> &'static StructDef {
 }
 
 /// The start of a `try`: errors go to it from now on. Returns how many there were before.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_try_begin() -> Value {
     let before = TRYING.get();
     TRYING.set(before + 1);
@@ -1620,6 +1688,8 @@ pub extern "C" fn rhom_try_begin() -> Value {
 }
 
 /// The end of a `try`, or a `return` or `break` out of one.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_try_end(before: u64) -> Value {
     TRYING.set(before as u32);
     Value::NONE
@@ -1627,6 +1697,8 @@ pub extern "C" fn rhom_try_end(before: u64) -> Value {
 
 /// An error reached a `try`: it becomes an `Error`. An interrupt is not
 /// caught: it goes on to stop the program.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_try_caught(before: u64) -> Value {
     TRYING.set(before as u32);
     let error = take_error();
@@ -1686,6 +1758,8 @@ unsafe extern "C" fn builtin_assert(_: *const Closure, argc: u64, argv: *const V
 }
 
 /// A kind of an enum with no fields: its name holds its one value.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_define_unit(def: *const StructDef, global: *const Global) -> Value {
     let def: &'static StructDef = unsafe { &*def };
     unsafe { &*global }.set(Value::structure(def, Vec::new()));
@@ -1693,6 +1767,8 @@ pub extern "C" fn rhom_define_unit(def: *const StructDef, global: *const Global)
 }
 
 /// An enum's name: a type, which makes no value itself.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_define_enum(def: *const StructDef, global: *const Global) -> Value {
     let def: &'static StructDef = unsafe { &*def };
     let inner = Value { tag: NONE, bits: def as *const StructDef as u64 };
@@ -1719,12 +1795,16 @@ pub fn enum_made(def: &StructDef) -> (String, String) {
 
 /// Make a struct from values the compiler has already checked.
 /// A struct from compiled code, which has put each field as the struct keeps it: see `Value::slot`.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_struct(def: *const StructDef, slots: *const Value) -> Value {
     let def: &'static StructDef = unsafe { &*def };
     Value::from_slots(def, unsafe { std::slice::from_raw_parts(slots, def.fields.len()) }.to_vec())
 }
 
 /// Read a field of a value whose type is not known until now.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_field(v: Value, name: *const String, at: u64) -> Value {
     let name = unsafe { &*name };
     if v.tag != STRUCT {
@@ -1753,6 +1833,8 @@ pub extern "C" fn rhom_field(v: Value, name: *const String, at: u64) -> Value {
 }
 
 /// A copy of a struct with one field changed. The compiler has checked the value.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_with(object: u64, index: u64, v: Value) -> Value {
     let object = Value { tag: STRUCT, bits: object };
     let def = object.as_struct().def;
@@ -1762,6 +1844,8 @@ pub extern "C" fn rhom_with(object: u64, index: u64, v: Value) -> Value {
 }
 
 /// The same, for a value whose type is not known until now.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_with_named(object: Value, name: *const String, v: Value, at: u64) -> Value {
     let name = unsafe { &*name };
     if object.tag != STRUCT {
@@ -1829,6 +1913,8 @@ pub(crate) fn write_out(text: &str) {
 // generic call. Each gives what the general path gives for the same values.
 
 /// `a ++ b` for two strs: the addresses of their objects.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub unsafe extern "C" fn rhom_str_concat(a: u64, b: u64) -> Value {
     let (a, b) = (Value { tag: STR, bits: a }.as_str(), Value { tag: STR, bits: b }.as_str());
     let mut joined = String::with_capacity(a.len() + b.len());
@@ -1838,6 +1924,8 @@ pub unsafe extern "C" fn rhom_str_concat(a: u64, b: u64) -> Value {
 }
 
 /// `str(n)` for an int.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_int_str(n: u64) -> Value {
     // The digits are written from the end of a buffer that holds the longest
     // int, -9223372036854775808, which is 20 bytes.
@@ -1862,6 +1950,8 @@ pub extern "C" fn rhom_int_str(n: u64) -> Value {
 }
 
 /// `str(x)` for a float, given as its bits.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_float_str(bits: u64) -> Value {
     Value::str(Value::float(f64::from_bits(bits)).display())
 }
@@ -2042,7 +2132,7 @@ pub fn builtins() -> Vec<Builtin> {
         if (*c).arity != VARIADIC && (*c).arity != argc {
             return rhom_arity(c, argc, argv);
         }
-        let code = std::mem::transmute::<u64, Code>((*(*c).captures).bits);
+        let code = crate::value::code_at((*(*c).captures).bits);
         code(c, argc, argv)
     }
     let table: Vec<(&str, &str, &str, u64, Code)> = vec![
@@ -2090,7 +2180,7 @@ pub fn builtins() -> Vec<Builtin> {
         .chain(crate::io::builtins())
         .chain(crate::map::builtins())
         .chain(crate::syntax::builtins())
-        .chain(crate::image::introspection())
+        .chain(crate::prelude::introspection())
         .map(|(name, heading, doc, arity, code)| {
             let inner = Value { tag: NONE, bits: code as *const () as u64 };
             Builtin { name, heading, doc, arity, value: Value::function(checked, arity, Some(name), vec![inner]) }

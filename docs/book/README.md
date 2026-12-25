@@ -42,6 +42,8 @@ same program, and later chapters pick up earlier ones.
 | 14 | [The graphics card](14-gpu.md) | the `gpu` and `math` packages, shaders, transforms | a triangle, a cube, a field of cubes |
 | 15 | [Macros](15-macros.md) | code that writes code: `quote`, holes, hygiene | `timed!`, `swap!`, a small test framework |
 | 16 | [A project: a flock](16-project.md) | planning a program and tuning it live | birds that flock, in a window |
+| 17 | [A program for the browser](17-wasm.md) | `rhom build`, WebAssembly, what a built program asks of its host | a Julia set on a web page |
+| 18 | [A program for your own machine](18-native.md) | `rhom build --native`, threads and C in a built program, handing a program on with its libraries | the flock as a program in a folder |
 
 ## Appendices
 
@@ -53,14 +55,17 @@ same program, and later chapters pick up earlier ones.
 
 Chapters 1 to 6 are the core and should be read in order. After them,
 7 to 10 can be taken as needed, though 8 uses the program of 7. Chapters
-11 to 15 each stand nearly alone. Chapter 16 uses everything.
+11 to 15 each stand nearly alone. Chapter 16 uses everything, 17
+needs only chapters 1 to 8, and 18 builds the programs of 12, 13, 16 and 17.
 
 A reader in a hurry can read 1, skim 2 to 4 for what differs from the
 language they know (appendix B lists it), and slow down at 5.
 
 ## Keeping it true
 
-- [`check.sh`](check.sh) runs every example that needs no window. Run it
+- [`check.sh`](check.sh) runs every example that needs no window, and
+  builds the programs of chapters 17 and 18 where `wasm-ld` and `cc`
+  are installed. Run it
   after changing the language: a broken example is a broken page.
 - [`STYLE.md`](STYLE.md) has the rules the chapters follow.
 - The language's reference is [`docs/design.md`](../design.md). It

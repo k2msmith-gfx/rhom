@@ -152,6 +152,57 @@ still callable from untyped code.
 - Text of several lines goes between `"""` and `"""`, as a shader does in the
   triangle example. Nothing in it has a special meaning.
 
+## Building for WebAssembly
+
+`rhom build FILE` compiles a program ahead of time into `FILE.wasm`, a
+WebAssembly program for WASI; `rhom build` alone, in a package's directory,
+builds the package, and `-o OUT` names the result.
+
+```
+rhom build orbit.rhom
+wasmtime --dir=. orbit.wasm one two    # --dir=. lets it read and write files here
+```
+
+- The built program does what `rhom orbit.rhom` does: the same output, the
+  same error reports with place, line and hint, and status 1 after an error.
+- The build loads the file in an image, as `rhom` does, and keeps the compiled
+  code. So code at the top level of a file runs once when building (macros
+  need it) and again when the program starts.
+- Not there: the live image (`doc`, `signature`, `apropos`, `expand`, the
+  break prompt), `spawn` (there is one thread; `parallel_for` and `pmap` do
+  their work in turn), and C functions, so no windows and no GPU. Each says
+  so in an error.
+- Building needs `wasm-ld`; `wasmtime` is one way to run the result. Both are
+  in the `nix develop` shell. Building `rhom` itself needs Rust's
+  `wasm32-wasip1` target (`rustup target add wasm32-wasip1`), since the
+  runtime is compiled for wasm and kept inside `rhom`.
+
+## Building a program for this machine
+
+`rhom build --native FILE` makes an ordinary program instead: `orbit.rhom`
+becomes `./orbit`, which runs without `rhom`.
+
+```
+rhom build --native orbit.rhom
+./orbit one two
+cd examples/cube && rhom build --native -o cube-app && ./cube-app
+```
+
+- It has threads (`spawn`, channels, locks, `parallel_for` on every core) and
+  it calls C: `lib`, `extern fn`, structs by value, and functions that C
+  calls back. So SDL's windows and the `gpu` package work, as in the cube.
+- A library opened with `lib` is looked for when the program starts: in
+  `RHOM_LIBRARY_PATH`, beside the program and in a `lib` directory beside
+  it, where the system looks, and last where it was when the program was
+  built. A program that is handed to someone needs its libraries with it.
+- It can give C at most 64 different functions of one signature. A function
+  defined with `fn name` counts once however often it is given.
+- Still not there: the live image (`doc`, `signature`, `apropos`, `expand`,
+  the break prompt). Code at the top level runs when building and again at
+  the start, as for wasm.
+- Building needs a C compiler, `cc`, to link: Xcode's command line tools on
+  a Mac, or the `nix develop` shell. The program is about 3.5 MB.
+
 ## Packages
 
 A package is a directory with a file `package.rhom`, which names the package
@@ -267,6 +318,8 @@ cargo run --release -- run examples/triangle     # a triangle, with WebGPU's own
 cargo run -- --break file.rhom   # break prompt on an error, also without a terminal
 cargo run -- -O file.rhom        # no record of locals for the break prompt
 cargo run -- run file.rhom --serve 127.0.0.1:4005   # and take requests while it runs
+cargo run -- build file.rhom     # file.wasm, to run with `wasmtime --dir=. file.wasm`
+cargo run -- build --native file.rhom   # ./file, a program for this machine
 ```
 
 - Built-in `vec2/3/4`, `mat2/3/4` and `quat` with GLSL-style maths

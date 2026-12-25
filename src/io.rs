@@ -32,9 +32,24 @@ fn strs(items: impl IntoIterator<Item = String>) -> Value {
     array_from(Ty::Str, &values).unwrap_or_else(|e| e)
 }
 
+/// The error of a program built for wasm that was given no directory to
+/// use, if `e` is that: it can open no file at all.
+pub fn no_directory(doing: &str, path: &str, e: &std::io::Error) -> Option<Value> {
+    (cfg!(target_arch = "wasm32") && e.to_string().contains("pre-opened")).then(|| {
+        fail(
+            format!("\"{path}\" cannot be {doing}: the program was given no directory to use"),
+            0,
+            Some("a built program sees only the directories it is given: run it as `wasmtime --dir=. program.wasm` to give it the one it is run from"),
+        )
+    })
+}
+
 /// What went wrong with a file, in plain words.
 fn file_error(doing: &str, path: &str, e: std::io::Error) -> Value {
     use std::io::ErrorKind::*;
+    if let Some(error) = no_directory(doing, path, &e) {
+        return error;
+    }
     let here = std::env::current_dir().map(|d| d.display().to_string()).unwrap_or_default();
     let (msg, hint) = match e.kind() {
         NotFound if doing == "read" => (format!("there is no file \"{path}\""), format!("check the name; a path that does not start with / is found from {here}")),

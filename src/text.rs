@@ -49,10 +49,14 @@ pub fn member(s: &str, name: &str) -> Option<Value> {
     }
 }
 
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_str_len(s: u64) -> Value {
     Value::int(Value { tag: STR, bits: s }.as_str().len() as i64)
 }
 
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_str_chars(s: u64) -> Value {
     Value::int(Value { tag: STR, bits: s }.as_str().chars().count() as i64)
 }

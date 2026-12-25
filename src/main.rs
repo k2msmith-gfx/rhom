@@ -1,14 +1,19 @@
+#[macro_use]
+mod host;
+mod aot;
 mod ast;
 mod codegen;
 mod diag;
 mod cstruct;
 mod ffi;
+mod frozen;
 mod gc;
 mod graphics;
 mod image;
 mod io;
 mod jit;
 mod lexer;
+mod link;
 mod map;
 mod migrate;
 mod model;
@@ -16,7 +21,9 @@ mod random;
 mod text;
 mod package;
 mod parser;
+mod prelude;
 mod repl;
+mod rtabi;
 mod runtime;
 mod serve;
 mod session;
@@ -36,6 +43,8 @@ const USAGE: &str = "\
 usage: rhom                         a prompt on an empty image
        rhom FILE [ARGS...]          load a file and call main(); `args()` gives ARGS
        rhom run [DIR] [-- ARGS...]  run the package in a directory (this one if none is given)
+       rhom build [FILE] [-o OUT]   build a file, or the package here, into a WebAssembly program
+       rhom build --native [FILE]   build it into a program for this machine instead
        rhom new NAME                make a directory NAME with a package in it
        rhom packages                list the packages that come with Rhom
        rhom -e CODE                 evaluate and print
@@ -74,6 +83,66 @@ fn new_package(name: &str) -> Result<(), String> {
     write(&format!("{name}.rhom"), format!("fn main() {{\n    print(\"hello from {name}\")\n}}\n"))
 }
 
+/// `rhom build [--native] [FILE] [-o OUT]`: load the program in an image
+/// that keeps its code, then link that code with the runtime into one
+/// file: a wasm program, or with `--native` a program for this machine.
+fn build(args: Vec<String>) {
+    let (mut path, mut out) = (None, None);
+    let mut target = aot::For::Wasm;
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-o" => out = Some(args.next().unwrap_or_else(|| usage())),
+            "--wasm" => target = aot::For::Wasm,
+            "--native" => target = aot::For::Native,
+            p if !p.starts_with('-') && path.is_none() => path = Some(arg),
+            _ => usage(),
+        }
+    }
+    let path = path.unwrap_or_else(|| {
+        if !std::path::Path::new(package::FILE).is_file() {
+            die(format!("there is no {} in this directory; give a file to build, as in `rhom build scene.rhom`", package::FILE));
+        }
+        ".".to_string()
+    });
+    let image = Image::capturing(target).unwrap_or_else(|e| die(e));
+    // The program's forms run here, as they will when the built program starts; its `main` does not.
+    let module = match image.load_program(std::path::Path::new(&path)) {
+        Ok(module) => module,
+        Err(d) => {
+            eprintln!("{}", image.render(&d));
+            exit(1)
+        }
+    };
+    let name = module.rsplit('.').next().unwrap_or("program");
+    let out = out.unwrap_or_else(|| match target {
+        aot::For::Wasm => format!("{name}.wasm"),
+        aot::For::Native => name.to_string(),
+    });
+    // A program named as its package's directory would be written over the directory.
+    if target == aot::For::Native && std::path::Path::new(&out).is_dir() {
+        die(format!("the program would be called `{out}`, which is a directory here; name it with `-o`, as in `rhom build --native -o {out}-app`"));
+    }
+    let built = image.built(&module).unwrap_or_else(|e| die(e));
+    if built.snapshot.main.is_none() {
+        eprintln!("rhom: note: the program has no `main`, so the built program only runs what is outside its functions");
+    }
+    if let Err(e) = link::build(&built, std::path::Path::new(&out)) {
+        die(e);
+    }
+    let size = std::fs::metadata(&out).map_or(0, |m| m.len());
+    match target {
+        aot::For::Wasm => println!("built {out} ({} KB): run it with `wasmtime --dir=. {out}`", size.div_ceil(1024)),
+        aot::For::Native => {
+            println!("built {out} ({} KB): run it with `{}{out}`", size.div_ceil(1024), if out.contains('/') { "" } else { "./" });
+            // What must travel with the program, if it is handed to someone.
+            for (name, found) in &built.snapshot.libs {
+                println!("  it opens the library \"{name}\" when it starts: here that is {found}");
+            }
+        }
+    }
+}
+
 fn main() {
     let (mut file, mut code, mut addr) = (None, None, None);
     let mut swank_addr: Option<String> = None;
@@ -88,6 +157,7 @@ fn main() {
             }
         }
         Some("packages") => return package::bundled_names().iter().for_each(|name| println!("{name}")),
+        Some("build") => return build(args.skip(1).collect()),
         _ => {}
     }
     // `rhom run app.rhom` is the same as `rhom app.rhom`; `rhom run` alone runs the package here.

@@ -42,6 +42,10 @@ impl<'c, 'g> Codegen<'c, 'g> {
     }
 
     pub(super) fn ccall(&mut self, c: &CCall, pos: Pos) -> R<TV<'c>> {
+        if self.capture.is_some_and(|capture| capture.target == crate::aot::For::Wasm) {
+            return Err(Diagnostic::new(format!("`{}` is a C function, and a program built for wasm cannot call C yet", c.name), pos)
+                .hint("`rhom build --native` builds a program for this machine, which can; so can running it with `rhom`"));
+        }
         let sig = CSig { params: c.params.iter().map(|(_, ty)| ty.clone()).collect(), ret: c.ret.clone() };
         let low = sig.lower(self.ctx);
         let mut args: Vec<BasicMetadataValueEnum> = Vec::new();
@@ -104,7 +108,11 @@ impl<'c, 'g> Codegen<'c, 'g> {
             }
         }
         self.mark(pos)?;
-        let function = self.to_ptr(self.int(c.address))?;
+        // A built program finds the function when it starts, and keeps its address in the table.
+        let function = self.to_ptr(match self.capture {
+            Some(capture) => self.entry(capture.c_function(c.address)),
+            None => self.int(c.address),
+        })?;
         let call = self.b.build_indirect_call(low.ty, function, &args, "c")?;
         low.mark_call(self.ctx, call);
         let result = || call.try_as_basic_value().unwrap_basic();

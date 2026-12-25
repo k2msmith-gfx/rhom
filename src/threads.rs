@@ -76,7 +76,7 @@ unsafe extern "C" fn builtin_spawn(_: *const Closure, _: u64, argv: *const Value
     let jit = crate::ffi::current() as usize;
     let started = std::thread::Builder::new().spawn(move || {
         let evaluation = enter_eval(operators as *const Operators);
-        crate::ffi::enter(jit as *const crate::jit::Jit);
+        crate::ffi::enter(jit as *const crate::ffi::Jit);
         let obj: &ThreadObj = unsafe { object(thread) };
         let result = call(obj.function, &[]);
         let outcome = if result.tag == ERROR {
@@ -97,6 +97,9 @@ unsafe extern "C" fn builtin_spawn(_: *const Closure, _: u64, argv: *const Value
         Ok(_) => thread,
         Err(e) => {
             gc::unpin(thread);
+            if cfg!(target_arch = "wasm32") {
+                return fail("`spawn` needs another thread, and a program built for wasm has only one".into(), 0, Some("`parallel_for` and `pmap` work there, one piece of work after another; a program built with `rhom build --native` has threads"));
+            }
             fail(format!("the system would not start another thread: {e}"), 0, Some("`parallel_for` and `pmap` share a few threads among many pieces of work"))
         }
     }
@@ -220,6 +223,10 @@ fn in_parallel(from: i64, to: i64, work: impl Fn(i64) -> Value + Sync) -> Option
     if count <= 0 {
         return None;
     }
+    // A program built for wasm has one thread, which does the work in turn.
+    if cfg!(target_arch = "wasm32") {
+        return (from..to).any(|i| work(i).tag == ERROR).then(take_error);
+    }
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get() as i64).min(count);
     // Small pieces, so that a thread whose pieces are quick takes more of them.
     let piece = (count / (threads * 8)).max(1);
@@ -235,7 +242,7 @@ fn in_parallel(from: i64, to: i64, work: impl Fn(i64) -> Value + Sync) -> Option
             for _ in 0..threads {
                 scope.spawn(|| {
                     let evaluation = enter_eval(operators as *const Operators);
-                    crate::ffi::enter(jit as *const crate::jit::Jit);
+                    crate::ffi::enter(jit as *const crate::ffi::Jit);
                     'work: while !stop.load(Ordering::Acquire) {
                         let start = next.fetch_add(piece, Ordering::AcqRel);
                         if start >= to {

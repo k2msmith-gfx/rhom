@@ -4,11 +4,31 @@ version = "0.1.0"
 edition = "2021"
 description = "The Rhom language: compiler, live image and REPL"
 
-[dependencies]
+# The runtime alone, as a library: what a program built with `rhom build` is
+# linked with. It is built without the feature `compiler` (see src/built.rs),
+# for wasm and for this machine, by build.rs; with the feature it is empty.
+[lib]
+name = "rhom_runtime"
+path = "src/built.rs"
+
+[[bin]]
+name = "rhom"
+path = "src/main.rs"
+required-features = ["compiler"]
+
+[features]
+default = ["compiler"]
+# The compiler, the JIT and the image: everything but the runtime. A built
+# program has none of it.
+compiler = ["dep:inkwell", "dep:llvm-sys"]
+
 # Both need LLVM 21: build inside `nix develop` (or direnv), which sets
 # LLVM_SYS_211_PREFIX.
-inkwell = { version = "0.10", features = ["llvm21-1"] }
-llvm-sys = "211"
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+inkwell = { version = "0.10", features = ["llvm21-1"], optional = true }
+llvm-sys = { version = "211", optional = true }
+
+[dependencies]
 libc = "0.2"
 # glTF models, with their buffers and textures (PNG and JPEG).
 gltf = "1.4"

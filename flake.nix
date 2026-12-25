@@ -31,6 +31,10 @@
             pkg-config
             rust-analyzer
             cargo-nextest
+            # `rhom build --wasm`: wasm-ld links a program with the runtime,
+            # and wasmtime runs the result in the tests.
+            llvm.lld
+            wasmtime
           ];
 
           # Where `lib sdl = "SDL3"` in a Rhom program finds C libraries

@@ -166,6 +166,7 @@ unsafe extern "C" fn builtin_load_image(_: *const Closure, _: u64, argv: *const 
         Err(image::ImageError::Unsupported(_)) => {
             return fail(format!("{path} is not a kind of picture that `load_image` reads"), 0, Some("it reads .png, .jpg and .hdr files"))
         }
+        Err(image::ImageError::IoError(e)) if crate::io::no_directory("read", path, &e).is_some() => return crate::io::no_directory("read", path, &e).unwrap(),
         Err(e) => return fail(format!("the picture {path} cannot be read: {e}"), 0, None),
     };
     let (w, h) = (picture.width() as usize, picture.height() as usize);

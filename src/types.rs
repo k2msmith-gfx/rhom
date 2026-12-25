@@ -595,9 +595,12 @@ impl StructDef {
 #[repr(C)]
 pub struct StructObj {
     pub def: &'static StructDef,
+    pub pad: crate::value::Pad,
     /// As many values as the definition has fields.
     pub fields: *const Value,
 }
+
+const _: () = assert!(std::mem::offset_of!(StructObj, fields) == 8);
 
 /// One definition of a function.
 pub struct Case {

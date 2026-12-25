@@ -1,0 +1,11 @@
+// What a built program has not got: a second thread.
+//
+//     rhom examples/book/17-wasm/threads.rhom
+//
+// Built with `rhom build`, the same program stops at `spawn`.
+
+fn main() {
+    print(pmap([1, 2, 3, 4], fn(n) { n * n }))
+    let worker = spawn(fn() { 6 * 7 })
+    print(join(worker))
+}

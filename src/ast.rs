@@ -225,3 +225,56 @@ impl Expr {
         }
     }
 }
+
+/// The module of the built-in names, which every module sees.
+pub const PRELUDE: &str = "";
+
+/// The expressions directly inside `e`.
+pub fn children(e: &Expr) -> Vec<&Expr> {
+    fn opt(e: &Option<Box<Expr>>) -> Option<&Expr> {
+        e.as_deref()
+    }
+    match &e.kind {
+        ExprKind::Named { value, .. } => vec![value],
+        ExprKind::MacroCall { callee, args } => std::iter::once(&**callee).chain(args).collect(),
+        ExprKind::Quote(inner) | ExprKind::Unquote(inner) | ExprKind::Splice(inner) => vec![inner],
+        ExprKind::Hole(_) => vec![],
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Str(_)
+        | ExprKind::Char(_)
+        | ExprKind::Bool(_)
+        | ExprKind::None
+        | ExprKind::Name(_)
+        | ExprKind::Continue
+        | ExprKind::Struct(_)
+        | ExprKind::Enum(_)
+        | ExprKind::Import { .. }
+        | ExprKind::In(_)
+        | ExprKind::Reload(_)
+        | ExprKind::Lib { .. }
+        | ExprKind::Extern(_)
+        | ExprKind::CCall(_)
+        | ExprKind::Reset(_)
+        | ExprKind::Seal(_) => vec![],
+        ExprKind::Pub(inner) => vec![inner],
+        ExprKind::Tuple(items) | ExprKind::Array(items) | ExprKind::Block(items) => items.iter().collect(),
+        ExprKind::Map(pairs) => pairs.iter().flat_map(|(k, v)| [k, v]).collect(),
+        ExprKind::Unary { expr, .. } => vec![expr],
+        ExprKind::Binary { left, right, .. } => vec![left, right],
+        ExprKind::Call { callee, args } => std::iter::once(&**callee).chain(args).collect(),
+        ExprKind::Field { object, .. } => vec![object],
+        ExprKind::Index { object, args } => std::iter::once(&**object).chain(args).collect(),
+        ExprKind::If { cond, then, els } => [Some(&**cond), Some(&**then), opt(els)].into_iter().flatten().collect(),
+        ExprKind::Match { subject, arms } => std::iter::once(&**subject).chain(arms.iter().map(|(_, body)| body)).collect(),
+        ExprKind::Fn(def) => vec![&def.body],
+        ExprKind::Let { value, .. } => vec![value],
+        ExprKind::Assign { target, value } => vec![target, value],
+        ExprKind::While { cond, body } => vec![cond, body],
+        ExprKind::Loop(body) => vec![body],
+        ExprKind::For { iter, step, body, .. } => [Some(&**iter), opt(step), Some(&**body)].into_iter().flatten().collect(),
+        ExprKind::Break(v) | ExprKind::Return(v) => opt(v).into_iter().collect(),
+        ExprKind::Try { body, handler, .. } => [Some(&**body), opt(handler)].into_iter().flatten().collect(),
+    }
+}
+

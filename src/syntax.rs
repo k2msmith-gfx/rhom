@@ -73,20 +73,66 @@ enum Hole {
 struct Template {
     body: Expr,
     holes: Vec<Hole>,
+    /// The quote as text, from which a built program makes the template
+    /// again; none in a built program for a quote whose text did not give
+    /// its template back.
+    written: Option<String>,
 }
 
 static TEMPLATES: Mutex<Vec<Template>> = Mutex::new(Vec::new());
+
+/// The body and the holes of a template for the body of a `quote`, and the code of the holes.
+fn template_of(body: &Expr) -> (Expr, Vec<Hole>, Vec<Expr>) {
+    let mut body = body.clone();
+    let mut holes = Vec::new();
+    let mut code = Vec::new();
+    make_holes(&mut body, &mut holes, &mut code);
+    (body, holes, code)
+}
+
+/// The template that the text of a quote gives, if the text reads as one.
+fn template_from(written: &str) -> Option<(Expr, Vec<Hole>)> {
+    match crate::parser::parse(written).ok()?.as_slice() {
+        [Expr { kind: ExprKind::Quote(body), .. }] => {
+            let (body, holes, _) = template_of(body);
+            Some((body, holes))
+        }
+        _ => None,
+    }
+}
+
+/// Every template as text, by number, for a program built ahead of time
+/// (`frozen`): none for one whose text does not give the template back.
+pub fn templates_written() -> Vec<Option<String>> {
+    let templates = TEMPLATES.lock().unwrap_or_else(|e| e.into_inner());
+    templates
+        .iter()
+        .map(|t| t.written.clone().filter(|w| template_from(w).is_some_and(|(body, holes)| body == t.body && holes == t.holes)))
+        .collect()
+}
+
+/// In a built program: make the templates again from their texts.
+#[cfg(not(feature = "compiler"))]
+pub fn restore_templates(written: &[Option<String>]) {
+    let lost = || Template { body: Expr { kind: ExprKind::None, pos: Pos::default() }, holes: Vec::new(), written: None };
+    let restored = written
+        .iter()
+        .map(|w| match w.as_ref().and_then(|w| Some((template_from(w)?, w))) {
+            Some(((body, holes), w)) => Template { body, holes, written: Some(w.clone()) },
+            None => lost(),
+        })
+        .collect();
+    *TEMPLATES.lock().unwrap_or_else(|e| e.into_inner()) = restored;
+}
 
 /// Make a template of the body of a `quote`: each `$` becomes a numbered
 /// hole, and every place the template's own position. Gives the template's
 /// number and the code of its holes, in order, which the quote evaluates.
 pub fn template(body: &Expr) -> (u32, Vec<Expr>) {
-    let mut body = body.clone();
-    let mut holes = Vec::new();
-    let mut code = Vec::new();
-    make_holes(&mut body, &mut holes, &mut code);
+    let written = show(&Expr { kind: ExprKind::Quote(Box::new(body.clone())), pos: body.pos });
+    let (body, holes, code) = template_of(body);
     let mut templates = TEMPLATES.lock().unwrap_or_else(|e| e.into_inner());
-    templates.push(Template { body, holes });
+    templates.push(Template { body, holes, written: Some(written) });
     (templates.len() as u32 - 1, code)
 }
 
@@ -231,7 +277,7 @@ pub fn children_mut(e: &mut Expr) -> Vec<&mut Expr> {
 
 /// Whether `e` has a macro call or a quote in it, which must be expanded before it is compiled.
 pub fn has_macros(e: &Expr) -> bool {
-    matches!(e.kind, ExprKind::MacroCall { .. } | ExprKind::Quote(_)) || crate::codegen::children(e).into_iter().any(has_macros)
+    matches!(e.kind, ExprKind::MacroCall { .. } | ExprKind::Quote(_)) || crate::ast::children(e).into_iter().any(has_macros)
         || matches!(&e.kind, ExprKind::Fn(def) if def.params.iter().any(|p| p.default.as_ref().is_some_and(has_macros)))
 }
 
@@ -279,7 +325,7 @@ pub fn expanded(tree: Option<&mut Expr>, before: Option<u64>) {
             ExprKind::Try { name: Some(name), .. } => add(name),
             _ => {}
         }
-        for child in crate::codegen::children(e) {
+        for child in crate::ast::children(e) {
             binders(child, suffix, bound);
         }
     }
@@ -307,8 +353,11 @@ pub fn expanded(tree: Option<&mut Expr>, before: Option<u64>) {
 fn build(id: u32, values: &[Value]) -> Result<Expr, Value> {
     let (mut body, holes) = {
         let templates = TEMPLATES.lock().unwrap_or_else(|e| e.into_inner());
-        let t = &templates[id as usize];
-        (t.body.clone(), t.holes.clone())
+        match templates.get(id as usize) {
+            Some(t) if t.written.is_some() => (t.body.clone(), t.holes.clone()),
+            // Only in a built program, which makes its templates from their texts.
+            _ => return Err(fail("this `quote` could not be kept in the built program".into(), 0, Some("run the program with `rhom`, where every quote works"))),
+        }
     };
     // Hygiene: a name the template binds is its own, whatever the caller's code calls its names.
     let mut own: HashMap<String, String> = HashMap::new();
@@ -345,7 +394,7 @@ fn collect_binders(e: &Expr, own: &mut HashMap<String, String>) {
         ExprKind::Try { name: Some(name), .. } => add(name),
         _ => {}
     }
-    for child in crate::codegen::children(e) {
+    for child in crate::ast::children(e) {
         collect_binders(child, own);
     }
 }
@@ -734,7 +783,7 @@ fn parts_of(e: &Expr) -> Vec<Expr> {
         // A call's arguments, without the name it calls, which `name` gives.
         ExprKind::Call { args, .. } | ExprKind::MacroCall { args, .. } => args.clone(),
         ExprKind::Fn(def) => vec![def.body.clone()],
-        _ => crate::codegen::children(e).into_iter().cloned().collect(),
+        _ => crate::ast::children(e).into_iter().cloned().collect(),
     }
 }
 
@@ -949,7 +998,7 @@ unsafe extern "C" fn builtin_parts(_: *const Closure, _: u64, argv: *const Value
 
 unsafe extern "C" fn builtin_expand(_: *const Closure, _: u64, argv: *const Value) -> Value {
     match tree("expand", 1, *argv) {
-        Ok(t) => match crate::image::expand_here(t) {
+        Ok(t) => match crate::prelude::expand_here(t) {
             Ok(e) => Value::syntax(e),
             Err(e) => e,
         },

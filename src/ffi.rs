@@ -17,20 +17,32 @@
 use crate::ast::Type;
 use crate::gc;
 use crate::graphics::Entry;
-use crate::jit::Jit;
+#[cfg(feature = "compiler")]
+pub use crate::jit::Jit;
 use crate::runtime::{self, call, enter_eval, fail, leave_eval, take_error, unpack, Operators};
-use crate::cstruct::{self, Pass, Piece};
+use crate::cstruct;
+#[cfg(feature = "compiler")]
+use crate::cstruct::{Pass, Piece};
 use crate::types::{Kind, StructDef};
 use crate::value::*;
-use inkwell::context::{Context, ContextRef};
-use inkwell::attributes::{Attribute, AttributeLoc};
-use inkwell::types::{AnyType, BasicMetadataTypeEnum, BasicType, BasicTypeEnum, FunctionType};
-use inkwell::values::{AggregateValue, BasicMetadataValueEnum, CallSiteValue, FunctionValue};
-use inkwell::AddressSpace;
-use llvm_sys::orc2::LLVMOrcCreateNewThreadSafeContextFromLLVMContext;
+host! {
+    use inkwell::context::{Context, ContextRef};
+    use inkwell::attributes::{Attribute, AttributeLoc};
+    use inkwell::types::{AnyType, BasicMetadataTypeEnum, BasicType, BasicTypeEnum, FunctionType};
+    use inkwell::values::{AggregateValue, BasicMetadataValueEnum, CallSiteValue, FunctionValue};
+    use inkwell::AddressSpace;
+    use llvm_sys::orc2::LLVMOrcCreateNewThreadSafeContextFromLLVMContext;
+}
+
+/// A program compiled for wasm has no JIT: this stands where one is named.
+#[cfg(not(feature = "compiler"))]
+pub struct Jit;
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::ffi::{c_char, c_void, CStr, CString};
+use std::ffi::{c_char, c_void, CStr};
+#[cfg(not(target_arch = "wasm32"))]
+use std::ffi::CString;
+#[cfg(feature = "compiler")]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
@@ -191,6 +203,7 @@ impl CType {
         })
     }
 
+    #[cfg(feature = "compiler")]
     /// The type as machine code passes it. An int narrower than 32 bits
     /// travels as 32, extended by whoever passes it, which suits every
     /// platform's rules.
@@ -207,6 +220,7 @@ impl CType {
     }
 }
 
+#[cfg(feature = "compiler")]
 impl Piece {
     pub fn llvm<'c>(self, ctx: ContextRef<'c>) -> BasicTypeEnum<'c> {
         match self {
@@ -218,6 +232,7 @@ impl Piece {
     }
 }
 
+#[cfg(feature = "compiler")]
 /// The one type that pieces travel as when they are a function's result, or an argument that is an array.
 pub fn pieces_type<'c>(ctx: ContextRef<'c>, pieces: &[(Piece, usize)], array: bool) -> BasicTypeEnum<'c> {
     let types: Vec<BasicTypeEnum> = pieces.iter().map(|(p, _)| p.llvm(ctx)).collect();
@@ -230,6 +245,7 @@ pub fn pieces_type<'c>(ctx: ContextRef<'c>, pieces: &[(Piece, usize)], array: bo
     }
 }
 
+#[cfg(feature = "compiler")]
 /// A C signature as the machine passes it.
 pub struct Lowered<'c> {
     pub ty: FunctionType<'c>,
@@ -241,6 +257,7 @@ pub struct Lowered<'c> {
     marks: Vec<(u32, &'static str, usize)>,
 }
 
+#[cfg(feature = "compiler")]
 impl<'c> Lowered<'c> {
     fn attributes(&self, ctx: ContextRef<'c>) -> Vec<(AttributeLoc, Attribute)> {
         self.marks
@@ -265,6 +282,7 @@ impl<'c> Lowered<'c> {
     }
 }
 
+#[cfg(feature = "compiler")]
 impl CSig {
     pub fn lower<'c>(&self, ctx: ContextRef<'c>) -> Lowered<'c> {
         let ptr_t = ctx.ptr_type(AddressSpace::default());
@@ -330,11 +348,19 @@ impl CSig {
 
 // Libraries
 
+#[cfg(all(not(target_arch = "wasm32"), not(feature = "compiler")))]
 /// Open a shared library. `name` is a path, or a name such as "SDL3", which
 /// is looked for as `libSDL3.dylib` or `libSDL3.so` in the directories of
-/// `RHOM_LIBRARY_PATH`, then in those it held when rhom was built, then
+/// `RHOM_LIBRARY_PATH`, then beside the program and in its `lib`, then in
+/// those `RHOM_LIBRARY_PATH` held when rhom was built, then
 /// wherever the system looks, then among the system's frameworks.
 pub fn open(name: &str) -> Result<usize, String> {
+    open_found(name).map(|(handle, _)| handle)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// The same, with the path it was opened from.
+pub fn open_found(name: &str) -> Result<(usize, String), String> {
     let mut tries = Vec::new();
     if name.contains('/') {
         tries.push(name.to_string());
@@ -345,7 +371,17 @@ pub fn open(name: &str) -> Result<usize, String> {
         // terminal -- finds them too.
         let now = std::env::var("RHOM_LIBRARY_PATH").unwrap_or_default();
         let built = option_env!("RHOM_LIBRARY_PATH").unwrap_or_default();
-        for dir in now.split(':').chain(built.split(':')).filter(|d| !d.is_empty()) {
+        for dir in now.split(':').filter(|d| !d.is_empty()) {
+            tries.extend(files.iter().map(|f| format!("{dir}/{f}")));
+        }
+        // Beside the program itself, so that a program can be handed over
+        // with its libraries: before the places of the machine it was built on.
+        if let Some(beside) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|d| d.to_path_buf())) {
+            for dir in [beside.clone(), beside.join("lib"), beside.join("../lib")] {
+                tries.extend(files.iter().map(|f| format!("{}/{f}", dir.display())));
+            }
+        }
+        for dir in built.split(':').filter(|d| !d.is_empty()) {
             tries.extend(files.iter().map(|f| format!("{dir}/{f}")));
         }
         tries.extend(files);
@@ -355,12 +391,13 @@ pub fn open(name: &str) -> Result<usize, String> {
         let c = CString::new(path.as_str()).map_err(|_| "the name of a library cannot hold a zero byte".to_string())?;
         let handle = unsafe { libc::dlopen(c.as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL) };
         if !handle.is_null() {
-            return Ok(handle as usize);
+            return Ok((handle as usize, path.clone()));
         }
     }
     Err(format!("looked for {}", tries.join(", ")))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// The address of a function in a library, or in the process and everything it has loaded.
 pub fn symbol(library: Option<usize>, name: &str) -> Option<usize> {
     let c = CString::new(name).ok()?;
@@ -388,6 +425,8 @@ pub struct Place {
 }
 
 /// A str given for a `cstr`: a copy that ends in a zero byte. Anything else is passed on.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_cstr(tag: u64, bits: u64) -> Value {
     let v = Value { tag, bits };
     if tag != STR {
@@ -400,6 +439,8 @@ pub extern "C" fn rhom_cstr(tag: u64, bits: u64) -> Value {
 }
 
 /// The address to give C for a value.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_address(tag: u64, bits: u64, place: *const Place, at: u64) -> Value {
     let v = Value { tag, bits };
     let place = unsafe { &*place };
@@ -423,6 +464,8 @@ pub extern "C" fn rhom_address(tag: u64, bits: u64, place: *const Place, at: u64
 }
 
 /// A new str with the text that C gave, or `none` for a null pointer.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_from_cstr(addr: u64) -> Value {
     if addr == 0 {
         return Value::NONE;
@@ -457,6 +500,8 @@ pub struct Callback {
 static CALLBACKS: Mutex<Option<HashMap<(u64, usize), usize>>> = Mutex::new(None);
 
 /// The function pointer to give C for a value: a trampoline for a function, or a pointer as it is.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_callback(tag: u64, bits: u64, sig: *const CSig, place: *const Place, at: u64) -> Value {
     let place = unsafe { &*place };
     match callback(Value { tag, bits }, sig, &format!("parameter `{}` of `{}`", place.param, place.function)) {
@@ -490,27 +535,77 @@ pub fn callback(v: Value, sig: *const CSig, what: &str) -> Result<usize, (String
         return Ok(*addr);
     }
     let jit = current();
-    if jit.is_null() {
+    // A built program has no JIT to ask for.
+    if cfg!(feature = "compiler") && jit.is_null() {
         return Err(("a function cannot be given to C from here".into(), None));
     }
     // C may call it at any time from now on, so the function is kept for good.
     gc::pin(v);
     let callback = leak(Callback { function: v, sig: sig_ref.clone(), operators: runtime::operators(), jit });
-    match trampoline(unsafe { &*jit }, callback) {
-        Ok(addr) => {
-            made.insert((v.bits, sig as usize), addr);
-            Ok(addr)
-        }
-        Err(e) => Err((format!("internal error: making a function for C to call: {e}"), None)),
-    }
+    #[cfg(feature = "compiler")]
+    let trampoline = trampoline(unsafe { &*jit }, callback).map_err(|e| (format!("internal error: making a function for C to call: {e}"), None));
+    // The machine code that C calls is made by the JIT, which a built program
+    // has not got: the build made some for each kind of function, to share out.
+    #[cfg(not(feature = "compiler"))]
+    let trampoline = pooled(callback, what);
+    let addr = trampoline?;
+    made.insert((v.bits, sig as usize), addr);
+    Ok(addr)
 }
 
+/// How many functions of one C signature a built program can give to C.
+pub const POOL: usize = 64;
+
+/// The trampolines of a built program: for each C signature the program
+/// can give a function for, `POOL` pieces of machine code (`code`) that
+/// each call the callback in its own slot (`slots`).
+#[cfg(not(feature = "compiler"))]
+pub struct Pools {
+    pub sigs: Vec<&'static CSig>,
+    pub slots: *mut u64,
+    pub code: *const usize,
+}
+
+#[cfg(not(feature = "compiler"))]
+unsafe impl Send for Pools {}
+
+#[cfg(not(feature = "compiler"))]
+static POOLS: Mutex<Option<Pools>> = Mutex::new(None);
+
+/// A built program, starting: here are its trampolines.
+#[cfg(not(feature = "compiler"))]
+pub fn set_pools(pools: Pools) {
+    *POOLS.lock().unwrap_or_else(|e| e.into_inner()) = Some(pools);
+}
+
+/// A trampoline of the built program for a callback: the next free one for its signature.
+#[cfg(not(feature = "compiler"))]
+fn pooled(callback: *const Callback, what: &str) -> Result<usize, (String, Option<&'static str>)> {
+    let pools = POOLS.lock().unwrap_or_else(|e| e.into_inner());
+    let wanted = unsafe { &(*callback).sig };
+    let found = pools.as_ref().and_then(|pools| Some((pools, pools.sigs.iter().position(|sig| *sig == wanted)?)));
+    let Some((pools, kind)) = found else {
+        return Err((format!("{what} cannot be given a function in this built program"), Some("run the program with `rhom`, which can")));
+    };
+    for i in kind * POOL..(kind + 1) * POOL {
+        let slot = unsafe { pools.slots.add(i) };
+        if unsafe { *slot } == 0 {
+            unsafe { *slot = callback as u64 };
+            return Ok(unsafe { *pools.code.add(i) });
+        }
+    }
+    Err((
+        format!("{what} was given a function, and a built program can give C at most {POOL} different functions of one kind"),
+        Some("define the function once, with `fn name`, and give that each time; a `fn(...) { ... }` written where it is given is a new function at each call"),
+    ))
+}
+
+#[cfg(feature = "compiler")]
 /// Compile the machine code that C calls: it puts each argument in a word and calls `rhom_callback_run`.
 fn trampoline(jit: &Jit, callback: *const Callback) -> Result<usize, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let name = format!("rhom_callback_{}", NEXT.fetch_add(1, Ordering::Relaxed));
     let sig = unsafe { &(*callback).sig };
-    let err = |e: inkwell::builder::BuilderError| e.to_string();
     unsafe {
         // ORC adopts the context, as in `Image::run`.
         let owned = Context::create();
@@ -519,11 +614,34 @@ fn trampoline(jit: &Jit, callback: *const Callback) -> Result<usize, String> {
         let tsctx = LLVMOrcCreateNewThreadSafeContextFromLLVMContext(raw);
         let ctx = ContextRef::new(raw);
         let module = ctx.create_module(&name);
+        let i64t = ctx.i64_type();
+        let ptr_t = ctx.ptr_type(AddressSpace::default());
+        trampoline_into(ctx, &module, &name, sig, |_| Ok(i64t.const_int(callback as u64, false)), |b| {
+            b.build_int_to_ptr(i64t.const_int(rhom_callback_run as *const () as u64, false), ptr_t, "run").map_err(|e| e.to_string())
+        })?;
+        jit.add(module, tsctx, &name)
+    }
+}
+
+#[cfg(feature = "compiler")]
+/// Write a trampoline for `sig` into a module. `callback` gives the code
+/// that finds the callback to run, as a word, and `run` the address of
+/// `rhom_callback_run`.
+pub fn trampoline_into<'c>(
+    ctx: ContextRef<'c>,
+    module: &inkwell::module::Module<'c>,
+    name: &str,
+    sig: &CSig,
+    callback: impl FnOnce(&inkwell::builder::Builder<'c>) -> Result<inkwell::values::IntValue<'c>, String>,
+    run: impl FnOnce(&inkwell::builder::Builder<'c>) -> Result<inkwell::values::PointerValue<'c>, String>,
+) -> Result<FunctionValue<'c>, String> {
+    let err = |e: inkwell::builder::BuilderError| e.to_string();
+    unsafe {
         let b = ctx.create_builder();
         let (i64t, i32t) = (ctx.i64_type(), ctx.i32_type());
         let ptr_t = ctx.ptr_type(AddressSpace::default());
         let low = sig.lower(ctx);
-        let f = module.add_function(&name, low.ty, None);
+        let f = module.add_function(name, low.ty, None);
         low.mark_function(ctx, f);
         b.position_at_end(ctx.append_basic_block(f, "entry"));
         // Room for a struct while it is read or written piece by piece.
@@ -571,8 +689,8 @@ fn trampoline(jit: &Jit, callback: *const Callback) -> Result<usize, String> {
             (CType::Struct(def), _) => room(def).map_err(err)?,
             _ => ptr_t.const_null(),
         };
-        let run = b.build_int_to_ptr(i64t.const_int(rhom_callback_run as *const () as u64, false), ptr_t, "run").map_err(err)?;
-        let args: [BasicMetadataValueEnum; 3] = [i64t.const_int(callback as u64, false).into(), words.into(), out.into()];
+        let run = run(&b)?;
+        let args: [BasicMetadataValueEnum; 3] = [callback(&b)?.into(), words.into(), out.into()];
         let result = b
             .build_indirect_call(i64t.fn_type(&[i64t.into(), ptr_t.into(), ptr_t.into()], false), run, &args, "result")
             .map_err(err)?
@@ -605,7 +723,7 @@ fn trampoline(jit: &Jit, callback: *const Callback) -> Result<usize, String> {
             _ => b.build_return(Some(&b.build_int_truncate(result, i32t, "r").map_err(err)?)),
         }
         .map_err(err)?;
-        jit.add(module, tsctx, &name)
+        Ok(f)
     }
 }
 
@@ -651,6 +769,8 @@ fn to_c(ty: &CType, v: Value) -> u64 {
 }
 
 /// What a trampoline calls: run the Rhom function with the arguments that C passed.
+#[inline(never)]
+#[cfg_attr(not(target_arch = "wasm32"), no_mangle)]
 pub extern "C" fn rhom_callback_run(callback: *const Callback, words: *const u64, out: *mut u8) -> u64 {
     let cb = unsafe { &*callback };
     // C may call from a thread that is not evaluating: one of its own, or

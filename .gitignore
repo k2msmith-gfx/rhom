@@ -5,3 +5,4 @@
 # pictures and files the book's examples write when run in place
 examples/book/**/*.png
 examples/book/a-glance/glance.txt
+examples/book/**/*.wasm

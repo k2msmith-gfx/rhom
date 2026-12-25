@@ -1,0 +1,11 @@
+// What runs when: the lines outside any function run when the file is
+// loaded, and `rhom build` loads the file.
+//
+//     rhom build examples/book/17-wasm/loading.rhom
+
+print("loading: making the table")
+let table = [0, 1, 2, 3, 4].map(fn(n) { n * n })
+
+fn main() {
+    print("main: the table is {table}")
+}

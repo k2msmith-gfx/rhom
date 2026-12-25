@@ -1,0 +1,67 @@
+<!doctype html>
+<!-- A page that runs julia.wasm, shows what it prints, and shows the
+     pictures it saves. Build the program first, and serve this directory:
+
+         rhom build julia.rhom
+         python3 -m http.server 8000
+
+     then open http://localhost:8000 -->
+<html lang="en">
+<meta charset="utf-8">
+<title>A Julia set, from Rhom</title>
+<style>
+    body { font: 16px Helvetica, Arial, sans-serif; margin: 2em auto; max-width: 44em; padding: 0 1em; background: #fbfaf7; color: #22272e; }
+    input { font: 14px Menlo, Consolas, monospace; width: 14em; padding: 0.3em; }
+    button { font: inherit; padding: 0.3em 1em; }
+    pre { font: 13px Menlo, Consolas, monospace; overflow-x: auto; }
+    #errors { color: #b3261e; }
+    img { display: block; margin: 1em 0; max-width: 100%; }
+</style>
+
+<h1>A Julia set, from Rhom</h1>
+<p>
+    <label>Seed: <input id="seed" value="-0.8 0.156"></label>
+    <button id="go">Run</button>
+</p>
+<pre id="output"></pre>
+<pre id="errors"></pre>
+<div id="pictures"></div>
+
+<script type="module">
+    import { run } from "./wasi.js"
+
+    const [seed, go, output, errors, pictures] =
+        ["seed", "go", "output", "errors", "pictures"].map(id => document.getElementById(id))
+
+    async function draw() {
+        output.textContent = errors.textContent = ""
+        pictures.replaceChildren()
+        const args = seed.value.split(" ").filter(word => word !== "")
+        try {
+            const result = await run("julia.wasm", {
+                args,
+                out: text => output.textContent += text,
+                err: text => errors.textContent += text,
+            })
+            // Every .png the program saved becomes a picture on the page.
+            for (const [name, data] of result.files) {
+                if (!name.endsWith(".png")) continue
+                const picture = document.createElement("img")
+                picture.src = URL.createObjectURL(new Blob([data], { type: "image/png" }))
+                picture.alt = picture.title = name
+                pictures.append(picture)
+            }
+            if (result.status !== 0) errors.textContent += `(the program ended with status ${result.status})\n`
+        } catch (broken) {
+            errors.textContent += `The program could not run: ${broken}\n`
+        }
+    }
+
+    // A seed in the address, as in `?seed=0.285+0.01`, is where the page starts.
+    const asked = new URLSearchParams(location.search).get("seed")
+    if (asked !== null) seed.value = asked
+    go.onclick = draw
+    seed.onkeydown = event => { if (event.key === "Enter") draw() }
+    draw()
+</script>
+</html>
