@@ -2287,6 +2287,19 @@ let t = Node(1, Node(2, Node(3)), Node(4))
     }
 
     #[test]
+    fn a_long_chain_of_values_is_swept_without_deep_calls() {
+        let (_turn, image) = image();
+        // A linked list far deeper than a stack of calls could follow, with an old `Point` at its end.
+        image.eval("struct Node { value, next }\nstruct Point { x: float, y: float }\nvar list = Node(Point(1, 2), none)\nfor i in 0..300000 { list = Node(i, list) }\nlet items = [list, (list, 1)]", "test").unwrap();
+        runtime::capture_output();
+        image.eval("struct Point { x: float, y: float, z: float = 0.5 }", "test").unwrap();
+        assert_eq!(runtime::take_output(), "note: 1 value of `Point` brought over to its new definition\n");
+        assert_eq!(result(&image, "var n = list\nvar count = 0\nwhile n.next != none {\n    n = n.next\n    count += 1\n}\n(count, n.value, items[0].value)"), "(300000, Point(1.0, 2.0, 0.5), 299999)");
+        // Other tests share the heap: leave nothing so big in it.
+        assert_eq!(result(&image, "list = none\nn = none\nitems.clear()"), "");
+    }
+
+    #[test]
     fn dependents_compiled_again() {
         let (_turn, image) = image();
         image.eval("struct Point { x: float, y: float }\nstruct Scene { pts: [Point] }\nlet scene = Scene([Point(1, 2)])\nfn origin() { Point(0, 0) }\nfn norm(q: Point) -> float { sqrt(q.x * q.x + q.y * q.y) }\nfn first(s: Scene) -> float { s.pts[0].x }", "test").unwrap();

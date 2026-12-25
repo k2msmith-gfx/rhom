@@ -155,33 +155,143 @@ pub fn sweep(def: &'static StructDef) -> Sweep {
 
 impl Sweep {
     /// The value that takes the place of `v`, if one does. Arrays and maps change in place.
+    ///
+    /// What `v` holds is looked at first, and that is done with a list of
+    /// work and not with calls within calls: a linked list of a million
+    /// values is a million values deep, and would overflow the stack.
     fn visit(&mut self, v: Value, def: &'static StructDef) -> Option<Value> {
+        let holder = |v: Value| matches!(v.tag, STRUCT | ARRAY | MAP | TUPLE);
+        if !holder(v) {
+            return None;
+        }
+        // `false`: look at the value. `true`: what it holds has been looked at, so finish it.
+        let mut work = vec![(v, false)];
+        'work: while let Some((v, inside_done)) = work.pop() {
+            if inside_done {
+                let new = self.finish(v);
+                self.seen.insert(v.bits, new);
+                continue 'work;
+            }
+            if !holder(v) || self.seen.contains_key(&v.bits) {
+                continue 'work;
+            }
+            // A value may hold itself: until it is finished, nothing takes its place.
+            self.seen.insert(v.bits, None);
+            let new = 'new: {
+                match v.tag {
+                    STRUCT if !std::ptr::eq(v.as_struct().def, def) && std::ptr::eq(latest(v.as_struct().def), def) => match upgrade_in(v, Some(self)) {
+                        Ok(new) => {
+                            self.brought += 1;
+                            Some(self.keep(new))
+                        }
+                        Err(why) => {
+                            self.failed.push(why);
+                            None
+                        }
+                    },
+                    STRUCT => {
+                        work.push((v, true));
+                        let s = v.as_struct().def;
+                        for (slot, (_, ty)) in v.slots().iter().zip(&s.fields).rev() {
+                            if *ty == Ty::Any {
+                                work.push((*slot, false));
+                            }
+                        }
+                        continue 'work;
+                    }
+                    TUPLE => {
+                        work.push((v, true));
+                        work.extend(v.as_tuple().iter().rev().map(|item| (*item, false)));
+                        continue 'work;
+                    }
+                ARRAY if self.retype && old_struct(*v.as_array().elem, def) && !self.held.contains(&v.bits) => {
+                    let array = v.as_array();
+                    let mut items = Vec::with_capacity(array.len as usize);
+                    for i in 0..array.len as usize {
+                        let item = array.get(i);
+                        let brought = if item.tag == STRUCT && !std::ptr::eq(item.as_struct().def, def) { upgrade(item) } else { Ok(item) };
+                        match brought {
+                            Ok(new) => items.push(self.keep(new)),
+                            Err(why) => {
+                                self.failed.push(why);
+                                break 'new None;
+                            }
+                        }
+                    }
+                    let Ty::Array(elem) = crate::types::array_of(new_type(*array.elem, def)) else { unreachable!() };
+                    array.elem = elem;
+                    for (i, item) in items.into_iter().enumerate() {
+                        array.put(i, item);
+                    }
+                    self.brought += array.len as usize;
+                    None
+                }
+                MAP if self.retype && old_struct(v.as_map().types.1, def) && !self.held.contains(&v.bits) => {
+                    let map = v.as_map();
+                    let mut values = Vec::with_capacity(map.entries.len());
+                    for (_, item) in &map.entries {
+                        let brought = if item.tag == STRUCT && !std::ptr::eq(item.as_struct().def, def) { upgrade(*item) } else { Ok(*item) };
+                        match brought {
+                            Ok(new) => values.push(self.keep(new)),
+                            Err(why) => {
+                                self.failed.push(why);
+                                break 'new None;
+                            }
+                        }
+                    }
+                    let Ty::Map(types) = crate::types::map_of(map.types.0, new_type(map.types.1, def)) else { unreachable!() };
+                    map.types = types;
+                    for (entry, value) in map.entries.iter_mut().zip(values) {
+                        entry.1 = value;
+                    }
+                    self.brought += map.entries.len();
+                    None
+                }
+                    ARRAY => {
+                        let array = v.as_array();
+                        if *array.elem == Ty::Any {
+                            work.push((v, true));
+                            for i in (0..array.len as usize).rev() {
+                                work.push((array.get(i), false));
+                            }
+                        }
+                        continue 'work;
+                    }
+                    MAP => {
+                        let map = v.as_map();
+                        if map.types.1 == Ty::Any {
+                            work.push((v, true));
+                            work.extend(map.entries.iter().rev().map(|entry| (entry.1, false)));
+                        }
+                        continue 'work;
+                    }
+                    _ => None,
+                }
+            };
+            self.seen.insert(v.bits, new);
+        }
+        self.seen.get(&v.bits).copied().flatten()
+    }
+
+    /// What has taken the place of a value that was looked at, if anything has.
+    fn replaced(&self, v: Value) -> Option<Value> {
         if !matches!(v.tag, STRUCT | ARRAY | MAP | TUPLE) {
             return None;
         }
-        if let Some(done) = self.seen.get(&v.bits) {
-            return *done;
-        }
-        // An array or a map may hold itself.
-        self.seen.insert(v.bits, None);
-        let new = match v.tag {
-            STRUCT if !std::ptr::eq(v.as_struct().def, def) && std::ptr::eq(latest(v.as_struct().def), def) => match upgrade_in(v, Some(self)) {
-                Ok(new) => {
-                    self.brought += 1;
-                    Some(self.keep(new))
-                }
-                Err(why) => {
-                    self.failed.push(why);
-                    None
-                }
-            },
+        self.seen.get(&v.bits).copied().flatten()
+    }
+
+    /// Once everything `v` holds has been looked at: put what was replaced
+    /// in its place. A struct or a tuple never changes, so it is made again.
+    fn finish(&mut self, v: Value) -> Option<Value> {
+        match v.tag {
             STRUCT => {
                 let s = v.as_struct().def;
                 let mut slots = v.slots().to_vec();
                 let mut changed = false;
                 for (i, (_, ty)) in s.fields.iter().enumerate() {
                     if *ty == Ty::Any {
-                        if let Some(new) = self.visit(slots[i], def) {
+                        if let Some(new) = self.replaced(slots[i]) {
                             slots[i] = new;
                             changed = true;
                         }
@@ -193,82 +303,33 @@ impl Sweep {
                 let mut items = v.as_tuple().to_vec();
                 let mut changed = false;
                 for item in items.iter_mut() {
-                    if let Some(new) = self.visit(*item, def) {
+                    if let Some(new) = self.replaced(*item) {
                         *item = new;
                         changed = true;
                     }
                 }
                 changed.then(|| self.keep(Value::tuple(items)))
             }
-            ARRAY if self.retype && old_struct(*v.as_array().elem, def) && !self.held.contains(&v.bits) => {
-                let array = v.as_array();
-                let mut items = Vec::with_capacity(array.len as usize);
-                for i in 0..array.len as usize {
-                    let item = array.get(i);
-                    let brought = if item.tag == STRUCT && !std::ptr::eq(item.as_struct().def, def) { upgrade(item) } else { Ok(item) };
-                    match brought {
-                        Ok(new) => items.push(self.keep(new)),
-                        Err(why) => {
-                            self.failed.push(why);
-                            return None;
-                        }
-                    }
-                }
-                let Ty::Array(elem) = crate::types::array_of(new_type(*array.elem, def)) else { unreachable!() };
-                array.elem = elem;
-                for (i, item) in items.into_iter().enumerate() {
-                    array.put(i, item);
-                }
-                self.brought += array.len as usize;
-                None
-            }
-            MAP if self.retype && old_struct(v.as_map().types.1, def) && !self.held.contains(&v.bits) => {
-                let map = v.as_map();
-                let mut values = Vec::with_capacity(map.entries.len());
-                for (_, item) in &map.entries {
-                    let brought = if item.tag == STRUCT && !std::ptr::eq(item.as_struct().def, def) { upgrade(*item) } else { Ok(*item) };
-                    match brought {
-                        Ok(new) => values.push(self.keep(new)),
-                        Err(why) => {
-                            self.failed.push(why);
-                            return None;
-                        }
-                    }
-                }
-                let Ty::Map(types) = crate::types::map_of(map.types.0, new_type(map.types.1, def)) else { unreachable!() };
-                map.types = types;
-                for (entry, value) in map.entries.iter_mut().zip(values) {
-                    entry.1 = value;
-                }
-                self.brought += map.entries.len();
-                None
-            }
             ARRAY => {
                 let array = v.as_array();
-                if *array.elem == Ty::Any {
-                    for i in 0..array.len as usize {
-                        if let Some(new) = self.visit(array.get(i), def) {
-                            unsafe { *(array.data as *mut Value).add(i) = new };
-                        }
+                for i in 0..array.len as usize {
+                    if let Some(new) = self.replaced(array.get(i)) {
+                        unsafe { *(array.data as *mut Value).add(i) = new };
                     }
                 }
                 None
             }
             MAP => {
                 let map = v.as_map();
-                if map.types.1 == Ty::Any {
-                    for i in 0..map.entries.len() {
-                        if let Some(new) = self.visit(map.entries[i].1, def) {
-                            map.entries[i].1 = new;
-                        }
+                for i in 0..map.entries.len() {
+                    if let Some(new) = self.replaced(map.entries[i].1) {
+                        map.entries[i].1 = new;
                     }
                 }
                 None
             }
             _ => None,
-        };
-        self.seen.insert(v.bits, new);
-        new
+        }
     }
 
     /// How an array or map in a field becomes one of the type `want`, if it
@@ -334,46 +395,51 @@ fn new_type(ty: Ty, def: &'static StructDef) -> Ty {
 /// a typed field, a typed array or map, or a closure's captures. `typed`
 /// says whether `v` itself was reached so.
 fn held_by_type(v: Value, def: &'static StructDef, typed: bool, seen: &mut HashSet<(u64, bool)>, held: &mut HashSet<u64>) {
-    if !matches!(v.tag, STRUCT | ARRAY | MAP | TUPLE | crate::value::FN) || !seen.insert((v.bits, typed)) {
-        return;
-    }
-    match v.tag {
-        STRUCT => {
-            // A value that the sweep brings over is replaced, so what it holds is not held by its old type.
-            let replaced = v.as_struct().def.newer.get().is_some_and(|_| std::ptr::eq(latest(v.as_struct().def), def));
-            for (slot, (_, ty)) in v.slots().iter().zip(&v.as_struct().def.fields) {
-                if !ty.inline() {
-                    held_by_type(*slot, def, typed || (*ty != Ty::Any && !replaced), seen, held);
+    // A list of work, not calls within calls: a linked list of a million
+    // values is a million values deep.
+    let mut work = vec![(v, typed)];
+    while let Some((v, typed)) = work.pop() {
+        if !matches!(v.tag, STRUCT | ARRAY | MAP | TUPLE | crate::value::FN) || !seen.insert((v.bits, typed)) {
+            continue;
+        }
+        match v.tag {
+            STRUCT => {
+                // A value that the sweep brings over is replaced, so what it holds is not held by its old type.
+                let replaced = v.as_struct().def.newer.get().is_some_and(|_| std::ptr::eq(latest(v.as_struct().def), def));
+                for (slot, (_, ty)) in v.slots().iter().zip(&v.as_struct().def.fields) {
+                    if !ty.inline() {
+                        work.push((*slot, typed || (*ty != Ty::Any && !replaced)));
+                    }
                 }
             }
-        }
-        TUPLE => v.as_tuple().iter().for_each(|item| held_by_type(*item, def, typed, seen, held)),
-        ARRAY => {
-            if typed {
-                held.insert(v.bits);
-            }
-            let array = v.as_array();
-            if !array.elem.inline() && array.elem.floats() == 0 && *array.elem != Ty::Bool {
-                for i in 0..array.len as usize {
-                    held_by_type(array.get(i), def, typed || *array.elem != Ty::Any, seen, held);
+            TUPLE => work.extend(v.as_tuple().iter().map(|item| (*item, typed))),
+            ARRAY => {
+                if typed {
+                    held.insert(v.bits);
+                }
+                let array = v.as_array();
+                if !array.elem.inline() && array.elem.floats() == 0 && *array.elem != Ty::Bool {
+                    for i in 0..array.len as usize {
+                        work.push((array.get(i), typed || *array.elem != Ty::Any));
+                    }
                 }
             }
-        }
-        MAP => {
-            if typed {
-                held.insert(v.bits);
+            MAP => {
+                if typed {
+                    held.insert(v.bits);
+                }
+                let map = v.as_map();
+                for (key, value) in &map.entries {
+                    work.push((*key, true));
+                    work.push((*value, typed || map.types.1 != Ty::Any));
+                }
             }
-            let map = v.as_map();
-            for (key, value) in &map.entries {
-                held_by_type(*key, def, true, seen, held);
-                held_by_type(*value, def, typed || map.types.1 != Ty::Any, seen, held);
-            }
-        }
-        _ => {
-            let c = v.as_closure();
-            if c.ncaptures > 0 {
-                for capture in unsafe { std::slice::from_raw_parts(c.captures, c.ncaptures as usize) } {
-                    held_by_type(*capture, def, true, seen, held);
+            _ => {
+                let c = v.as_closure();
+                if c.ncaptures > 0 {
+                    for capture in unsafe { std::slice::from_raw_parts(c.captures, c.ncaptures as usize) } {
+                        work.push((*capture, true));
+                    }
                 }
             }
         }
