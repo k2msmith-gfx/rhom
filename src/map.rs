@@ -128,40 +128,40 @@ pub fn hash(v: Value) -> Option<u64> {
 }
 
 fn feed(v: Value, h: &mut impl Hasher) -> Option<()> {
-    match v.tag {
-        INT => (INT, v.bits).hash(h),
-        // A float that is a whole number is the same key as the int, as `1 == 1.0`.
-        FLOAT => {
-            let x = f64::from_bits(v.bits);
-            if x.fract() == 0.0 && x.abs() < 9.0e18 {
-                (INT, x as i64 as u64).hash(h)
-            } else {
-                // 0.0 and -0.0 are equal, so they hash alike.
-                (FLOAT, if x == 0.0 { 0 } else { v.bits }).hash(h)
+    // A list of work, not calls within calls: a key may be a linked list as deep as it is long.
+    let mut work = vec![v];
+    while let Some(v) = work.pop() {
+        match v.tag {
+            INT => (INT, v.bits).hash(h),
+            // A float that is a whole number is the same key as the int, as `1 == 1.0`.
+            FLOAT => {
+                let x = f64::from_bits(v.bits);
+                if x.fract() == 0.0 && x.abs() < 9.0e18 {
+                    (INT, x as i64 as u64).hash(h)
+                } else {
+                    // 0.0 and -0.0 are equal, so they hash alike.
+                    (FLOAT, if x == 0.0 { 0 } else { v.bits }).hash(h)
+                }
             }
-        }
-        NONE | BOOL | CHAR | FN | PTR | THREAD | CHANNEL | MUTEX | IMAGE => (v.tag, v.bits).hash(h),
-        STR => (STR, v.as_str()).hash(h),
-        TUPLE => {
-            TUPLE.hash(h);
-            for item in v.as_tuple() {
-                feed(*item, h)?;
+            NONE | BOOL | CHAR | FN | PTR | THREAD | CHANNEL | MUTEX | IMAGE => (v.tag, v.bits).hash(h),
+            STR => (STR, v.as_str()).hash(h),
+            TUPLE => {
+                TUPLE.hash(h);
+                work.extend(v.as_tuple().iter().rev());
             }
-        }
-        STRUCT => {
-            (STRUCT, v.as_struct().def as *const _ as usize).hash(h);
-            for field in v.fields() {
-                feed(field, h)?;
+            STRUCT => {
+                (STRUCT, v.as_struct().def as *const _ as usize).hash(h);
+                work.extend(v.fields().into_iter().rev());
             }
-        }
-        VEC2..=MAT4 => {
-            v.tag.hash(h);
-            for x in v.as_floats() {
-                // 0.0 and -0.0 are equal, so they hash alike.
-                (if *x == 0.0 { 0 } else { x.to_bits() }).hash(h);
+            VEC2..=MAT4 => {
+                v.tag.hash(h);
+                for x in v.as_floats() {
+                    // 0.0 and -0.0 are equal, so they hash alike.
+                    (if *x == 0.0 { 0 } else { x.to_bits() }).hash(h);
+                }
             }
+            _ => return None,
         }
-        _ => return None,
     }
     Some(())
 }
@@ -260,22 +260,6 @@ pub fn no_member(name: &str) -> (String, String) {
         format!("a map has no `{name}`"),
         format!("a map has `.len`, `.keys` and `.values`; to look up the key \"{name}\", write `m[\"{name}\"]`"),
     )
-}
-
-/// Whether two maps have the same keys, each with an equal value.
-pub fn same(a: Value, b: Value) -> bool {
-    let (x, y) = (a.as_map(), b.as_map());
-    x.entries.len() == y.entries.len() && x.entries.iter().all(|(k, v)| y.get(*k).is_some_and(|w| equal(*v, w)))
-}
-
-/// `["a": 1, "b": 2]`, and `[:]` for an empty map.
-pub fn repr(m: Value) -> String {
-    let entries = &m.as_map().entries;
-    if entries.is_empty() {
-        return "[:]".into();
-    }
-    let items: Vec<String> = entries.iter().map(|(k, v)| format!("{}: {}", k.repr(), v.repr())).collect();
-    format!("[{}]", items.join(", "))
 }
 
 /// The values a map holds, for the collector.

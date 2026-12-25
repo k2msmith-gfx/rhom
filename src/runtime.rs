@@ -636,27 +636,59 @@ fn numbers(a: Value, b: Value) -> Option<(f64, f64)> {
 }
 
 pub fn equal(a: Value, b: Value) -> bool {
-    match (a.tag, b.tag) {
-        (INT, INT) | (BOOL, BOOL) | (CHAR, CHAR) | (FN, FN) => a.bits == b.bits,
-        (NONE, NONE) => true,
-        (PTR, PTR) | (THREAD, THREAD) | (CHANNEL, CHANNEL) | (MUTEX, MUTEX) => a.bits == b.bits,
-        // The null pointer is C's `none`.
-        (PTR, NONE) | (NONE, PTR) => a.bits == b.bits,
-        (STR, STR) => a.as_str() == b.as_str(),
-        (TUPLE, TUPLE) => {
-            let (x, y) = (a.as_tuple(), b.as_tuple());
-            x.len() == y.len() && x.iter().zip(y).all(|(p, q)| equal(*p, *q))
+    // Pairs still to compare, not calls within calls: two linked lists are as deep as they are long.
+    let mut work = vec![(a, b)];
+    // Pairs of arrays and maps already taken up, so that one that holds itself is not compared for ever.
+    let mut met = std::collections::HashSet::new();
+    while let Some((a, b)) = work.pop() {
+        let same = match (a.tag, b.tag) {
+            (INT, INT) | (BOOL, BOOL) | (CHAR, CHAR) | (FN, FN) => a.bits == b.bits,
+            (NONE, NONE) => true,
+            (PTR, PTR) | (THREAD, THREAD) | (CHANNEL, CHANNEL) | (MUTEX, MUTEX) => a.bits == b.bits,
+            // The null pointer is C's `none`.
+            (PTR, NONE) | (NONE, PTR) => a.bits == b.bits,
+            (STR, STR) => a.as_str() == b.as_str(),
+            (TUPLE, TUPLE) => {
+                let (x, y) = (a.as_tuple(), b.as_tuple());
+                work.extend(x.iter().copied().zip(y.iter().copied()).rev());
+                x.len() == y.len()
+            }
+            (STRUCT, STRUCT) => {
+                let alike = std::ptr::eq(a.as_struct().def, b.as_struct().def);
+                if alike {
+                    work.extend(a.fields().into_iter().zip(b.fields()).rev());
+                }
+                alike
+            }
+            (VEC2..=MAT4, _) => a.tag == b.tag && a.as_floats() == b.as_floats(),
+            (ARRAY, ARRAY) | (MAP, MAP) if !met.insert((a.bits, b.bits)) => true,
+            (ARRAY, ARRAY) => {
+                let (x, y) = (a.as_array(), b.as_array());
+                if x.len == y.len {
+                    work.extend((0..x.len as usize).rev().map(|i| (x.get(i), y.get(i))));
+                }
+                x.len == y.len
+            }
+            (IMAGE, IMAGE) => a.bits == b.bits,
+            // Two maps are equal when they have the same keys, each with an equal value.
+            (MAP, MAP) => {
+                let (x, y) = (a.as_map(), b.as_map());
+                x.entries.len() == y.entries.len()
+                    && x.entries.iter().all(|(k, v)| match y.get(*k) {
+                        Some(w) => {
+                            work.push((*v, w));
+                            true
+                        }
+                        None => false,
+                    })
+            }
+            _ => numbers(a, b).is_some_and(|(x, y)| x == y),
+        };
+        if !same {
+            return false;
         }
-        (STRUCT, STRUCT) => std::ptr::eq(a.as_struct().def, b.as_struct().def) && a.fields().into_iter().zip(b.fields()).all(|(p, q)| equal(p, q)),
-        (VEC2..=MAT4, _) => a.tag == b.tag && a.as_floats() == b.as_floats(),
-        (ARRAY, ARRAY) => {
-            let (x, y) = (a.as_array(), b.as_array());
-            x.len == y.len && (0..x.len as usize).all(|i| equal(x.get(i), y.get(i)))
-        }
-        (IMAGE, IMAGE) => a.bits == b.bits,
-        (MAP, MAP) => crate::map::same(a, b),
-        _ => numbers(a, b).is_some_and(|(x, y)| x == y),
     }
+    true
 }
 
 /// The message and hint for an operator that has no definition for these

@@ -327,37 +327,98 @@ impl Value {
     }
 
     /// The value as source text, as the REPL prints it.
+    ///
+    /// What a value holds is written from a list of work, not by calls
+    /// within calls: a linked list of a million values is a million values
+    /// deep, and would overflow the stack.
     pub fn repr(&self) -> String {
-        match self.tag {
-            STR => format!("{:?}", self.as_str()),
-            CHAR => show_char(self.as_char()),
-            TUPLE => {
-                let items: Vec<String> = self.as_tuple().iter().map(Value::repr).collect();
-                // `(x,)` keeps a one-element tuple distinct from grouping.
-                if items.len() == 1 { format!("({},)", items[0]) } else { format!("({})", items.join(", ")) }
-            }
-            // A struct is shown as the call that makes it.
-            // A kind of an enum with no fields is shown by its name.
-            STRUCT if self.as_struct().def.unit() => self.as_struct().def.name.clone(),
-            STRUCT => {
-                let items: Vec<String> = self.fields().iter().map(Value::repr).collect();
-                format!("{}({})", self.as_struct().def.name, items.join(", "))
-            }
-            // A vector is shown as the call that makes it; a matrix column after column.
-            VEC2..=MAT4 => {
-                let items: Vec<String> = self.as_floats().iter().map(|x| show_f32(*x)).collect();
-                format!("{}({})", self.type_name(), items.join(", "))
-            }
-            ARRAY => {
-                let a = self.as_array();
-                let items: Vec<String> = (0..a.len as usize).map(|i| a.get(i).repr()).collect();
-                format!("[{}]", items.join(", "))
-            }
-            IMAGE => format!("<image {}x{}>", self.as_image().width, self.as_image().height),
-            MAP => crate::map::repr(*self),
-            SYNTAX => crate::syntax::repr(*self),
-            _ => self.display(),
+        enum Step {
+            Show(Value),
+            Text(&'static str),
+            /// The array or map has been written, so it may be written again elsewhere.
+            Done(u64),
         }
+        /// The values, with `between` between them, then `close`: pushed so that they come off in order.
+        fn items(work: &mut Vec<Step>, values: impl DoubleEndedIterator<Item = Value> + ExactSizeIterator, close: &'static str) {
+            work.push(Step::Text(close));
+            let n = values.len();
+            for (i, v) in values.rev().enumerate() {
+                work.push(Step::Show(v));
+                if i + 1 < n {
+                    work.push(Step::Text(", "));
+                }
+            }
+        }
+        let mut out = String::new();
+        let mut work = vec![Step::Show(*self)];
+        // The arrays and maps being written: one that holds itself is shown as `[...]`.
+        let mut open = std::collections::HashSet::new();
+        while let Some(step) = work.pop() {
+            let v = match step {
+                Step::Show(v) => v,
+                Step::Text(text) => {
+                    out.push_str(text);
+                    continue;
+                }
+                Step::Done(bits) => {
+                    open.remove(&bits);
+                    continue;
+                }
+            };
+            match v.tag {
+                STR => out.push_str(&format!("{:?}", v.as_str())),
+                CHAR => out.push_str(&show_char(v.as_char())),
+                TUPLE => {
+                    let t = v.as_tuple();
+                    out.push('(');
+                    // `(x,)` keeps a one-element tuple distinct from grouping.
+                    items(&mut work, t.iter().copied(), if t.len() == 1 { ",)" } else { ")" });
+                }
+                // A struct is shown as the call that makes it.
+                // A kind of an enum with no fields is shown by its name.
+                STRUCT if v.as_struct().def.unit() => out.push_str(&v.as_struct().def.name),
+                STRUCT => {
+                    out.push_str(&v.as_struct().def.name);
+                    out.push('(');
+                    items(&mut work, v.fields().into_iter(), ")");
+                }
+                // A vector is shown as the call that makes it; a matrix column after column.
+                VEC2..=MAT4 => {
+                    let shown: Vec<String> = v.as_floats().iter().map(|x| show_f32(*x)).collect();
+                    out.push_str(&format!("{}({})", v.type_name(), shown.join(", ")));
+                }
+                ARRAY | MAP if !open.insert(v.bits) => out.push_str("[...]"),
+                ARRAY => {
+                    let a = v.as_array();
+                    out.push('[');
+                    work.push(Step::Done(v.bits));
+                    items(&mut work, (0..a.len as usize).map(|i| a.get(i)), "]");
+                }
+                MAP => {
+                    let entries = &v.as_map().entries;
+                    work.push(Step::Done(v.bits));
+                    // `["a": 1, "b": 2]`, and `[:]` for an empty map.
+                    if entries.is_empty() {
+                        out.push_str("[:]");
+                        continue;
+                    }
+                    out.push('[');
+                    work.push(Step::Text("]"));
+                    for (i, (key, value)) in entries.iter().enumerate().rev() {
+                        work.push(Step::Show(*value));
+                        work.push(Step::Text(": "));
+                        work.push(Step::Show(*key));
+                        if i > 0 {
+                            work.push(Step::Text(", "));
+                        }
+                    }
+                }
+                IMAGE => out.push_str(&format!("<image {}x{}>", v.as_image().width, v.as_image().height)),
+                SYNTAX => out.push_str(&crate::syntax::repr(v)),
+                _ => out.push_str(&v.display()),
+            }
+        }
+        out
     }
 
     /// The value as `print` and `str` show it: a string without its quotes.

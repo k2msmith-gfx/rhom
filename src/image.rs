@@ -2300,6 +2300,22 @@ let t = Node(1, Node(2, Node(3)), Node(4))
     }
 
     #[test]
+    fn a_long_chain_of_values_is_printed_compared_and_hashed() {
+        let (_turn, image) = image();
+        // Deeper than a stack of calls could follow.
+        image.eval("struct Node { value, next }\nfn build(n) {\n    var l = none\n    for i in 0..n { l = Node(i, l) }\n    l\n}\nvar a = build(300000)\nvar b = build(300000)\nvar c = Node(0, build(299999))", "test").unwrap();
+        assert_eq!(result(&image, "let text = str(a)\n(text.len, text.starts_with(\"Node(299999, Node(299998, \"), text.contains(\"Node(1, Node(0, none))))\"))"), "(4088894, true, true)");
+        assert_eq!(result(&image, "(a == b, a == c, a != b)"), "(true, false, false)");
+        assert_eq!(result(&image, "var m = [a: \"found\"]\nm[b]"), "\"found\"");
+        // An array or a map that holds itself is shown once, and equals itself.
+        assert_eq!(result(&image, "var ring: [any] = [1]\nring.push(ring)\nvar names: [str: any] = [\"k\": 1]\nnames[\"self\"] = names\n(ring, names, ring == ring)"), "([1, [...]], [\"k\": 1, \"self\": [...]], true)");
+        // A value held twice is shown twice.
+        assert_eq!(result(&image, "let pair = [1, 2]\n([pair, pair], [pair, pair] == [[1, 2], [1, 2]], [pair, (pair,)] == [pair, (3,)])"), "([[1, 2], [1, 2]], true, false)");
+        // Other tests share the heap: leave nothing so big in it.
+        assert_eq!(result(&image, "a = none\nb = none\nc = none\nm.clear()\nring.clear()\nnames.clear()"), "");
+    }
+
+    #[test]
     fn dependents_compiled_again() {
         let (_turn, image) = image();
         image.eval("struct Point { x: float, y: float }\nstruct Scene { pts: [Point] }\nlet scene = Scene([Point(1, 2)])\nfn origin() { Point(0, 0) }\nfn norm(q: Point) -> float { sqrt(q.x * q.x + q.y * q.y) }\nfn first(s: Scene) -> float { s.pts[0].x }", "test").unwrap();
